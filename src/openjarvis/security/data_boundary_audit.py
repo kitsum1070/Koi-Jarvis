@@ -226,7 +226,7 @@ BROWSER_TOOLS = {
     "web_browser",
 }
 GENERIC_NETWORK_TOOLS = {"http_request"}
-WEATHER_TOOLS = {"get_weather"}
+WEATHER_TOOLS = {"get_weather", "weather"}
 MARKET_DATA_TOOLS = {"fx_macro_data"}
 CHANNEL_OUTBOUND_TOOLS = {"channel_send"}
 CONNECTOR_NETWORK_TOOLS = {"digest_collect", "execute_pending_actions"}
@@ -428,10 +428,10 @@ def build_data_boundary_report(
         builder.add(
             finding_id="config-root-error",
             status="fail",
-            title="OpenJarvis home directory could not be resolved",
+            title="Koi-Jarvis home directory could not be resolved",
             potential_data_path="runtime state root -> local store checks",
             evidence=(
-                f"{error_type} while resolving OpenJarvis home; "
+                f"{error_type} while resolving Koi-Jarvis home; "
                 "path details were redacted"
             ),
             recommendation=(
@@ -444,7 +444,7 @@ def build_data_boundary_report(
         builder.add(
             finding_id="config-load-error",
             status="fail",
-            title="OpenJarvis config could not be loaded",
+            title="Koi-Jarvis config could not be loaded",
             potential_data_path="config.toml -> data-boundary report",
             evidence=_truncate(config_error),
             recommendation=(
@@ -468,7 +468,7 @@ def build_data_boundary_report(
         builder.add(
             finding_id="config-file-missing",
             status="info",
-            title="OpenJarvis config file was not found",
+            title="Koi-Jarvis config file was not found",
             potential_data_path="configuration defaults -> data-boundary report",
             evidence="config_loaded = false",
             recommendation=(
@@ -1024,7 +1024,8 @@ def _audit_tool_surfaces(config: Any, builder: _FindingBuilder) -> None:
             status="warn",
             title="External weather lookup tool is configured",
             potential_data_path=(
-                "user or agent location query -> OpenWeatherMap weather service"
+                "user or agent location query -> OpenWeatherMap (get_weather) "
+                "or Open-Meteo (weather) weather service"
             ),
             evidence=f"configured tool(s) = {_format_tools(tools & WEATHER_TOOLS)}",
             recommendation=(
@@ -1362,7 +1363,7 @@ def _audit_server_exposure(config: Any, builder: _FindingBuilder) -> None:
                 if binds_all
                 else "Server is configured to bind a non-loopback interface"
             ),
-            potential_data_path="OpenJarvis HTTP server -> local network interfaces",
+            potential_data_path="Koi-Jarvis HTTP server -> local network interfaces",
             evidence=f"server.host = {_quote(host)}",
             recommendation=(
                 "Use server.host = '127.0.0.1' unless LAN exposure is intentional."
@@ -1376,7 +1377,7 @@ def _audit_server_exposure(config: Any, builder: _FindingBuilder) -> None:
             finding_id="a2a-enabled-without-auth-token",
             status="fail",
             title="A2A server is enabled without an auth token",
-            potential_data_path="inbound A2A requests -> OpenJarvis agent runtime",
+            potential_data_path="inbound A2A requests -> Koi-Jarvis agent runtime",
             evidence="a2a.enabled = true; a2a.auth_token is empty",
             recommendation=(
                 "Set a2a.auth_token or disable A2A unless the network is trusted."
@@ -1419,7 +1420,7 @@ def _audit_channel_settings(config: Any, builder: _FindingBuilder) -> None:
             finding_id=f"channel-secret-{normalized}",
             status=status,
             title=f"Channel secret configured: {label}",
-            potential_data_path=f"OpenJarvis channel messages -> {service}",
+            potential_data_path=f"Koi-Jarvis channel messages -> {service}",
             evidence=f"{dotted_path} is non-empty; value was not printed",
             recommendation=(
                 "Use dedicated bot/service credentials and rotate them after tests. "
@@ -1434,7 +1435,7 @@ def _audit_channel_settings(config: Any, builder: _FindingBuilder) -> None:
             finding_id=f"channel-reference-{normalized}",
             status=status,
             title=f"Channel endpoint or identifier configured: {label}",
-            potential_data_path=f"OpenJarvis channel messages -> {service}",
+            potential_data_path=f"Koi-Jarvis channel messages -> {service}",
             evidence=f"{dotted_path} is non-empty; value was not printed",
             recommendation=(
                 "Review configured channel endpoints and identifiers before "
@@ -1691,7 +1692,7 @@ def _derive_verdict(findings: Iterable[DataBoundaryFinding]) -> str:
     if "knowledge-chunks-to-cloud-risk" in finding_ids:
         return "local knowledge may be sent to cloud inference"
     if "config-root-error" in finding_ids:
-        return "OpenJarvis home must be fixed before full data-boundary review"
+        return "Koi-Jarvis home must be fixed before full data-boundary review"
     if "config-load-error" in finding_ids:
         return "configuration must be fixed before full data-boundary review"
     if "fail" in statuses:

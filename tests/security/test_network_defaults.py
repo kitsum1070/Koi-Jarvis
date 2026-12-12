@@ -27,13 +27,13 @@ class TestServerConfigDefaults:
 
         cfg = ServerConfig()
         assert isinstance(cfg.cors_origins, list)
-        assert "http://localhost:3000" in cfg.cors_origins
+        # Nothing in the repo serves a client on port 3000.
+        assert "http://localhost:3000" not in cfg.cors_origins
+        assert "http://127.0.0.1:3000" not in cfg.cors_origins
         assert "http://localhost:5173" in cfg.cors_origins
-        # All three Tauri 2 production webview origins must be allowed
-        # so the desktop chat stream works on every platform.
-        assert "tauri://localhost" in cfg.cors_origins
-        assert "http://tauri.localhost" in cfg.cors_origins
-        assert "https://tauri.localhost" in cfg.cors_origins
+        # No desktop webview ships with this project. Every Tauri app on the
+        # machine shares these origins, so none of them is trusted.
+        assert not any("tauri" in origin for origin in cfg.cors_origins)
         assert "*" not in cfg.cors_origins
 
 
@@ -142,16 +142,10 @@ class TestCORSConfiguration:
         )
         assert resp2.headers.get("access-control-allow-origin") != "http://evil.com"
 
-    def test_default_origins_allow_tauri_webview(self) -> None:
-        """Regression: Tauri 2 desktop chat-completions stream must not
-        be blocked by CORS preflight on any platform.
-
-        macOS / Linux use ``tauri://localhost``; Windows / Android use
-        ``http://tauri.localhost`` (or the ``https`` variant when
-        ``windows.useHttpsScheme`` is enabled). The default origin list
-        in ``create_app`` must accept all three so the user does not
-        see "Stream error: Failed to fetch" in the desktop logs.
-        """
+    def test_default_origins_refuse_tauri_webviews(self) -> None:
+        """Every Tauri app on the machine shares these webview origins, and
+        no desktop app ships with this project, so the default origin list
+        in ``create_app`` grants none of them CORS access."""
         pytest.importorskip("fastapi")
         from unittest.mock import MagicMock
 
@@ -179,6 +173,6 @@ class TestCORSConfiguration:
                     "Access-Control-Request-Headers": "content-type",
                 },
             )
-            assert resp.headers.get("access-control-allow-origin") == origin, (
-                f"Tauri origin {origin} was not allowed by default CORS list"
+            assert resp.headers.get("access-control-allow-origin") != origin, (
+                f"Tauri origin {origin} was allowed by the default CORS list"
             )

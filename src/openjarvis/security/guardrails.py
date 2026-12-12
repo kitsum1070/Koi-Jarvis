@@ -326,5 +326,9 @@ class GuardrailsEngine(InferenceEngine):
         """Release resources held by the wrapped engine."""
         self._engine.close()
 
+    def prepare(self, model: str) -> None:
+        """Delegate to wrapped engine."""
+        self._engine.prepare(model)
+
 
 __all__ = ["GuardrailsEngine", "SecurityBlockError"]

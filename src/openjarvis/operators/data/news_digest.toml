@@ -5,13 +5,18 @@ version = "0.1.0"
 description = "Daily news digest with deduplication and summary generation."
 author = "openjarvis"
 metrics = ["articles_processed", "digests_generated"]
+# Allow-list of capabilities this operator's tool calls may use.
+required_capabilities = ["network:fetch", "memory:read", "memory:write"]
 
 [operator.schedule]
 type = "cron"
 value = "0 8 * * *"
+# Cron times use [operators] timezone (default: this machine's zone).
+# Set an IANA name to override it, for example:
+# timezone = "Europe/London"
 
 [operator.agent]
-tools = ["web_search", "memory_store", "memory_retrieve", "think"]
+tools = ["web_search", "memory_store", "memory_retrieve", "think", "record_metric"]
 max_turns = 15
 temperature = 0.3
 system_prompt = """
@@ -44,4 +49,9 @@ Store the digest with memory_store using key "news_digest:{date}".
 ### Phase 5: State Update
 Store your updated state with memory_store using key "operator:news_digest:state"
 as a JSON object with: last_run, stories_processed, topics_covered.
+
+### Metrics
+Before finishing, call record_metric with name "articles_processed" and the
+number of articles you reviewed this tick. After storing a digest, call
+record_metric with name "digests_generated" and value 1.
 """

@@ -35,7 +35,7 @@ def _should_skip_update_check(ctx: click.Context, argv: list[str]) -> bool:
 
 
 @click.group(
-    help="OpenJarvis — modular AI assistant backend",
+    help="Koi-Jarvis command line.",
     invoke_without_command=True,
 )
 @click.version_option(version=openjarvis.__version__, prog_name="jarvis")
@@ -202,6 +202,18 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
         cli.add_command(tunnel, "tunnel")
     except ImportError:
         pass
+
+    from openjarvis.cli.buddy_cmd import buddy
+
+    cli.add_command(buddy, "buddy")
+
+    from openjarvis.cli.voiceclip_cmd import voiceclip
+
+    cli.add_command(voiceclip, "voiceclip")
+
+    from openjarvis.cli.igdigest_cmd import igdigest
+
+    cli.add_command(igdigest, "igdigest")
 
 
 def main() -> None:

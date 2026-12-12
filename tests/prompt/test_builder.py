@@ -180,6 +180,7 @@ def test_sections_expose_prompt_metadata(memory_dir: Path):
         "user",
         "session_context",
         "previous_state",
+        "today",
     ]
     assert sections[1].source == str(memory_dir / "SOUL.md")
     assert sections[1].cache_segment == "frozen_prefix"
@@ -221,3 +222,31 @@ def test_missing_files_handled(tmp_path: Path):
     )
     prompt = builder.build()
     assert "Jarvis" in prompt
+
+
+def test_prompt_ends_with_todays_date(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from openjarvis.prompt.builder import SystemPromptBuilder
+
+    fixed = datetime(2026, 11, 22, 15, 4, tzinfo=timezone(timedelta(hours=1), "BST"))
+    monkeypatch.setattr(SystemPromptBuilder, "_now", staticmethod(lambda: fixed))
+    prompt = SystemPromptBuilder(agent_template="You are Jarvis.").build()
+    assert prompt.startswith("You are Jarvis.")
+    assert prompt.endswith(
+        "## Today\n\nToday is Sunday 22 November 2026 (time zone BST, UTC+01:00). "
+        "Use it whenever a question depends on the date."
+    )
+    # Only the date, so the prompt is the same all day and stays cached.
+    assert "15:04" not in prompt
+
+
+def test_date_can_be_switched_off():
+    from openjarvis.prompt.builder import SystemPromptBuilder
+
+    builder = SystemPromptBuilder(
+        agent_template="You are Jarvis.",
+        system_prompt_config=SystemPromptConfig(include_date=False),
+    )
+    assert "## Today" not in builder.build()
+    assert all(section.name != "today" for section in builder.sections())

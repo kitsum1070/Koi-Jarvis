@@ -108,7 +108,7 @@ class TestDerivedDirs:
 
 
 class TestSourceTreeRejection:
-    """A home pointing inside the repo must fail loudly (REVIEW.md)."""
+    """A home pointing inside the repo must fail loudly."""
 
     def test_rejects_path_inside_source_tree(
         self, monkeypatch: pytest.MonkeyPatch

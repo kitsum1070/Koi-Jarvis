@@ -154,9 +154,18 @@ def start_slack_daemon(
 
     Returns the PID of the spawned process.
     """
+    return spawn_slack_daemon(bot_token=bot_token, app_token=app_token, model=model).pid
+
+
+def spawn_slack_daemon(
+    bot_token: str,
+    app_token: str,
+    model: str = "qwen3.5:9b",
+) -> Any:
+    """Spawn the Slack daemon and return its ``subprocess.Popen`` handle."""
     import subprocess
 
-    proc = subprocess.Popen(
+    return subprocess.Popen(
         [
             sys.executable,
             "-m",
@@ -172,7 +181,6 @@ def start_slack_daemon(
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
-    return proc.pid
 
 
 def is_running() -> bool:

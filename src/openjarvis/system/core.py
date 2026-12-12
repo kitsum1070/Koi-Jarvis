@@ -323,6 +323,9 @@ class JarvisSystem:
             self.agent_manager.close()
         if self.agent_scheduler is not None:
             self.agent_scheduler.stop()
+        operator_store = self.__dict__.get("_operator_metrics_store")
+        if operator_store is not None and hasattr(operator_store, "close"):
+            operator_store.close()
         self._close_mcp_clients()
 
     def __enter__(self) -> JarvisSystem:

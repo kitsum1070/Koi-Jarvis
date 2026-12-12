@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { useNavigate, useLocation } from 'react-router';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useLocation } from 'react-router';
 import {
   MessageSquare,
   Plus,
@@ -17,21 +17,48 @@ import {
   Loader2,
   ScrollText,
   Database,
+  Clapperboard,
+  Keyboard,
 } from 'lucide-react';
 import { ConversationList } from './ConversationList';
 import { useAppStore } from '../../lib/store';
+import { shortcutForPath, shortcutKeyLabel } from '../../lib/shortcuts';
+import { CHAT_SEARCH_ATTR } from '../../lib/keyboard-nav';
+import { useNewChat } from '../../hooks/useNewChat';
+import { modShortcutLabel } from '../../lib/platform';
+
+// Key badges mix the text colour into their background so the small
+// letters stay above 4.5:1 contrast in both themes.
+const KBD_STYLE = {
+  background: 'var(--color-bg-tertiary)',
+  color: 'color-mix(in srgb, var(--color-text) 70%, var(--color-bg-tertiary))',
+};
 
 export function Sidebar() {
-  const navigate = useNavigate();
   const location = useLocation();
   const [searchQuery, setSearchQuery] = useState('');
 
   const sidebarOpen = useAppStore((s) => s.sidebarOpen);
-  const toggleSidebar = useAppStore((s) => s.toggleSidebar);
-  const createConversation = useAppStore((s) => s.createConversation);
+  const storeToggleSidebar = useAppStore((s) => s.toggleSidebar);
+
+  // The sidebar is inert while collapsed, so focus on its hide button would
+  // be lost. Hand focus to the matching show or hide button instead.
+  const showButtonRef = useRef<HTMLButtonElement>(null);
+  const hideButtonRef = useRef<HTMLButtonElement>(null);
+  const moveFocusAfterToggle = useRef(false);
+  const toggleSidebar = () => {
+    moveFocusAfterToggle.current = true;
+    storeToggleSidebar();
+  };
+  useEffect(() => {
+    if (!moveFocusAfterToggle.current) return;
+    moveFocusAfterToggle.current = false;
+    (sidebarOpen ? hideButtonRef : showButtonRef).current?.focus();
+  }, [sidebarOpen]);
   const selectedModel = useAppStore((s) => s.selectedModel);
   const serverInfo = useAppStore((s) => s.serverInfo);
   const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
+  const setShortcutHelpOpen = useAppStore((s) => s.setShortcutHelpOpen);
   const modelLoading = useAppStore((s) => s.modelLoading);
   const deepResearch = useAppStore((s) => s.deepResearch);
 
@@ -41,20 +68,14 @@ export function Sidebar() {
   const ThemeIcon = settings.theme === 'light' ? Sun : settings.theme === 'dark' ? Moon : Monitor;
   const nextTheme = settings.theme === 'light' ? 'dark' : settings.theme === 'dark' ? 'system' : 'light';
 
-  const messages = useAppStore((s) => s.messages);
-  const handleNewChat = () => {
-    // Don't create a new chat if the current one is empty
-    if (messages.length === 0) {
-      navigate('/');
-      return;
-    }
-    createConversation(selectedModel);
-    navigate('/');
-  };
+  const handleNewChat = useNewChat();
+  const singleKeys = settings.pageShortcutsEnabled;
+  const modelName = deepResearch ? 'Deep Research' : selectedModel || serverInfo?.model || 'Select model';
 
   const navItems = [
     { path: '/', icon: MessageSquare, label: 'Chat' },
     { path: '/dashboard', icon: BarChart3, label: 'Dashboard' },
+    { path: '/ig-digest', icon: Clapperboard, label: 'IG Digest' },
     { path: '/data-sources', icon: Database, label: 'Data Sources' },
     { path: '/agents', icon: Bot, label: 'Agents' },
     { path: '/logs', icon: ScrollText, label: 'Logs' },
@@ -67,7 +88,9 @@ export function Sidebar() {
       {/* Collapse button when sidebar is closed */}
       {!sidebarOpen && (
         <button
+          ref={showButtonRef}
           onClick={toggleSidebar}
+          aria-label="Show sidebar"
           className="fixed top-3 left-3 z-30 p-2 rounded-lg transition-colors cursor-pointer"
           style={{ color: 'var(--color-text-secondary)', background: 'var(--color-bg-secondary)' }}
           onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--color-bg-tertiary)')}
@@ -78,6 +101,7 @@ export function Sidebar() {
       )}
 
       <aside
+        inert={!sidebarOpen}
         className={`
           flex flex-col h-full shrink-0 transition-all duration-200 ease-in-out overflow-hidden
           fixed md:relative z-30
@@ -94,7 +118,9 @@ export function Sidebar() {
           {/* Header */}
           <div className="flex items-center justify-between px-3 pt-3 pb-2">
             <button
+              ref={hideButtonRef}
               onClick={toggleSidebar}
+              aria-label="Hide sidebar"
               className="p-2 rounded-lg transition-colors cursor-pointer"
               style={{ color: 'var(--color-text-secondary)' }}
               onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--color-bg-tertiary)')}
@@ -109,7 +135,8 @@ export function Sidebar() {
                 style={{ color: 'var(--color-text-secondary)' }}
                 onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--color-bg-tertiary)')}
                 onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                title={`Theme: ${settings.theme} (click for ${nextTheme})`}
+                title={`Theme: ${settings.theme}. Switch to ${nextTheme}`}
+                aria-label={`Theme: ${settings.theme}. Switch to ${nextTheme}`}
               >
                 <ThemeIcon size={16} />
               </button>
@@ -119,9 +146,23 @@ export function Sidebar() {
                 style={{ color: 'var(--color-text-secondary)' }}
                 onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--color-bg-tertiary)')}
                 onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                title="New chat"
+                title={singleKeys ? 'New chat (N)' : 'New chat'}
+                aria-label="New chat"
+                aria-keyshortcuts={singleKeys ? 'n' : undefined}
               >
                 <Plus size={18} />
+              </button>
+              <button
+                onClick={() => setShortcutHelpOpen(true)}
+                className="p-2 rounded-lg transition-colors cursor-pointer"
+                style={{ color: 'var(--color-text-secondary)' }}
+                onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--color-bg-tertiary)')}
+                onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+                title={singleKeys ? 'Keyboard shortcuts (?)' : 'Keyboard shortcuts'}
+                aria-label="Keyboard shortcuts"
+                aria-keyshortcuts={singleKeys ? '?' : undefined}
+              >
+                <Keyboard size={16} />
               </button>
             </div>
           </div>
@@ -129,6 +170,8 @@ export function Sidebar() {
           {/* Model badge */}
           <button
             onClick={() => setCommandPaletteOpen(true)}
+            aria-label={`${modelName}, choose a model`}
+            aria-keyshortcuts="Control+K"
             className="mx-3 mb-2 flex items-center gap-2 px-3 py-2 rounded-lg text-xs transition-colors cursor-pointer"
             style={{
               background: 'var(--color-bg-secondary)',
@@ -148,9 +191,7 @@ export function Sidebar() {
                 className="truncate block text-left"
                 style={{ color: deepResearch ? 'var(--color-accent)' : 'var(--color-text)' }}
               >
-                {deepResearch
-                  ? 'Deep Research'
-                  : selectedModel || serverInfo?.model || 'Select model'}
+                {modelName}
               </span>
               {modelLoading && (
                 <span className="text-[10px] block text-left" style={{ color: 'var(--color-accent)' }}>
@@ -159,11 +200,8 @@ export function Sidebar() {
               )}
             </div>
             {!modelLoading && (
-              <kbd
-                className="text-[10px] px-1.5 py-0.5 rounded font-mono"
-                style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-tertiary)' }}
-              >
-                ⌘K
+              <kbd className="text-[10px] px-1.5 py-0.5 rounded font-mono" style={KBD_STYLE}>
+                {modShortcutLabel('k')}
               </kbd>
             )}
           </button>
@@ -171,15 +209,27 @@ export function Sidebar() {
           {/* Search */}
           <div className="px-3 mb-2">
             <div
-              className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm"
+              className="focus-ring-within flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm"
               style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
             >
-              <Search size={14} style={{ color: 'var(--color-text-tertiary)' }} />
+              <Search size={14} aria-hidden="true" style={{ color: 'var(--color-text-tertiary)' }} />
               <input
-                type="text"
+                type="search"
                 placeholder="Search chats..."
+                aria-label="Search chats"
+                aria-keyshortcuts={singleKeys ? '/' : undefined}
+                {...{ [CHAT_SEARCH_ATTR]: '' }}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  // Down from the search box goes on to the chats it found.
+                  if (e.key !== 'ArrowDown') return;
+                  const first = document.querySelector<HTMLElement>('[data-conversation]');
+                  if (first) {
+                    e.preventDefault();
+                    first.focus();
+                  }
+                }}
                 className="flex-1 bg-transparent outline-none text-sm"
                 style={{ color: 'var(--color-text)' }}
               />
@@ -192,13 +242,17 @@ export function Sidebar() {
           </div>
 
           {/* Bottom nav */}
-          <nav className="px-2 pb-3 pt-2 flex flex-col gap-0.5" style={{ borderTop: '1px solid var(--color-border)' }}>
+          <nav aria-label="Pages" className="px-2 pb-3 pt-2 flex flex-col gap-0.5" style={{ borderTop: '1px solid var(--color-border)' }}>
             {navItems.map((item) => {
               const isActive = location.pathname === item.path;
+              const shortcut = settings.pageShortcutsEnabled ? shortcutForPath(item.path) : undefined;
               return (
-                <button
+                <Link
                   key={item.path}
-                  onClick={() => navigate(item.path)}
+                  to={item.path}
+                  aria-current={isActive ? 'page' : undefined}
+                  aria-keyshortcuts={shortcut?.key}
+                  title={shortcut ? `Keyboard shortcut: ${shortcutKeyLabel(shortcut)}` : undefined}
                   className="relative flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-colors w-full text-left cursor-pointer"
                   style={{
                     background: isActive ? 'var(--color-accent-subtle)' : 'transparent',
@@ -224,7 +278,16 @@ export function Sidebar() {
                   )}
                   <item.icon size={16} style={isActive ? { color: 'var(--color-accent)' } : undefined} />
                   {item.label}
-                </button>
+                  {shortcut && (
+                    <kbd
+                      aria-hidden="true"
+                      className="ml-auto text-[10px] px-1.5 py-0.5 rounded font-mono"
+                      style={KBD_STYLE}
+                    >
+                      {shortcutKeyLabel(shortcut)}
+                    </kbd>
+                  )}
+                </Link>
               );
             })}
           </nav>

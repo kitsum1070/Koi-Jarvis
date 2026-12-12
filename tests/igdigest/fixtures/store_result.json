@@ -1,0 +1,15 @@
+{
+  "store": true,
+  "media": [
+    {"id": "DmReel0001", "video": true, "creator": "sample_maker", "caption": "Fold a fitted sheet", "posted": "2026-09-30"},
+    {"id": "DmPhoto002", "video": false, "creator": "sample_artist", "caption": "", "posted": null}
+  ],
+  "links": [
+    "/direct/inbox/",
+    "/reel/DmReel0001/",
+    "/reel/LinkOnly003/?utm_source=ig_web",
+    "/p/PostOnly004/",
+    "https://www.instagram.com/sample_maker/",
+    null
+  ]
+}

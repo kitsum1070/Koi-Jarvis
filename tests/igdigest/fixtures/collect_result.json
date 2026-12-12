@@ -1,0 +1,9 @@
+{
+  "drawn": true,
+  "reels": [
+    {"id": "AbCdEf123", "url": "https://www.instagram.com/reel/AbCdEf123/", "creator": "sample_cook", "caption": "Crispy rice in 10 minutes", "posted": "2026-10-01", "views": 1200, "source": "clips_feed"},
+    {"id": "GhIjKl456", "url": "https://www.instagram.com/reel/GhIjKl456/", "creator": "sample_teacher", "caption": "Three phrasal verbs with get", "posted": "2026-10-02", "views": null, "source": null},
+    {"id": "", "creator": "broken_entry"},
+    {"id": "MnOpQr789", "creator": null, "caption": null, "posted": null}
+  ]
+}

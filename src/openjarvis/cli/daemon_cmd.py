@@ -22,6 +22,10 @@ from openjarvis.security.file_utils import secure_write_json, secure_write_text
 
 _PID_FILE = DEFAULT_CONFIG_DIR / "server.pid"
 _LOG_FILE = DEFAULT_CONFIG_DIR / "server.log"
+# The daemon runs `serve` through this module, which timestamps the log,
+# rotates it and leaves out /health probes. It is named here rather than
+# imported: `python -m` warns when the module it runs is already imported.
+_LOG_RUNNER = "openjarvis.cli.server_log"
 # Records the address the daemon was actually started on. Without it `status`
 # and `restart` fall back to the config defaults and misreport (or silently
 # move) the port whenever `start` was given an explicit --host/--port.
@@ -367,7 +371,7 @@ def clear_server_state(pid: int) -> None:
 
 @click.group()
 def daemon() -> None:
-    """Manage the OpenJarvis server daemon."""
+    """Manage the Koi-Jarvis server daemon."""
 
 
 @daemon.command()
@@ -383,7 +387,7 @@ def start(
     model_name: str | None,
     agent_name: str | None,
 ) -> None:
-    """Start the OpenJarvis server as a background daemon."""
+    """Start the Koi-Jarvis server as a background daemon."""
     console = Console(stderr=True)
 
     existing = _read_pid()
@@ -397,7 +401,7 @@ def start(
     bind_port = port if port is not None else config.server.port
 
     # Build command to run jarvis serve
-    cmd = [sys.executable, "-m", "openjarvis.cli", "serve"]
+    cmd = [sys.executable, "-m", _LOG_RUNNER, str(_LOG_FILE), "serve"]
     if host:
         cmd.extend(["--host", host])
     if port is not None:
@@ -438,6 +442,8 @@ def start(
     with _state_lock():
         existing = _read_pid_unlocked()
         if existing is None:
+            # The log runner reopens the file itself; this handle catches
+            # anything printed before it takes over, such as an import error.
             with open(_LOG_FILE, "a") as log_fh:
                 proc = subprocess.Popen(
                     cmd,
@@ -468,7 +474,7 @@ def start(
         raise click.ClickException(str(registration_error)) from registration_error
 
     console.print(
-        f"[green]OpenJarvis server starting[/green] (launch PID {proc.pid})\n"
+        f"[green]Koi-Jarvis server starting[/green] (launch PID {proc.pid})\n"
         f"  Requested URL: {_server_url(bind_host, bind_port)}\n"
         f"  Log: {_LOG_FILE}"
     )
@@ -476,7 +482,7 @@ def start(
 
 @daemon.command()
 def stop() -> None:
-    """Stop the running OpenJarvis server daemon."""
+    """Stop the running Koi-Jarvis server daemon."""
     console = Console(stderr=True)
     # Stop the graphical frontend too. It is a sibling process, not a child of
     # the daemon, so it otherwise outlives `stop` and keeps holding its port —
@@ -506,7 +512,7 @@ def stop() -> None:
 @daemon.command()
 @click.pass_context
 def restart(ctx: click.Context) -> None:
-    """Restart the OpenJarvis server daemon."""
+    """Restart the Koi-Jarvis server daemon."""
     console = Console(stderr=True)
     pid = _read_pid()
     previous = _read_state() if pid is not None else {}
@@ -526,7 +532,7 @@ def restart(ctx: click.Context) -> None:
 
 @daemon.command()
 def status() -> None:
-    """Show status of the OpenJarvis server daemon."""
+    """Show status of the Koi-Jarvis server daemon."""
     console = Console(stderr=True)
     pid = _read_pid()
     if pid is None:

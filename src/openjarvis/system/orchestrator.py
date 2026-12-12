@@ -136,6 +136,26 @@ class QueryOrchestrator:
         except KeyError:
             return {"content": f"Unknown agent: {agent_name}", "error": True}
 
+        # Operator ticks run inside an OperatorRunContext (set by
+        # openjarvis.operators.runtime.execute_operator_tick). It scopes the
+        # capability policy to the manifest's allow-list and wraps the engine
+        # so the operator's inference budget is enforced.
+        engine = s.engine
+        capability_policy = s.capability_policy
+        max_turns = s.config.agent.max_turns
+        run_ctx = None
+        if operator_id is not None:
+            from openjarvis.operators.runtime import current_operator_run
+
+            run_ctx = current_operator_run()
+            if run_ctx is not None and run_ctx.operator_id != operator_id:
+                run_ctx = None
+        if run_ctx is not None:
+            engine = run_ctx.wrap_engine(s.engine)
+            capability_policy = run_ctx.capability_policy(s.capability_policy)
+            if run_ctx.spec.max_turns:
+                max_turns = run_ctx.spec.max_turns
+
         agent_tools = s.tools
         if tool_names:
             agent_tools = self._build_tools(tool_names)
@@ -157,10 +177,10 @@ class QueryOrchestrator:
         }
         if getattr(agent_cls, "accepts_tools", False):
             agent_kwargs["tools"] = agent_tools
-            agent_kwargs["max_turns"] = s.config.agent.max_turns
+            agent_kwargs["max_turns"] = max_turns
             agent_kwargs["agent_id"] = agent_name
-            if s.capability_policy is not None:
-                agent_kwargs["capability_policy"] = s.capability_policy
+            if capability_policy is not None:
+                agent_kwargs["capability_policy"] = capability_policy
             if getattr(s, "rate_limiter", None) is not None:
                 agent_kwargs["rate_limiter"] = s.rate_limiter
             examples = getattr(s, "_skill_few_shot_examples", None)
@@ -171,7 +191,7 @@ class QueryOrchestrator:
         agent_kwargs.update(
             agent_security_kwargs(
                 agent_cls,
-                capability_policy=s.capability_policy,
+                capability_policy=capability_policy,
                 rate_limiter=getattr(s, "rate_limiter", None),
                 agent_id=agent_name,
             )
@@ -228,10 +248,10 @@ class QueryOrchestrator:
             )
 
         try:
-            ag = agent_cls(s.engine, s.model, **agent_kwargs)
+            ag = agent_cls(engine, s.model, **agent_kwargs)
         except TypeError:
             try:
-                ag = agent_cls(s.engine, s.model)
+                ag = agent_cls(engine, s.model)
             except TypeError:
                 ag = agent_cls()
 
@@ -240,7 +260,7 @@ class QueryOrchestrator:
         wire_agent_security(
             ag,
             bus=s.bus,
-            capability_policy=s.capability_policy,
+            capability_policy=capability_policy,
             rate_limiter=getattr(s, "rate_limiter", None),
             agent_id=agent_name,
         )

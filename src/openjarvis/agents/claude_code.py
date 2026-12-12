@@ -41,6 +41,69 @@ if not _RUNNER_SRC.exists():
     )
 
 
+#: Files copied from the bundled runner folder. ``chat.mjs`` is the streaming
+#: runner used by Voice Clip's phone chat.
+RUNNER_FILES = ("package.json", "index.mjs", "chat.mjs")
+
+
+def runner_dir() -> Path:
+    """Where the runner and its node_modules live (``~/.openjarvis/...``)."""
+    return get_config_dir() / "claude_code_runner"
+
+
+def ensure_runner() -> tuple[Path, str]:
+    """Copy the bundled runner to ``~/.openjarvis/claude_code_runner/`` and
+    install the Agent SDK when it is missing or outdated.
+
+    Returns ``(runner directory, path to node)``. Raises :class:`RuntimeError`
+    if Node.js or npm is not available.
+    """
+    node_path = shutil.which("node")
+    if node_path is None:
+        raise RuntimeError(
+            "ClaudeCodeAgent requires Node.js (>=22). "
+            "Install it from https://nodejs.org/ or via your package manager."
+        )
+    npm_path = shutil.which("npm")
+    if npm_path is None:
+        raise RuntimeError(
+            "ClaudeCodeAgent requires npm. Install Node.js (>=22) with npm."
+        )
+
+    dest = runner_dir()
+    dest.mkdir(parents=True, exist_ok=True)
+
+    for name in RUNNER_FILES:
+        if (_RUNNER_SRC / name).is_file():
+            shutil.copy2(_RUNNER_SRC / name, dest / name)
+
+    package = json.loads((dest / "package.json").read_text(encoding="utf-8"))
+    expected_sdk = package["dependencies"]["@anthropic-ai/claude-agent-sdk"]
+    installed_package = (
+        dest / "node_modules" / "@anthropic-ai" / "claude-agent-sdk" / "package.json"
+    )
+    try:
+        installed_sdk = json.loads(installed_package.read_text(encoding="utf-8")).get(
+            "version"
+        )
+    except (OSError, json.JSONDecodeError):
+        installed_sdk = None
+
+    # Existing caches contain the old CLI-only package, so validate the
+    # installed SDK instead of trusting that node_modules merely exists.
+    if installed_sdk != expected_sdk:
+        logger.info("Installing claude_code_runner dependencies...")
+        subprocess.run(
+            [npm_path, "install", "--omit=dev", "--include=optional"],
+            cwd=str(dest),
+            check=True,
+            capture_output=True,
+            timeout=120,
+        )
+
+    return dest, node_path
+
+
 @AgentRegistry.register("claude_code")
 class ClaudeCodeAgent(BaseAgent):
     """Agent that wraps the Claude Agent SDK via a Node.js subprocess.
@@ -107,53 +170,7 @@ class ClaudeCodeAgent(BaseAgent):
 
         Raises :class:`RuntimeError` if Node.js or npm is not available.
         """
-        node_path = shutil.which("node")
-        if node_path is None:
-            raise RuntimeError(
-                "ClaudeCodeAgent requires Node.js (>=22). "
-                "Install it from https://nodejs.org/ or via your package manager."
-            )
-        npm_path = shutil.which("npm")
-        if npm_path is None:
-            raise RuntimeError(
-                "ClaudeCodeAgent requires npm. Install Node.js (>=22) with npm."
-            )
-        self._node_executable = node_path
-
-        dest = get_config_dir() / "claude_code_runner"
-        dest.mkdir(parents=True, exist_ok=True)
-
-        for name in ("package.json", "index.mjs"):
-            shutil.copy2(_RUNNER_SRC / name, dest / name)
-
-        package = json.loads((dest / "package.json").read_text(encoding="utf-8"))
-        expected_sdk = package["dependencies"]["@anthropic-ai/claude-agent-sdk"]
-        installed_package = (
-            dest
-            / "node_modules"
-            / "@anthropic-ai"
-            / "claude-agent-sdk"
-            / "package.json"
-        )
-        try:
-            installed_sdk = json.loads(
-                installed_package.read_text(encoding="utf-8")
-            ).get("version")
-        except (OSError, json.JSONDecodeError):
-            installed_sdk = None
-
-        # Existing caches contain the old CLI-only package, so validate the
-        # installed SDK instead of trusting that node_modules merely exists.
-        if installed_sdk != expected_sdk:
-            logger.info("Installing claude_code_runner dependencies...")
-            subprocess.run(
-                [npm_path, "install", "--omit=dev", "--include=optional"],
-                cwd=str(dest),
-                check=True,
-                capture_output=True,
-                timeout=120,
-            )
-
+        dest, self._node_executable = ensure_runner()
         return dest
 
     # ------------------------------------------------------------------
@@ -272,4 +289,4 @@ class ClaudeCodeAgent(BaseAgent):
         return content, tool_results, metadata
 
 
-__all__ = ["ClaudeCodeAgent"]
+__all__ = ["RUNNER_FILES", "ClaudeCodeAgent", "ensure_runner", "runner_dir"]

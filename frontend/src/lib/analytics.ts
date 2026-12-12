@@ -85,7 +85,7 @@ export async function saveAnalyticsPreference(enabled: boolean): Promise<void> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ enabled }),
   });
-  if (!response.ok) throw new Error('Could not save your analytics choice. Please try again.');
+  if (!response.ok) throw new Error('Could not save your analytics choice. Try again.');
   const identity: AnalyticsIdentity = await response.json();
   if (identity.enabled !== enabled) throw new Error('Analytics choice was not saved.');
   if (enabled) {
@@ -145,7 +145,7 @@ export async function initAnalytics(force = false): Promise<void> {
     // to every event automatically, without per-call-site repetition.
     posthog.register({
       version: APP_VERSION,
-      platform: detectPlatform(),
+      platform: 'web',
     });
   } catch {
     // Any failure → analytics off, silently.
@@ -220,23 +220,4 @@ export async function hashId(s: string): Promise<string> {
   } catch {
     return '';
   }
-}
-
-/**
- * Detect platform string conforming to the events.py allowlist:
- * "tauri-macos" | "tauri-linux" | "tauri-windows" | "web".
- */
-export function detectPlatform(): string {
-  const ua =
-    typeof navigator !== 'undefined' ? navigator.userAgent.toLowerCase() : '';
-  const isTauri =
-    typeof window !== 'undefined' &&
-    !!(window as unknown as { __TAURI_INTERNALS__?: unknown })
-      .__TAURI_INTERNALS__;
-  if (isTauri) {
-    if (ua.includes('mac')) return 'tauri-macos';
-    if (ua.includes('windows')) return 'tauri-windows';
-    return 'tauri-linux';
-  }
-  return 'web';
 }

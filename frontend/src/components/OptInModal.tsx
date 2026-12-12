@@ -147,7 +147,7 @@ export function OptInModal({ onClose }: OptInModalProps) {
           </h2>
         </div>
         <p className="text-sm leading-relaxed mb-3" style={{ color: 'var(--color-text-secondary)' }}>
-          Share your savings on the leaderboard for a chance to win a Mac mini.
+          Share your savings on the leaderboard to enter.
         </p>
 
         {error && <p role="alert" className="text-xs mb-3" style={{ color: 'var(--color-error)' }}>{error}</p>}

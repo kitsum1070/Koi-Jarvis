@@ -18,6 +18,11 @@ except ImportError:
     pass
 
 try:
+    import openjarvis.tools.record_metric  # noqa: F401
+except ImportError:
+    pass
+
+try:
     import openjarvis.tools.retrieval  # noqa: F401
 except ImportError:
     pass
@@ -39,6 +44,11 @@ except ImportError:
 
 try:
     import openjarvis.tools.weather  # noqa: F401
+except ImportError:
+    pass
+
+try:
+    import openjarvis.tools.open_meteo_weather  # noqa: F401
 except ImportError:
     pass
 
@@ -168,6 +178,11 @@ except ImportError:
     pass
 
 try:
+    import openjarvis.tools.google_calendar  # noqa: F401
+except ImportError:
+    pass
+
+try:
     import openjarvis.tools.knowledge_search  # noqa: F401
 except ImportError:
     pass
@@ -182,5 +197,35 @@ try:
     import openjarvis.tools.proactive_tools  # noqa: F401
 except ImportError:
     pass
+
+try:
+    import openjarvis.tools.quick_lists  # noqa: F401
+except ImportError:
+    pass
+
+try:
+    import openjarvis.tools.music  # noqa: F401
+    import openjarvis.tools.startpage  # noqa: F401
+    import openjarvis.tools.voice_clip  # noqa: F401
+except ImportError:
+    pass
+
+try:
+    import openjarvis.tools.igdigest_tools  # noqa: F401
+except ImportError:
+    pass
+
+# PC control: media and volume, lyrics, reminders, opening things, coding sessions.
+for _pc_module in (
+    "media_control",
+    "lyrics",
+    "reminders",
+    "open_on_pc",
+    "coding_session",
+):
+    try:
+        __import__(f"openjarvis.tools.{_pc_module}")
+    except ImportError:
+        pass
 
 __all__ = ["BaseTool", "ToolExecutor", "ToolSpec"]

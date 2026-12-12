@@ -82,7 +82,7 @@ def _ensure_identity_prompt(messages: list[Message], app_config) -> list[Message
     ``_build_managed_system_prompt`` in ``agent_manager_routes.py``. Config
     resolution is wrapped so a broken/missing config degrades to "no
     injection" rather than crashing the endpoint, but the failure is logged
-    (per REVIEW.md — never silently swallow).
+    (never silently swallowed).
     """
 
     def _is_caller_system_prompt(m: Message) -> bool:
@@ -173,6 +173,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
     if (
         config is not None
         and config.agent.context_from_memory
+        and request_body.memory_context
         and request_body.messages
     ):
         try:

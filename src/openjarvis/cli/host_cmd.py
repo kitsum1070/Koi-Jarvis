@@ -397,7 +397,7 @@ def host(
     if backend != "ollama":
         console.print(f"[dim]The model server will be available at {host_url}[/dim]")
         console.print(
-            "[dim]OpenJarvis will auto-discover it. Press Ctrl+C to stop.[/dim]\n"
+            "[dim]Koi-Jarvis will auto-discover it. Press Ctrl+C to stop.[/dim]\n"
         )
 
     try:

@@ -269,7 +269,7 @@ def test_executor_uses_tool_loop_for_non_tool_agent_with_configured_tools(tmp_pa
     system.config = SimpleNamespace(
         agent=SimpleNamespace(default_system_prompt="GLOBAL_DEFAULT"),
         memory_files=MemoryFilesConfig(persona_name="none"),
-        system_prompt=SystemPromptConfig(),
+        system_prompt=SystemPromptConfig(include_date=False),
     )
     manager = AgentManager(db_path=str(tmp_path / "agents.db"))
     agent = manager.create_agent(
@@ -447,7 +447,7 @@ def test_simple_agent_without_tools_keeps_its_custom_system_prompt(tmp_path):
     system.config = SimpleNamespace(
         agent=SimpleNamespace(default_system_prompt="GLOBAL_DEFAULT"),
         memory_files=MemoryFilesConfig(persona_name="none"),
-        system_prompt=SystemPromptConfig(),
+        system_prompt=SystemPromptConfig(include_date=False),
     )
     manager = AgentManager(db_path=str(tmp_path / "agents.db"))
     agent = manager.create_agent(

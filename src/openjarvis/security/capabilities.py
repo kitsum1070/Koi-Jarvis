@@ -208,6 +208,7 @@ class CapabilityPolicy:
 # weaken these.  Keep explicitly-safe tools in the table with an empty list so
 # an omitted future built-in can be distinguished from a reviewed safe one.
 DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
+    "add_url_to_startpage": [Capability.NETWORK_FETCH],
     "agent_kill": [Capability.SYSTEM_ADMIN],
     "agent_list": [Capability.SYSTEM_ADMIN],
     "agent_send": [Capability.SYSTEM_ADMIN],
@@ -247,8 +248,20 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "git_diff": [Capability.FILE_READ],
     "git_log": [Capability.FILE_READ],
     "git_status": [Capability.FILE_READ],
+    "google_calendar_events": [Capability.NETWORK_FETCH],
     "http_request": [Capability.NETWORK_FETCH],
     "image_generate": [Capability.NETWORK_FETCH, Capability.FILE_WRITE],
+    "igdigest_list": [Capability.MEMORY_READ],
+    "igdigest_mark_watched": [Capability.MEMORY_WRITE],
+    "igdigest_rate": [Capability.MEMORY_WRITE],
+    "igdigest_remove": [Capability.MEMORY_WRITE],
+    # Drives a browser, downloads media and runs the judge in a subprocess.
+    "igdigest_run_daily": [
+        Capability.NETWORK_FETCH,
+        Capability.CODE_EXECUTE,
+        Capability.FILE_WRITE,
+    ],
+    "igdigest_undo_remove": [Capability.MEMORY_WRITE],
     "kg_add_entity": [Capability.MEMORY_WRITE],
     "kg_add_relation": [Capability.MEMORY_WRITE],
     "kg_neighbors": [Capability.MEMORY_READ],
@@ -261,27 +274,48 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "memory_manage": [Capability.MEMORY_READ, Capability.MEMORY_WRITE],
     "memory_retrieve": [Capability.MEMORY_READ],
     "memory_search": [Capability.MEMORY_READ],
+    "lyrics": [Capability.MEMORY_READ],
+    "media_control": [Capability.CODE_EXECUTE],
     "memory_store": [Capability.MEMORY_WRITE],
+    "open_on_pc": [Capability.CODE_EXECUTE],
     "pause_scheduled_task": [Capability.SCHEDULE_CREATE],
     "pdf_extract": [Capability.FILE_READ],
+    "play_background_music": [Capability.NETWORK_FETCH, Capability.CODE_EXECUTE],
     "queue_action": [Capability.MEMORY_WRITE],
+    "quick_list_add": [Capability.MEMORY_WRITE],
+    "quick_list_complete": [Capability.MEMORY_WRITE],
+    "quick_list_rename": [Capability.MEMORY_WRITE],
+    "quick_list_reopen": [Capability.MEMORY_WRITE],
+    "quick_list_show": [Capability.MEMORY_READ],
     "record_decision": [Capability.SYSTEM_ADMIN, Capability.MEMORY_WRITE],
+    "reminder_cancel": [Capability.MEMORY_WRITE],
+    "reminder_list": [Capability.MEMORY_READ],
+    "reminder_set": [Capability.MEMORY_WRITE],
+    # Writes only a counter for the operator run active in its own context.
+    "record_metric": [],
     "repl": [Capability.CODE_EXECUTE],
     "resume_scheduled_task": [Capability.SCHEDULE_CREATE],
     "retrieval": [Capability.MEMORY_READ],
     "scan_chunks": [Capability.MEMORY_READ],
     "schedule_task": [Capability.SCHEDULE_CREATE],
+    "set_music_volume": [Capability.CODE_EXECUTE],
     "shell_exec": [Capability.CODE_EXECUTE],
     "skill_manage": [Capability.FILE_READ, Capability.FILE_WRITE],
+    "start_coding_session": [Capability.CODE_EXECUTE],
+    "start_voice_clip": [Capability.CODE_EXECUTE],
+    "stop_music": [Capability.CODE_EXECUTE],
+    "stop_voice_clip": [Capability.CODE_EXECUTE],
     "text_to_speech": [Capability.NETWORK_FETCH, Capability.FILE_WRITE],
     "think": [],
     "user_profile_manage": [Capability.FILE_READ, Capability.FILE_WRITE],
+    "weather": [Capability.NETWORK_FETCH],
     "web_search": [Capability.NETWORK_FETCH],
 }
 
 _SAFE_BUILTIN_PROVENANCE = {
     "calculator": ("openjarvis.tools.calculator", "CalculatorTool"),
     "think": ("openjarvis.tools.think", "ThinkTool"),
+    "record_metric": ("openjarvis.tools.record_metric", "RecordMetricTool"),
 }
 
 

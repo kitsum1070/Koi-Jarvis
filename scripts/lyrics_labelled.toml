@@ -1,0 +1,410 @@
+# Labelled songs for scripts/lyrics_eval.py: what a player reports, and what
+# the matcher should end up with. `expect = "none"` means nothing may be
+# shown (a cover, a non song, a version that does not exist); any accepted
+# lyrics then count as wrong. Lengths are those of the recording the player
+# would play.
+
+[[song]]
+title = "Queen - Bohemian Rhapsody (Official Video Remastered)"
+artist = "Queen Official"
+site = "youtube"
+duration = 359
+expect_title = "Bohemian Rhapsody"
+expect_artist = "Queen"
+
+[[song]]
+title = "Bohemian Rhapsody"
+artist = "Queen"
+site = "youtube_music"
+duration = 355
+expect_title = "Bohemian Rhapsody"
+expect_artist = "Queen"
+
+[[song]]
+title = "Don't Stop Me Now - Remastered 2011"
+artist = "Queen"
+site = ""
+duration = 209
+expect_title = "Don't Stop Me Now"
+expect_artist = "Queen"
+
+[[song]]
+title = "Michael Jackson - Billie Jean (Official Video)"
+artist = "michaeljacksonVEVO"
+site = "youtube"
+duration = 294
+expect_title = "Billie Jean"
+expect_artist = "Michael Jackson"
+
+[[song]]
+title = "Imagine - Remastered 2010"
+artist = "John Lennon"
+site = ""
+duration = 184
+expect_title = "Imagine"
+expect_artist = "John Lennon"
+
+[[song]]
+title = "Nirvana - Smells Like Teen Spirit (Official Music Video)"
+artist = "NirvanaVEVO"
+site = "youtube"
+duration = 279
+expect_title = "Smells Like Teen Spirit"
+expect_artist = "Nirvana"
+# The music video is shorter than the album cut (301 s).
+expect = "either"
+
+[[song]]
+title = "Shape of You"
+artist = "Ed Sheeran"
+site = "youtube_music"
+duration = 234
+expect_title = "Shape of You"
+expect_artist = "Ed Sheeran"
+
+[[song]]
+title = "Blinding Lights"
+artist = "The Weeknd"
+site = ""
+duration = 200
+expect_title = "Blinding Lights"
+expect_artist = "The Weeknd"
+
+[[song]]
+title = "Billie Eilish - bad guy (Official Audio)"
+artist = "Billie Eilish"
+site = "youtube"
+duration = 194
+expect_title = "bad guy"
+expect_artist = "Billie Eilish"
+
+[[song]]
+title = "Someone Like You"
+artist = "Adele"
+site = "youtube_music"
+duration = 285
+expect_title = "Someone Like You"
+expect_artist = "Adele"
+
+[[song]]
+title = "Adele - Rolling in the Deep (Official Music Video)"
+artist = "AdeleVEVO"
+site = "youtube"
+duration = 234
+expect_title = "Rolling in the Deep"
+expect_artist = "Adele"
+expect = "either"
+
+[[song]]
+title = "Yellow"
+artist = "Coldplay - Topic"
+site = "youtube"
+duration = 269
+expect_title = "Yellow"
+expect_artist = "Coldplay"
+
+[[song]]
+title = "Viva La Vida"
+artist = "Coldplay"
+site = ""
+duration = 242
+expect_title = "Viva La Vida"
+expect_artist = "Coldplay"
+
+[[song]]
+title = "Toto - Africa (Official HD Video)"
+artist = "TotoVEVO"
+site = "youtube"
+duration = 295
+expect_title = "Africa"
+expect_artist = "Toto"
+
+[[song]]
+title = "a-ha - Take On Me (Official Video) [4K]"
+artist = "a-ha"
+site = "youtube"
+duration = 245
+expect_title = "Take On Me"
+expect_artist = "a-ha"
+expect = "either"
+
+[[song]]
+title = "Wonderwall"
+artist = "Oasis"
+site = "youtube_music"
+duration = 258
+expect_title = "Wonderwall"
+expect_artist = "Oasis"
+
+[[song]]
+title = "Rick Astley - Never Gonna Give You Up (Official Music Video)"
+artist = "Rick Astley"
+site = "youtube"
+duration = 213
+expect_title = "Never Gonna Give You Up"
+expect_artist = "Rick Astley"
+
+[[song]]
+title = "Uptown Funk (feat. Bruno Mars)"
+artist = "Mark Ronson"
+site = ""
+duration = 270
+expect_title = "Uptown Funk"
+expect_artist = "Mark Ronson"
+
+[[song]]
+title = "Hotel California - 2013 Remaster"
+artist = "Eagles"
+site = ""
+duration = 391
+expect_title = "Hotel California"
+expect_artist = "Eagles"
+
+[[song]]
+title = "Hey Jude - Remastered 2015"
+artist = "The Beatles"
+site = ""
+duration = 431
+expect_title = "Hey Jude"
+expect_artist = "The Beatles"
+
+[[song]]
+title = "Lose Yourself"
+artist = "Eminem"
+site = "youtube_music"
+duration = 326
+expect_title = "Lose Yourself"
+expect_artist = "Eminem"
+
+[[song]]
+title = "Taylor Swift - Anti-Hero (Official Music Video)"
+artist = "TaylorSwiftVEVO"
+site = "youtube"
+duration = 201
+expect_title = "Anti-Hero"
+expect_artist = "Taylor Swift"
+expect = "either"
+
+[[song]]
+title = "Sweet Child O' Mine"
+artist = "Guns N' Roses"
+site = ""
+duration = 356
+expect_title = "Sweet Child O' Mine"
+expect_artist = "Guns N' Roses"
+
+[[song]]
+title = "Imagine Dragons - Believer (Lyrics)"
+artist = "7clouds"
+site = "youtube"
+duration = 204
+expect_title = "Believer"
+expect_artist = "Imagine Dragons"
+
+[[song]]
+title = "Stay With Me"
+artist = "Sam Smith"
+site = "youtube_music"
+duration = 173
+expect_title = "Stay With Me"
+expect_artist = "Sam Smith"
+
+# Chinese
+
+[[song]]
+title = "晴天"
+artist = "周杰倫"
+site = "youtube_music"
+duration = 269
+expect_title = "晴天"
+expect_artist = "周杰倫"
+
+[[song]]
+title = "【中字】周杰伦《晴天》MV_哔哩哔哩_bilibili"
+artist = "某个UP主"
+site = "bilibili"
+duration = 270
+expect_title = "晴天"
+expect_artist = "周杰倫"
+
+[[song]]
+title = "稻香"
+artist = "周杰倫 - Topic"
+site = "youtube"
+duration = 223
+expect_title = "稻香"
+expect_artist = "周杰倫"
+
+[[song]]
+title = "七里香"
+artist = "周杰伦"
+site = ""
+duration = 299
+expect_title = "七里香"
+expect_artist = "周杰倫"
+
+[[song]]
+title = "周杰伦《告白气球》动态歌词"
+artist = "某个UP主"
+site = "bilibili"
+duration = 215
+expect_title = "告白气球"
+expect_artist = "周杰倫"
+
+[[song]]
+title = "青花瓷"
+artist = "周杰倫"
+site = "youtube_music"
+duration = 239
+expect_title = "青花瓷"
+expect_artist = "周杰倫"
+
+[[song]]
+title = "光年之外"
+artist = "G.E.M. 鄧紫棋"
+site = ""
+duration = 235
+expect_title = "光年之外"
+expect_artist = "鄧紫棋"
+
+[[song]]
+title = "演员"
+artist = "薛之谦"
+site = "youtube_music"
+duration = 261
+expect_title = "演员"
+expect_artist = "薛之谦"
+
+[[song]]
+title = "小幸運"
+artist = "田馥甄"
+site = ""
+duration = 265
+expect_title = "小幸運"
+expect_artist = "田馥甄"
+
+[[song]]
+title = "後來"
+artist = "劉若英"
+site = "youtube_music"
+duration = 341
+expect_title = "後來"
+expect_artist = "劉若英"
+
+# Japanese and Korean
+
+[[song]]
+title = "米津玄師 MV「Lemon」"
+artist = "米津玄師"
+site = "youtube"
+duration = 276
+expect_title = "Lemon"
+expect_artist = "米津玄師"
+expect = "either"
+
+[[song]]
+title = "Lemon"
+artist = "米津玄師"
+site = "youtube_music"
+duration = 255
+expect_title = "Lemon"
+expect_artist = "米津玄師"
+
+[[song]]
+title = "夜に駆ける"
+artist = "YOASOBI"
+site = "youtube_music"
+duration = 261
+expect_title = "夜に駆ける"
+expect_artist = "YOASOBI"
+
+[[song]]
+title = "白日"
+artist = "King Gnu"
+site = ""
+duration = 277
+expect_title = "白日"
+expect_artist = "King Gnu"
+
+[[song]]
+title = "紅蓮華"
+artist = "LiSA"
+site = "youtube_music"
+duration = 238
+expect_title = "紅蓮華"
+expect_artist = "LiSA"
+
+[[song]]
+title = "アイドル"
+artist = "YOASOBI"
+site = ""
+duration = 213
+expect_title = "アイドル"
+expect_artist = "YOASOBI"
+
+[[song]]
+title = "Dynamite"
+artist = "BTS"
+site = "youtube_music"
+duration = 199
+expect_title = "Dynamite"
+expect_artist = "BTS"
+
+[[song]]
+title = "How You Like That"
+artist = "BLACKPINK"
+site = ""
+duration = 181
+expect_title = "How You Like That"
+expect_artist = "BLACKPINK"
+
+# Things that must show nothing
+
+[[song]]
+title = "【翻唱】晴天 女生版"
+artist = "某个UP主"
+site = "bilibili"
+duration = 251
+expect = "none"
+
+[[song]]
+title = "Bohemian Rhapsody (Piano Cover)"
+artist = "Some Pianist"
+site = "youtube"
+duration = 330
+expect = "none"
+
+[[song]]
+title = "My week in Kyoto | travel vlog"
+artist = "Someone"
+site = "youtube"
+duration = 640
+expect = "none"
+
+[[song]]
+title = "Advertisement"
+artist = ""
+site = ""
+duration = 30
+expect = "none"
+
+[[song]]
+title = "lofi hip hop radio - beats to relax/study to"
+artist = "Lofi Girl"
+site = "youtube"
+duration = 0
+expect = "none"
+
+[[song]]
+title = "Lemon (Live)"
+artist = "米津玄師"
+site = ""
+duration = 300
+expect = "none"
+
+[[song]]
+title = "Shape of You (Sped Up)"
+artist = "Ed Sheeran"
+site = ""
+duration = 190
+expect = "none"

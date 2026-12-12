@@ -924,3 +924,118 @@ class TestOrchestratorGovernanceHook:
         assert calls == []
         assert result.tool_results[0].success is False
         assert "not an object" in result.tool_results[0].content
+
+
+# ---------------------------------------------------------------------------
+# Replies that claim an action without calling a tool
+# ---------------------------------------------------------------------------
+
+
+def _reply(content: str, tool_calls=None) -> dict:
+    out = {
+        "content": content,
+        "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8},
+        "model": "test-model",
+        "finish_reason": "tool_calls" if tool_calls else "stop",
+    }
+    if tool_calls:
+        out["tool_calls"] = tool_calls
+    return out
+
+
+class TestUnbackedActionClaims:
+    def test_claim_patterns(self):
+        from openjarvis.agents.orchestrator import claims_unbacked_action
+
+        for text in (
+            "I'll start the Voice Clip dictation server so you can speak.",
+            "The Voice Clip server is now running in the background.",
+            "Let me check the weather for you.",
+            "I’ve added milk to your shopping list.",
+            "I'm starting the music now.",
+            "Your task has been marked as done.",
+            "I've brought the Voice Clip window to the front.",
+            "The window should be at the front of your desktop now.",
+            "The Voice Clip window has opened on your PC.",
+            "The Voice Clip window should be popping up on your screen now.",
+        ):
+            assert claims_unbacked_action(text), text
+        for text in (
+            "I'm doing well, thanks! How about you?",
+            "I'm running on your PC with a local model.",
+            "The shop is open until 10 pm.",
+            "Let me know if you need anything else.",
+            "I can start Voice Clip if you like.",
+            "",
+        ):
+            assert not claims_unbacked_action(text), text
+
+    def test_claim_without_tool_call_is_retried_with_the_tool(self):
+        engine = MagicMock()
+        engine.engine_id = "mock"
+        engine.generate.side_effect = [
+            _reply("I'll calculate that now. Let me run the numbers."),
+            _reply(
+                "",
+                [
+                    {
+                        "id": "c1",
+                        "name": "calculator",
+                        "arguments": '{"expression":"6*7"}',
+                    }
+                ],
+            ),
+            _reply("It is 42."),
+        ]
+        agent = OrchestratorAgent(engine, "test-model", tools=[_CalculatorStub()])
+        result = agent.run("what is 6 times 7")
+        assert result.content == "It is 42."
+        assert [r.tool_name for r in result.tool_results] == ["calculator"]
+        messages = engine.generate.call_args_list[1].args[0]
+        assert any(
+            m.role == Role.USER and "called no tool" in m.content for m in messages
+        )
+
+    def test_claim_is_nudged_only_once(self):
+        engine = MagicMock()
+        engine.engine_id = "mock"
+        engine.generate.side_effect = [
+            _reply("I'll start it now."),
+            _reply("I've started it."),
+        ]
+        agent = OrchestratorAgent(engine, "test-model", tools=[_CalculatorStub()])
+        result = agent.run("start it")
+        assert result.content == "I've started it."
+        assert engine.generate.call_count == 2
+
+    def test_no_nudge_without_tools_or_after_a_tool_ran(self):
+        engine = _make_engine_no_tools("I'll start it now.")
+        agent = OrchestratorAgent(engine, "test-model")
+        assert agent.run("start it").content == "I'll start it now."
+        assert engine.generate.call_count == 1
+
+        engine = _make_engine_with_tool_call(final_content="I've added it up: 4.")
+        agent = OrchestratorAgent(engine, "test-model", tools=[_CalculatorStub()])
+        assert agent.run("2+2").content == "I've added it up: 4."
+        assert engine.generate.call_count == 2
+
+    def test_plain_answer_is_not_nudged(self):
+        engine = _make_engine_no_tools("I'm doing well, thanks!")
+        agent = OrchestratorAgent(engine, "test-model", tools=[_CalculatorStub()])
+        assert agent.run("how are you").content == "I'm doing well, thanks!"
+        assert engine.generate.call_count == 1
+
+    def test_think_alone_does_not_back_a_claim(self):
+        engine = MagicMock()
+        engine.engine_id = "mock"
+        engine.generate.side_effect = [
+            _reply(
+                "",
+                [{"id": "t1", "name": "think", "arguments": '{"thought":"hm"}'}],
+            ),
+            _reply("I've started it."),
+            _reply("I have not started anything yet."),
+        ]
+        agent = OrchestratorAgent(engine, "test-model", tools=[_ThinkStub()])
+        assert agent.run("start it").content == "I have not started anything yet."
+        assert engine.generate.call_count == 3

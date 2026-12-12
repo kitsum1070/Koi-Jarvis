@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import signal
-import sys
+import threading
 from typing import Optional
 
 import click
@@ -231,7 +231,7 @@ def scheduler_run_task(agent_name: str, dry_run: bool) -> None:
 
     Finds the first active scheduled task whose agent matches AGENT_NAME
     and runs it right now — useful for testing and for launchd invocation
-    when OpenJarvis is not running as a persistent daemon.
+    when Koi-Jarvis is not running as a persistent daemon.
 
     Example (launchd plist ProgramArguments):
         jarvis scheduler run-task proactive
@@ -251,7 +251,7 @@ def scheduler_run_task(agent_name: str, dry_run: bool) -> None:
             return
 
         if dry_run:
-            console.print("[dim]Dry run — would execute:[/dim]")
+            console.print("[dim]Dry run, would execute:[/dim]")
             console.print(f"  Task : {match.id}")
             console.print(f"  Agent: {match.agent}")
             console.print(f"  Prompt: {match.prompt[:80]}")
@@ -298,39 +298,76 @@ def scheduler_run_task(agent_name: str, dry_run: bool) -> None:
 @scheduler.command("start")
 @click.option(
     "--poll-interval",
-    default=60,
+    default=None,
     type=int,
-    help="Seconds between poll cycles.",
+    help="Seconds between poll cycles (default: [scheduler] poll_interval).",
 )
-def scheduler_start(poll_interval: int) -> None:
-    """Start the scheduler daemon (foreground)."""
+def scheduler_start(poll_interval: Optional[int]) -> None:
+    """Run scheduled tasks and operators in the foreground until Ctrl+C.
+
+    Use this when ``jarvis serve`` is not running. Both may run at once:
+    only one of them executes tasks, the other stands by.
+    """
     console = Console()
-    store = _get_store()
-
-    from openjarvis.scheduler.scheduler import TaskScheduler
-
-    sched = TaskScheduler(store, poll_interval=poll_interval)
-    sched.start()
-    console.print(
-        f"[green]Scheduler running (poll every {poll_interval}s). "
-        "Press Ctrl+C to stop.[/green]"
-    )
-
-    def _handle_signal(signum: int, frame: object) -> None:
-        sched.stop()
-        store.close()
-        console.print("\n[yellow]Scheduler stopped.[/yellow]")
-        sys.exit(0)
-
-    signal.signal(signal.SIGINT, _handle_signal)
-    signal.signal(signal.SIGTERM, _handle_signal)
-
-    # Block main thread until the daemon thread dies
+    stop_event = threading.Event()
     try:
-        signal.pause()
-    except AttributeError:
-        # signal.pause() not available on Windows
-        import time
+        from openjarvis.scheduler.service import SchedulerService
+        from openjarvis.system import SystemBuilder
 
-        while True:
-            time.sleep(1)
+        system = SystemBuilder().scheduler(True).sessions(True).build()
+    except Exception as exc:
+        console.print(f"[red]Could not start the scheduler: {exc}[/red]")
+        raise SystemExit(1)
+
+    service = SchedulerService(system, label="cli", poll_interval=poll_interval)
+    try:
+        holds = service.start()
+        interval = system.scheduler._poll_interval
+        console.print(
+            f"[green]Scheduler running (poll every {interval}s). "
+            "Press Ctrl+C to stop.[/green]"
+        )
+        if service.activated_operators:
+            names = ", ".join(service.activated_operators)
+            console.print(f"  Operators activated: [cyan]{names}[/cyan]")
+        if not holds:
+            console.print(
+                "[yellow]Another scheduler process is running tasks "
+                f"({service.lease_holder()}). This one stands by and takes "
+                "over if that process stops.[/yellow]"
+            )
+        _install_stop_handlers(stop_event)
+        _wait_until_stopped(stop_event)
+    finally:
+        service.stop()
+        system.close()
+        console.print("\n[yellow]Scheduler stopped.[/yellow]")
+
+
+def _install_stop_handlers(stop_event: threading.Event) -> None:
+    """Set *stop_event* on Ctrl+C, SIGTERM and (on Windows) Ctrl+Break."""
+
+    def _handle(signum: int, frame: object) -> None:
+        stop_event.set()
+
+    for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        try:
+            signal.signal(sig, _handle)
+        except (OSError, ValueError):
+            pass
+
+
+def _wait_until_stopped(stop_event: threading.Event, tick: float = 1.0) -> None:
+    """Block until *stop_event* is set.
+
+    Waits in short slices: on Windows an unbounded ``Event.wait()`` cannot be
+    interrupted by Ctrl+C, and ``signal.pause()`` does not exist there.
+    """
+    try:
+        while not stop_event.wait(timeout=tick):
+            pass
+    except KeyboardInterrupt:
+        stop_event.set()

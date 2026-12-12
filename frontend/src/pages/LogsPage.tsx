@@ -58,7 +58,7 @@ export function LogsPage() {
             </div>
           </div>
           <p className="text-sm mt-2 max-w-2xl" style={{ color: 'var(--color-text-secondary)' }}>
-            Recent activity — chat events, model switches, tool calls, and system messages from this session.
+            This session only, last 500 entries. A reload clears them.
           </p>
         </header>
 
@@ -69,7 +69,7 @@ export function LogsPage() {
         >
           {logEntries.length === 0 ? (
             <div className="text-center py-12" style={{ color: 'var(--color-text-tertiary)' }}>
-              No log entries yet. Logs appear as you chat, switch models, and interact with the app.
+              No log entries yet.
             </div>
           ) : (
             logEntries.map((entry, i) => (

@@ -51,31 +51,6 @@ OpenJarvis is that stack. It is a framework for local-first personal AI, built a
     This installs dependencies, starts Ollama + a local model, launches the backend
     and frontend, and opens `http://localhost:5173` in your browser.
 
-=== "Desktop App"
-
-    The desktop app is a native window for the OpenJarvis UI.
-    The backend (Ollama + inference) runs on your machine — start it first, then open the app.
-
-    **Step 1.** Start the backend:
-
-    ```bash
-    git clone https://github.com/open-jarvis/OpenJarvis.git
-    cd OpenJarvis
-    ./scripts/quickstart.sh
-    ```
-
-    **Step 2.** Download and open the desktop app:
-
-    [Download for macOS](https://github.com/open-jarvis/OpenJarvis/releases/latest/download/OpenJarvis_universal.dmg){ .md-button .md-button--primary }
-
-    Also available for [Windows](https://github.com/open-jarvis/OpenJarvis/releases/latest/download/OpenJarvis_x64-setup.exe), [Linux (DEB)](https://github.com/open-jarvis/OpenJarvis/releases/latest/download/OpenJarvis_amd64.deb), and [Linux (RPM)](https://github.com/open-jarvis/OpenJarvis/releases/latest/download/OpenJarvis_x86_64.rpm). See the [Downloads](downloads.md) page for details.
-
-    The app connects to `http://localhost:8000` automatically.
-
-    !!! warning "macOS first launch"
-
-        Run `xattr -cr /Applications/OpenJarvis.app` if the app shows as "damaged".
-
 === "Python SDK"
 
     ```python

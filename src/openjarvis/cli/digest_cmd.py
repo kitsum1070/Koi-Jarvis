@@ -10,7 +10,6 @@ import click
 from rich.console import Console
 from rich.markdown import Markdown
 
-from openjarvis.agents.digest_store import DigestStore
 from openjarvis.core.config import DEFAULT_CONFIG_PATH, load_config
 
 
@@ -162,6 +161,10 @@ def digest(
         _handle_schedule(console, schedule)
         return
 
+    # Imported here: openjarvis.agents loads every agent and tool, which would
+    # otherwise slow down every jarvis command, including server start.
+    from openjarvis.agents.digest_store import DigestStore
+
     store = DigestStore(db_path=db_path) if db_path else DigestStore()
 
     if history:
@@ -202,9 +205,7 @@ def digest(
             return
 
         audio_path = str(artifact.audio_path)
-        console.print(f"[dim]Audio path: '{audio_path}'[/dim]")
         has_audio = bool(audio_path) and artifact.audio_path.exists()
-        console.print(f"[dim]Audio available: {has_audio}[/dim]")
         if has_audio:
             audio_thread = threading.Thread(
                 target=_play_audio, args=(audio_path,), daemon=True
@@ -212,8 +213,10 @@ def digest(
             audio_thread.start()
             console.print("[dim]Playing audio...[/dim]")
         else:
-            console.print("[yellow]Audio unavailable — TTS failed.[/yellow]")
-            console.print("[yellow]Check OPENAI_API_KEY is set.[/yellow]")
+            console.print(
+                "[yellow]No audio: text-to-speech failed "
+                "(check tts_backend under [digest] in config.toml).[/yellow]"
+            )
 
         console.print(Markdown(artifact.text))
         store.close()

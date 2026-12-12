@@ -126,6 +126,35 @@ def test_health_endpoint_includes_unavailable_reason(client, mock_speech_backend
     assert data["reason"] == "Install with: uv sync --extra desktop"
 
 
+def _loading_client():
+    from fastapi import FastAPI
+
+    from openjarvis.server.api_routes import speech_router
+
+    app = FastAPI()
+    app.state.speech_backend = None
+    app.state.speech_loading = True
+    app.include_router(speech_router)
+    return TestClient(app)
+
+
+def test_health_reports_loading_while_backend_loads():
+    response = _loading_client().get("/v1/speech/health")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["available"] is False
+    assert data["loading"] is True
+
+
+def test_transcribe_while_loading_asks_to_retry():
+    response = _loading_client().post(
+        "/v1/speech/transcribe",
+        files={"file": ("test.wav", b"fake audio data", "audio/wav")},
+    )
+    assert response.status_code == 503
+    assert "still loading" in response.json()["detail"]
+
+
 def test_health_no_backend():
     from fastapi import FastAPI
     from fastapi.testclient import TestClient

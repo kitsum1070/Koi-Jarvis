@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import List, Literal, Optional, Tuple
 
@@ -59,7 +60,28 @@ class SystemPromptBuilder:
             parts.append(f"\n\n## Session Context\n\n{self._session_context}")
         if self._previous_state:
             parts.append(f"\n\n## Previous State\n\n{self._previous_state}")
+        today = self._today_text()
+        if today:
+            parts.append(f"\n\n{today}" if any(parts) else today)
         return "".join(parts)
+
+    @staticmethod
+    def _now() -> datetime:
+        return datetime.now().astimezone()
+
+    def _today_text(self) -> str:
+        """Today's date in the PC's time zone, or "" when switched off."""
+        if not self._sp_config.include_date:
+            return ""
+        now = self._now()
+        offset = now.strftime("%z")
+        offset = f"UTC{offset[:3]}:{offset[3:]}" if offset else "UTC"
+        return (
+            "## Today\n\n"
+            f"Today is {now:%A} {now.day} {now:%B %Y} "
+            f"(time zone {now.tzname()}, {offset}). Use it whenever a question "
+            "depends on the date."
+        )
 
     def sections(self) -> list[PromptSection]:
         """Return prompt sections with lightweight cache/debug metadata."""
@@ -79,6 +101,16 @@ class SystemPromptBuilder:
                     name="previous_state",
                     content=f"## Previous State\n\n{self._previous_state}",
                     source="previous_state",
+                    cache_segment="dynamic_suffix",
+                )
+            )
+        today = self._today_text()
+        if today:
+            sections.append(
+                PromptSection(
+                    name="today",
+                    content=today,
+                    source="clock",
                     cache_segment="dynamic_suffix",
                 )
             )

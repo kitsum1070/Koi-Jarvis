@@ -392,7 +392,7 @@ def _results_to_dicts(checks: List[CheckResult]) -> List[Dict[str, Any]]:
 @click.command()
 @click.option("--json", "as_json", is_flag=True, help="Output results as JSON.")
 def doctor(as_json: bool) -> None:
-    """Run diagnostic checks on your OpenJarvis installation."""
+    """Run diagnostic checks on your Koi-Jarvis installation."""
     checks = _run_all_checks()
 
     if as_json:
@@ -401,7 +401,7 @@ def doctor(as_json: bool) -> None:
 
     console = Console()
     console.print()
-    console.print("[bold]OpenJarvis Doctor[/bold]")
+    console.print("[bold]Koi-Jarvis Doctor[/bold]")
     console.print()
 
     table = Table(show_header=True, header_style="bold")

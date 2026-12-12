@@ -123,6 +123,16 @@ def _isolated_openjarvis_home(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _accept_test_client_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let in-process test clients reach apps built by ``create_app``.
+
+    Starlette's ``TestClient`` sends ``Host: testserver``, a name the API
+    server refuses outside tests to stop DNS rebinding.
+    """
+    monkeypatch.setenv("OPENJARVIS_ALLOWED_HOSTS", "testserver")
+
+
+@pytest.fixture(autouse=True)
 def _clean_registries() -> None:
     """Ensure each test starts with empty registries and a fresh event bus."""
     ModelRegistry.clear()

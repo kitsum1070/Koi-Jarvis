@@ -18,35 +18,26 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 const invitation = (sharingModalSeen: boolean) => ({
-  ready: false,
   sharingModalSeen,
   open: vi.fn(),
   markSharingModalSeen: vi.fn(),
 });
 
-describe('analytics invitation after setup', () => {
-  it('does not consume a fresh user invitation while setup is incomplete', () => {
+describe('analytics invitation', () => {
+  it('opens the dialog for a new user without asking the server', () => {
     const request = invitation(false);
     offerAnalyticsChoice(request);
-    expect(request.open).not.toHaveBeenCalled();
-    expect(request.markSharingModalSeen).not.toHaveBeenCalled();
-    expect(stored.has(seenKey)).toBe(false);
-    expect(mocks.fetchIdentity).not.toHaveBeenCalled();
-
-    offerAnalyticsChoice({ ...request, ready: true });
     expect(request.open).toHaveBeenCalledOnce();
     expect(request.markSharingModalSeen).toHaveBeenCalledOnce();
     expect(stored.get(seenKey)).toBe('true');
+    expect(mocks.fetchIdentity).not.toHaveBeenCalled();
   });
 
-  it('waits for the desktop backend before checking an existing user choice', async () => {
+  it('asks the server before reopening for an existing user', async () => {
     const request = invitation(true);
-    offerAnalyticsChoice(request);
-    expect(mocks.fetchIdentity).not.toHaveBeenCalled();
-    expect(stored.has(seenKey)).toBe(false);
-
     mocks.fetchIdentity.mockResolvedValue({ choice_recorded: false });
-    offerAnalyticsChoice({ ...request, ready: true });
+    offerAnalyticsChoice(request);
+    expect(mocks.fetchIdentity).toHaveBeenCalledOnce();
     await vi.waitFor(() => expect(request.open).toHaveBeenCalledOnce());
     expect(stored.get(seenKey)).toBe('true');
   });
@@ -54,7 +45,7 @@ describe('analytics invitation after setup', () => {
   it('does not reopen for an existing user who already recorded a choice', async () => {
     const request = invitation(true);
     mocks.fetchIdentity.mockResolvedValue({ choice_recorded: true });
-    offerAnalyticsChoice({ ...request, ready: true });
+    offerAnalyticsChoice(request);
     await vi.waitFor(() => expect(stored.get(seenKey)).toBe('true'));
     expect(request.open).not.toHaveBeenCalled();
   });
@@ -63,7 +54,7 @@ describe('analytics invitation after setup', () => {
     const request = invitation(true);
     let finish: (identity: { choice_recorded: boolean }) => void = () => {};
     mocks.fetchIdentity.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
-    const cancel = offerAnalyticsChoice({ ...request, ready: true });
+    const cancel = offerAnalyticsChoice(request);
     cancel?.();
     finish({ choice_recorded: false });
     await Promise.resolve();
@@ -71,16 +62,16 @@ describe('analytics invitation after setup', () => {
     expect(stored.has(seenKey)).toBe(false);
   });
 
-  it('keeps a failed lookup eligible for the next ready launch', async () => {
+  it('keeps a failed lookup eligible for the next launch', async () => {
     const request = invitation(true);
     mocks.fetchIdentity.mockRejectedValueOnce(new Error('Server unavailable'));
-    offerAnalyticsChoice({ ...request, ready: true });
+    offerAnalyticsChoice(request);
     await Promise.resolve();
     await Promise.resolve();
     expect(stored.has(seenKey)).toBe(false);
 
     mocks.fetchIdentity.mockResolvedValue({ choice_recorded: false });
-    offerAnalyticsChoice({ ...request, ready: true });
+    offerAnalyticsChoice(request);
     await vi.waitFor(() => expect(request.open).toHaveBeenCalledOnce());
     expect(stored.get(seenKey)).toBe('true');
   });

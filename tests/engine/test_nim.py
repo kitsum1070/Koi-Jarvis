@@ -133,3 +133,35 @@ def test_health_falls_back_to_models(respx_mock) -> None:
     assert engine.health() is True
     assert models.called
     engine.close()
+
+
+def test_hosted_endpoint_without_key_is_unhealthy(respx_mock, monkeypatch) -> None:
+    """Without NIM_API_KEY the hosted endpoint must not be offered as a fallback."""
+    monkeypatch.delenv("NIM_API_KEY", raising=False)
+    monkeypatch.delenv("NIM_HOST", raising=False)
+    engine = NIMEngine()
+
+    assert engine.is_cloud is True
+    assert engine.health() is False
+    assert not respx_mock.calls
+    engine.close()
+
+
+def test_hosted_endpoint_with_key_checks_health(respx_mock, monkeypatch) -> None:
+    monkeypatch.setenv("NIM_API_KEY", "nvapi-test")
+    monkeypatch.delenv("NIM_HOST", raising=False)
+    host = NIMEngine._default_host
+    respx_mock.get(f"{host}/v1/health/ready").mock(return_value=httpx.Response(200))
+    engine = NIMEngine()
+
+    assert engine.is_cloud is True
+    assert engine.health() is True
+    engine.close()
+
+
+def test_self_hosted_endpoint_is_not_cloud(monkeypatch) -> None:
+    monkeypatch.delenv("NIM_API_KEY", raising=False)
+    engine = NIMEngine(host="http://127.0.0.1:9000")
+
+    assert engine.is_cloud is False
+    engine.close()

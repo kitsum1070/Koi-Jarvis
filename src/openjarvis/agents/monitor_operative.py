@@ -187,6 +187,7 @@ class MonitorOperativeAgent(ToolUsingAgent):
     ) -> AgentResult:
         """Execute the agent on *input* with the configured strategies."""
         self._emit_turn_start(input)
+        loop_guard = self._new_loop_guard()
 
         # 1. Build system prompt with state context
         #    Priority: constructor arg > file override > hardcoded default
@@ -318,8 +319,8 @@ class MonitorOperativeAgent(ToolUsingAgent):
             tool_calls_to_exec = tool_calls
             for tc in tool_calls_to_exec:
                 # Loop guard check
-                if self._loop_guard:
-                    verdict = self._loop_guard.check_call(
+                if loop_guard:
+                    verdict = loop_guard.check_call(
                         tc.name,
                         tc.arguments,
                     )

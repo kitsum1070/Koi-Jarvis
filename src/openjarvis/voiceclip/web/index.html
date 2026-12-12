@@ -1,0 +1,1293 @@
+<!doctype html>
+<html lang="zh-HK">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0a0a0e">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="manifest" href="/static/manifest.json">
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="/static/icon-32.png">
+<link rel="apple-touch-icon" href="/static/icon-192.png">
+<title>Voice Clip</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; color: #eee; font-family: system-ui, sans-serif; overflow: hidden; }
+  body { background: radial-gradient(120% 80% at 50% 0%, #1c1c26 0%, #0f0f15 45%, #050507 100%) fixed;
+         display: flex; flex-direction: column; padding: 6px 12px calc(10px + env(safe-area-inset-bottom)); touch-action: manipulation; }
+  button { font-family: inherit; }
+
+  /* top bar: menu top-left */
+  header { display: flex; align-items: center; height: 46px; flex: 0 0 auto; gap: 8px; }
+  #menuBtn { width: 44px; height: 44px; border: 1px solid #2a2a33; border-radius: 50%; background: rgba(255,255,255,.04); color: #ddd; font-size: 22px; }
+  #status { flex: 1; font-size: 13px; color: #9a9aa6; text-align: center; }
+  /* top right: Ask Jarvis mode, the sentence goes to Jarvis instead of the PC */
+  #askBtn { width: 44px; height: 44px; flex: 0 0 auto; border: 1px solid #2a2a33; border-radius: 50%; background: rgba(255,255,255,.04); color: #ddd;
+            font-size: 18px; font-weight: 700; }
+  #askBtn.on { background: #1f8f6a; border-color: #36c492; color: #fff; }
+  #askBtn:disabled { color: #555; }
+  body.ask #btn { border-color: #36c492; }
+  #history .item.q { border-color: rgba(54,196,146,.5); }
+  #history .item.reply { background: rgba(54,196,146,.10); border-color: rgba(54,196,146,.35); }
+  #history .item.reply.wait { color: #888; font-style: italic; }
+  #history .item.reply.err { color: #ff9a9a; }
+  #history .item .speak { margin-left: 8px; padding: 2px 10px; border-radius: 10px; border: 1px solid #3a3a46; background: rgba(255,255,255,.06); color: #ddd; font-size: 12px; }
+  #drawer button.plain { padding: 10px; border: 1px solid #3a3a46; border-radius: 8px; background: #1e1e27; color: #ddd; font-size: 14px; }
+
+  /* settings drawer from the left */
+  #drawer { position: fixed; top: 0; left: 0; bottom: 0; width: min(85vw, 320px); background: #14141b; border-right: 1px solid #2a2a33;
+            padding: 18px 16px; transform: translateX(-100%); transition: transform .2s; z-index: 20; display: flex; flex-direction: column; gap: 18px; overflow-y: auto; }
+  #drawer.open { transform: none; }
+  #shade { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none; z-index: 10; }
+  #shade.open { display: block; }
+  #drawer h3 { margin: 0; font-size: 16px; color: #ccc; }
+  #drawer label { display: flex; align-items: center; gap: 10px; font-size: 15px; }
+  #drawer label.col { flex-direction: column; align-items: stretch; gap: 6px; }
+  #drawer input[type=checkbox] { width: 22px; height: 22px; accent-color: #4f7cff; }
+  #drawer small { color: #777; font-size: 12px; }
+  .seg { display: flex; border: 1px solid #3a3a46; border-radius: 8px; overflow: hidden; }
+  .seg button { flex: 1; padding: 10px 6px; border: none; background: #1e1e27; color: #bbb; font-size: 14px; }
+  .seg button.on { background: #4f7cff; color: #fff; }
+  .seg button:disabled { color: #555; }
+
+  /* ask mode: which AI gets the sentence, and a stop button while it works */
+  #aiBar { display: none; flex: 0 0 auto; align-items: stretch; gap: 8px; padding: 2px 0 4px; }
+  body.ask #aiBar { display: flex; }
+  #aiPick { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 6px 12px; border: 1px solid #2a5a4a;
+            border-radius: 12px; background: rgba(54,196,146,.08); color: #e6fff5; font-size: 14px; text-align: left; }
+  #aiPick small { max-width: 100%; color: #8fbfae; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #aiStop { flex: 0 0 auto; min-width: 64px; padding: 0 14px; border-radius: 12px; border: 1px solid #d9384a; background: rgba(217,56,74,.2); color: #ffd0d5; font-size: 14px; }
+  #aiStop[hidden] { display: none; }
+
+  /* the AI's steps and permission requests */
+  #history .item.step { padding: 3px 10px; margin-top: 4px; background: none; border: none; border-left: 2px solid #2f3a4a; border-radius: 0; color: #9aa3b2;
+                        font: 13px/1.4 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+  #history .item.step.sub { margin-left: 14px; }
+  #history .item.step.err { color: #ff9a9a; border-left-color: #8a3a44; }
+  #history .item.info { padding: 4px; background: none; border: none; color: #777; font-size: 12px; text-align: center; }
+  #history .item.approve { border-color: #c77a1a; background: rgba(199,122,26,.10); white-space: normal; }
+  #history .item.approve h4 { margin: 0 0 4px; font-size: 15px; }
+  #history .item.approve p { margin: 4px 0; color: #ccc; font-size: 14px; white-space: pre-wrap; }
+  #history .item.approve pre { margin: 6px 0; max-height: 240px; overflow: auto; padding: 8px; border-radius: 8px; background: rgba(0,0,0,.35);
+                               font: 12px/1.4 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #history .item.approve .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  #history .item.approve .row button { flex: 1 1 auto; min-height: 44px; padding: 8px 12px; border-radius: 10px; border: 1px solid #3a3a46; background: #1e1e27; color: #eee; font-size: 14px; }
+  #history .item.approve .row button.yes { background: #1f8f6a; border-color: #36c492; color: #fff; }
+  #history .item.approve .row button.no { color: #ff9a9a; }
+  #history .item.approve .qhead { margin-top: 8px; font-weight: 600; }
+  #history .item.approve .opt { display: block; width: 100%; min-height: 44px; margin-top: 6px; padding: 8px 10px; border-radius: 10px; border: 1px solid #3a3a46;
+                                background: #1e1e27; color: #eee; font-size: 14px; text-align: left; }
+  #history .item.approve .opt.on { border-color: #36c492; background: rgba(54,196,146,.18); }
+  #history .item.approve .opt small { margin: 2px 0 0; color: #999; font-size: 12px; }
+  #history .item.approve input { width: 100%; margin-top: 6px; padding: 10px; border-radius: 10px; border: 1px solid #3a3a46; background: rgba(255,255,255,.06);
+                                 color: #eee; font: inherit; font-size: 14px; }
+  #history .item.approve.done { border-color: #3a3a46; background: rgba(255,255,255,.03); opacity: .65; }
+  #history .item .verdict { display: block; margin-top: 6px; color: #9a9aa6; font-size: 13px; }
+
+  /* AI picker: a sheet from the bottom */
+  #sheet { position: fixed; left: 0; right: 0; bottom: 0; max-height: 85vh; overflow-y: auto; display: flex; flex-direction: column; gap: 14px;
+           padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); background: #14141b; border-top: 1px solid #2a2a33; border-radius: 18px 18px 0 0;
+           transform: translateY(105%); transition: transform .2s; z-index: 30; }
+  #sheet.open { transform: none; }
+  #sheetShade { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none; z-index: 25; }
+  #sheetShade.open { display: block; }
+  #sheet h3 { margin: 0; font-size: 16px; color: #ccc; }
+  #sheet .col { display: flex; flex-direction: column; gap: 6px; font-size: 15px; }
+  #sheet select { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #3a3a46; background: #1e1e27; color: #eee; font-size: 15px; }
+  #sheet small { color: #888; font-size: 12px; line-height: 1.45; }
+  #sheet small.warn { color: #ff9a9a; }
+  #sheet [hidden] { display: none; }
+  #sheet button.plain { padding: 12px; border: 1px solid #3a3a46; border-radius: 8px; background: #1e1e27; color: #ddd; font-size: 15px; }
+
+  /* history cards, newest at the bottom, just above the mic */
+  #history { flex: 1 1 0; min-height: 0; overflow-y: auto; padding: 4px 0; font-size: 16px; line-height: 1.45; display: flex; flex-direction: column; }
+  #hwrap { margin-top: auto; }
+  #history .item { padding: 10px 14px; margin-top: 8px; background: rgba(255,255,255,.05); border-radius: 14px; border: 1px solid rgba(255,255,255,.1); white-space: pre-wrap; }
+  #history .item.live { border-color: #4f7cff; color: #ddd; }
+  #history .item.live:empty::before { content: '聽緊…'; color: #666; font-style: italic; }
+  #history .item small { display: block; color: #666; font-size: 11px; margin-top: 3px; }
+
+  /* compose bar: type with the phone's own keyboard, send to the PC */
+  #compose { flex: 0 0 auto; display: flex; align-items: flex-end; gap: 8px; padding: 6px 0 2px; }
+  #typed { flex: 1; min-height: 44px; max-height: 128px; resize: none; border-radius: 14px; border: 1px solid #2c2c36;
+           background: rgba(255,255,255,.06); color: #eee; font: inherit; font-size: 16px; line-height: 1.4; padding: 10px 14px; outline: none; }
+  #typed:focus { border-color: #4f7cff; background: rgba(79,124,255,.08); }
+  #typed::placeholder { color: #666; }
+  #sendBtn { width: 44px; height: 44px; flex: 0 0 auto; border-radius: 50%; border: 1px solid #2c2c36; background: rgba(255,255,255,.06); color: #666; font-size: 20px; }
+  #sendBtn.ready { background: #4f7cff; border-color: #4f7cff; color: #fff; }
+  #sendBtn:disabled { opacity: .6; }
+  /* while the keyboard is up the mic gives its space to the history and the pad */
+  body.typing #mid { display: none; }
+
+  /* mic button with blob animation, language key on its left */
+  #mid { flex: 0 0 auto; display: flex; justify-content: center; align-items: center; height: 190px; position: relative; }
+  #blobs { position: absolute; width: 190px; height: 190px; pointer-events: none; opacity: 0; transition: opacity .25s; --lvl: 0; }
+  #mid.rec #blobs { opacity: 1; }
+  #blobs i { position: absolute; inset: 0; border-radius: 50%; filter: blur(14px); mix-blend-mode: screen;
+             transform: scale(calc(.75 + var(--lvl) * .7)); transition: transform .08s; }
+  #blobs i::before { content: ''; position: absolute; inset: 0; border-radius: 42% 58% 55% 45% / 50% 40% 60% 50%; animation: morph 6s ease-in-out infinite; }
+  #blobs i:nth-child(1)::before { background: radial-gradient(circle at 40% 40%, #ff4d6d, transparent 65%); animation-duration: 5s; }
+  #blobs i:nth-child(2)::before { background: radial-gradient(circle at 60% 50%, #4f7cff, transparent 65%); animation-duration: 7s; animation-direction: reverse; }
+  #blobs i:nth-child(3)::before { background: radial-gradient(circle at 50% 65%, #b14fff, transparent 65%); animation-duration: 6s; animation-delay: -2s; }
+  @keyframes morph {
+    0%   { border-radius: 42% 58% 55% 45% / 50% 40% 60% 50%; transform: rotate(0deg) scale(1); }
+    33%  { border-radius: 60% 40% 45% 55% / 45% 60% 40% 55%; transform: rotate(120deg) scale(1.08); }
+    66%  { border-radius: 50% 50% 40% 60% / 60% 45% 55% 40%; transform: rotate(240deg) scale(.95); }
+    100% { border-radius: 42% 58% 55% 45% / 50% 40% 60% 50%; transform: rotate(360deg) scale(1); }
+  }
+  #btn { position: relative; width: 120px; height: 120px; border-radius: 50%; border: 3px solid rgba(255,255,255,.18); background: #1a1a22; color: #fff;
+         display: flex; align-items: center; justify-content: center; user-select: none; -webkit-user-select: none;
+         box-shadow: 0 10px 30px rgba(0,0,0,.5); transition: background .2s, border-color .2s, transform .1s; }
+  #btn:active { transform: scale(.96); }
+  #btn svg { width: 46px; height: 46px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+  #mid.rec #btn { background: #d9384a; border-color: rgba(255,255,255,.5); }
+  #mid.busy #btn { background: #3a3a46; color: #bbb; }
+  #mid.busy #btn svg { animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #langBtn { position: absolute; left: 6px; bottom: 14px; width: 64px; height: 58px; border-radius: 14px; border: 1px solid #3a3a46;
+             background: rgba(255,255,255,.08); color: #eee; font-size: 22px; font-weight: 600; user-select: none; -webkit-user-select: none;
+             display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; }
+  #langBtn small { font-size: 10px; font-weight: 400; color: #9a9aa6; }
+  #langBtn:active { background: #4f7cff; }
+  /* right of the mic: undo the last paste when idle, cancel the recording while recording */
+  #actBtn { position: absolute; right: 6px; bottom: 14px; width: 64px; height: 58px; border-radius: 14px; border: 1px solid #3a3a46;
+            background: rgba(255,255,255,.08); color: #eee; font-size: 22px; font-weight: 600; user-select: none; -webkit-user-select: none;
+            display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; }
+  #actBtn small { font-size: 10px; font-weight: 400; color: #9a9aa6; }
+  #actBtn:active { background: #4f7cff; }
+  #actBtn .undo { display: contents; }
+  #actBtn .cancel { display: none; }
+  #mid.rec #actBtn { background: rgba(217,56,74,.25); border-color: #d9384a; }
+  #mid.rec #actBtn .undo { display: none; }
+  #mid.rec #actBtn .cancel { display: contents; }
+  #mid.busy #actBtn { visibility: hidden; }
+  #history .item.undone { opacity: .45; text-decoration: line-through; }
+
+  /* control pad */
+  #pad { flex: 0 0 auto; display: grid; grid-template-columns: repeat(6, 1fr); grid-template-rows: 40px 50px 50px; gap: 6px; padding-top: 4px; }
+  #pad button { border: 1px solid #2c2c36; border-radius: 12px; background: rgba(255,255,255,.06); color: #eee; font-size: 17px;
+                user-select: none; -webkit-user-select: none; touch-action: none; }
+  #pad button.small { font-size: 15px; color: #cfcfd8; }
+  #pad button.down { background: #4f7cff; }
+  #pad button.toggle.on { background: #8a4b00; border-color: #c77a1a; }
+  #pad button.warn { color: #ff9a9a; }
+  #pad .gap { visibility: hidden; }
+  /* delete keys sit apart from their neighbours to avoid accidental presses */
+  #pad button.far { margin-top: 10px; }
+  #pad button.far.l { margin-left: 14px; }
+  #pad button.far.r { margin-right: 14px; }
+  /* joystick replaces the arrow cluster (right half, rows 2-3) */
+  #stick { grid-column: 4 / 7; grid-row: 2 / 4; display: none; align-items: center; justify-content: center; touch-action: none; }
+  #pad.joy #stick { display: flex; }
+  #pad.joy .arrow { display: none; }
+  #stick .base { width: 104px; height: 104px; border-radius: 50%; background: rgba(255,255,255,.06); border: 1px solid #2c2c36; position: relative; }
+  #stick .knob { position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; margin: -22px 0 0 -22px; border-radius: 50%;
+                 background: #cfcfd8; box-shadow: 0 4px 10px rgba(0,0,0,.5); transition: transform .05s; }
+  #stick.active .knob { background: #4f7cff; }
+</style>
+</head>
+<body>
+<header>
+  <button id="menuBtn" aria-label="設定">☰</button>
+  <div id="status" role="status">撳一下開始錄音，再撳停止</div>
+  <button id="askBtn" aria-label="問 AI" aria-pressed="false" title="問 AI">J</button>
+</header>
+
+<div id="aiBar">
+  <button id="aiPick" aria-haspopup="dialog" aria-controls="sheet"><span id="aiLabel">Jarvis</span><small id="aiSub">預設模型</small></button>
+  <button id="aiStop" hidden>■ 停</button>
+</div>
+
+<div id="history"><div id="hwrap"></div></div>
+
+<div id="compose">
+  <textarea id="typed" rows="1" placeholder="或者打字送去電腦…" enterkeyhint="send" aria-label="打字"></textarea>
+  <button id="sendBtn" aria-label="送出" disabled>➤</button>
+</div>
+
+<div id="mid">
+  <div id="blobs"><i></i><i></i><i></i></div>
+  <button id="langBtn" aria-label="語言"><span id="langLabel">粵</span><small id="langSub">Google</small></button>
+  <button id="actBtn" aria-label="刪上句 / 取消"><span class="undo"><span>↶</span><small>刪上句</small></span><span class="cancel"><span>✕</span><small>取消</small></span></button>
+  <button id="btn" aria-label="錄音">
+    <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3M9 21h6"/></svg>
+  </button>
+</div>
+
+<div id="pad">
+  <button data-key="z" data-mods="ctrl" class="small">↶</button>
+  <button data-key="y" data-mods="ctrl" class="small">↷</button>
+  <button class="gap" tabindex="-1"></button>
+  <button data-key="home" class="small">⇤</button>
+  <button data-key="end" class="small">⇥</button>
+  <button data-key="enter" class="small">⏎</button>
+
+  <button data-key="a" data-mods="ctrl" class="small warn" title="Ctrl+A">全選</button>
+  <button data-key="c" data-mods="ctrl" class="small" title="Ctrl+C">複製</button>
+  <button data-key="v" data-mods="ctrl" class="small" title="Ctrl+V">貼上</button>
+  <button class="gap arrow" tabindex="-1"></button>
+  <button data-key="up" class="rep arrow">▲</button>
+  <button class="gap arrow" tabindex="-1"></button>
+
+  <button id="shiftBtn" class="toggle small">Shift</button>
+  <button data-key="backspace" class="rep warn far l">⌫</button>
+  <button data-key="delete" class="rep warn small far r">Del</button>
+  <button data-key="left" class="rep arrow">◀</button>
+  <button data-key="down" class="rep arrow">▼</button>
+  <button data-key="right" class="rep arrow">▶</button>
+
+  <div id="stick"><div class="base"><div class="knob"></div></div></div>
+</div>
+
+<div id="shade"></div>
+<aside id="drawer">
+  <h3>設定 <small id="ver"></small></h3>
+  <label class="col">辨識引擎
+    <div class="seg"><button id="engGoogle">Google (手機)</button><button id="engPc">電腦 SenseVoice</button></div>
+  </label>
+  <small>Google：快，港式中英夾雜較準，要上網。電腦：離線，可以自動偵測語言。</small>
+  <label><input type="checkbox" id="paste"> 自動貼上電腦 (Ctrl+V)</label>
+  <label><input type="checkbox" id="live"> 錄緊音即時顯示文字</label>
+  <small>只係手機上嘅預覽，停咗先送最終版本去電腦。</small>
+  <label><input type="checkbox" id="punct"> 自動加標點符號</label>
+  <label><input type="checkbox" id="enterSend"> 打字時 Enter 鍵即刻送出</label>
+  <small>熄咗就係換行，撳 ➤ 先送。</small>
+  <label><input type="checkbox" id="awake"> 保持螢幕長開</label>
+  <small id="awakeNote">會用多啲電。</small>
+  <label class="col">游標控制
+    <div class="seg"><button id="ctlKeys" class="on">方向鍵</button><button id="ctlJoy">蘑菇掣</button></div>
+  </label>
+  <small>蘑菇掣：推得越遠游標行得越快，Shift 開住就係選字。</small>
+  <h3>問 AI</h3>
+  <small>開咗右上角嘅 J 掣，講嘅嘢同打嘅字會送去上面揀咗嘅 AI，唔會貼上電腦。撳回覆就送去電腦剪貼簿。</small>
+  <label><input type="checkbox" id="speak"> 讀出 AI 嘅回覆</label>
+  <small>一開始錄音就停讀。</small>
+  <button id="newChat" class="plain">開新對話</button>
+  <small>Claude Code 嘅對話會留喺電腦，可以用 claude --resume 接住做。</small>
+</aside>
+
+<div id="sheetShade"></div>
+<section id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" aria-hidden="true">
+  <h3 id="sheetTitle">揀 AI</h3>
+  <div class="seg" role="group" aria-label="AI"><button id="kindJarvis">Jarvis</button><button id="kindClaude">Claude Code</button></div>
+  <div id="jarvisBox" class="col">
+    <label class="col" for="jarvisModel">模型</label>
+    <select id="jarvisModel"></select>
+    <small id="jarvisNote"></small>
+  </div>
+  <div id="claudeBox" class="col" hidden>
+    <label class="col" for="claudeFolder">資料夾</label>
+    <select id="claudeFolder"></select>
+    <span>模型</span>
+    <div class="seg" id="claudeModel" role="group" aria-label="Claude 模型"><button data-v="">預設</button><button data-v="opus">Opus</button><button data-v="sonnet">Sonnet</button><button data-v="haiku">Haiku</button></div>
+    <span>權限</span>
+    <div class="seg" id="claudeMode" role="group" aria-label="權限"><button data-v="default">問我</button><button data-v="acceptEdits">自動改檔</button><button data-v="plan">只計劃</button></div>
+    <small>問我：改檔案同行指令之前會喺呢度問你。自動改檔：改檔案唔使問，行指令照問。只計劃：淨係睇同出計劃，唔郁任何嘢。</small>
+    <small id="claudeNote"></small>
+  </div>
+  <small>轉咗 AI 或者資料夾，下一句就會開新對話。模型同權限即刻生效。</small>
+  <button id="sheetDone" class="plain">完成</button>
+</section>
+
+<script>
+(function () {
+  const $ = (id) => document.getElementById(id);
+
+  // ---- access token: arrives once in the URL (?k=...), then lives in localStorage ----
+  const urlToken = new URLSearchParams(location.search).get('k');
+  if (urlToken) { localStorage.setItem('token', urlToken); window.history.replaceState(null, '', location.pathname); }
+  const TOKEN = localStorage.getItem('token') || '';
+  const PAGE_VERSION = '2026-11-23a';
+  const authHeaders = (h) => Object.assign({ 'X-Token': TOKEN, 'X-Page': PAGE_VERSION }, h || {});
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const btn = $('btn'), mid = $('mid'), blobs = $('blobs'), status = $('status'), hwrap = $('hwrap'), history = $('history');
+  const pasteBox = $('paste'), liveBox = $('live'), punctBox = $('punct'), pad = $('pad');
+
+  // ---- engine and language ----
+  // Each language has a Google code (Web Speech API) and a PC code (SenseVoice forced language).
+  const LANGS = [
+    { id: 'yue',  label: '粵',  name: '廣東話', google: 'yue-Hant-HK' },
+    { id: 'en',   label: 'EN',  name: 'English', google: 'en-GB' },
+    { id: 'zh',   label: '普',  name: '普通話', google: 'cmn-Hans-CN' },
+    { id: 'ja',   label: '日',  name: '日本語', google: 'ja-JP' },
+    { id: 'auto', label: '自動', name: '自動偵測', pcOnly: true },
+  ];
+  let engine = localStorage.getItem('engine');
+  let langId = localStorage.getItem('lang');
+  if (!engine) {  // migrate the old single "mode" setting; a fresh install starts on the PC engine, so speech stays on the local network
+    const stored = localStorage.getItem('mode');
+    const old = stored || '';
+    engine = stored && old !== 'auto' ? 'google' : 'pc';
+    langId = old === 'auto' ? 'auto' : old.startsWith('en') ? 'en' : (old.startsWith('cmn') || old === 'zh-HK') ? 'zh' : 'yue';
+  }
+  if (!LANGS.some(l => l.id === langId)) langId = 'yue';
+  let pcAvailable = true;
+  const lang = () => LANGS.find(l => l.id === langId);
+  function setEngine(e) {
+    if (e === 'pc' && !pcAvailable) e = 'google';
+    if (e === 'google' && !SR) e = 'pc';
+    engine = e;
+    if (engine === 'google' && lang().pcOnly) langId = 'yue';
+    $('engGoogle').classList.toggle('on', engine === 'google');
+    $('engPc').classList.toggle('on', engine === 'pc');
+    localStorage.setItem('engine', engine);
+    renderLang();
+  }
+  function renderLang() {
+    $('langLabel').textContent = lang().label;
+    $('langSub').textContent = engine === 'google' ? 'Google' : '電腦';
+    localStorage.setItem('lang', langId);
+  }
+  function cycleLang() {
+    const avail = LANGS.filter(l => engine === 'pc' || !l.pcOnly);
+    const i = avail.findIndex(l => l.id === langId);
+    langId = avail[(i + 1) % avail.length].id;
+    renderLang();
+    setStatus('語言：' + lang().name + (engine === 'google' ? ' (Google)' : ' (電腦)'));
+    if (navigator.vibrate) navigator.vibrate(15);
+  }
+  $('engGoogle').addEventListener('click', () => setEngine('google'));
+  $('engPc').addEventListener('click', () => setEngine('pc'));
+  $('langBtn').addEventListener('click', (e) => { e.stopPropagation(); if (!holding && !busy) cycleLang(); });
+  $('langBtn').addEventListener('contextmenu', (e) => e.preventDefault());
+
+  // ---- other settings ----
+  pasteBox.checked = localStorage.getItem('paste') !== '0';
+  liveBox.checked = localStorage.getItem('live') !== '0';
+  pasteBox.addEventListener('change', () => localStorage.setItem('paste', pasteBox.checked ? '1' : '0'));
+  liveBox.addEventListener('change', () => localStorage.setItem('live', liveBox.checked ? '1' : '0'));
+  punctBox.checked = localStorage.getItem('punct') !== '0';
+  punctBox.addEventListener('change', () => localStorage.setItem('punct', punctBox.checked ? '1' : '0'));
+  // keep the screen on while this page is visible; the browser drops the lock when the page is hidden
+  const awakeBox = $('awake');
+  let wakeLock = null;
+  async function applyWakeLock() {
+    if (awakeBox.checked && !wakeLock && document.visibilityState === 'visible') {
+      try {
+        wakeLock = await navigator.wakeLock.request('screen');
+        wakeLock.addEventListener('release', () => { wakeLock = null; });
+      } catch (e) { setStatus('保持螢幕長開唔得，' + e.message, false); }
+    } else if (!awakeBox.checked && wakeLock) {
+      wakeLock.release(); wakeLock = null;
+    }
+  }
+  if ('wakeLock' in navigator) {
+    awakeBox.checked = localStorage.getItem('awake') === '1';
+    awakeBox.addEventListener('change', () => { localStorage.setItem('awake', awakeBox.checked ? '1' : '0'); applyWakeLock(); });
+    document.addEventListener('visibilitychange', applyWakeLock);
+    applyWakeLock();
+  } else {
+    awakeBox.disabled = true;
+    $('awakeNote').textContent = '呢個瀏覽器唔支援保持螢幕長開。';
+  }
+  // query string for /text and /audio: paste or not, punctuation or not
+  const pasteQ = () => (pasteBox.checked && !pasteBox.disabled) ? 'paste=1' : '';
+  const punctQ = () => punctBox.checked ? '' : 'punct=0';
+  const qs = (...parts) => { const p = parts.filter(Boolean); return p.length ? '?' + p.join('&') : ''; };
+  function setControl(kind) {
+    pad.classList.toggle('joy', kind === 'joy');
+    $('ctlKeys').classList.toggle('on', kind !== 'joy');
+    $('ctlJoy').classList.toggle('on', kind === 'joy');
+    localStorage.setItem('control', kind);
+  }
+  $('ctlKeys').addEventListener('click', () => setControl('keys'));
+  $('ctlJoy').addEventListener('click', () => setControl('joy'));
+  setControl(localStorage.getItem('control') || 'keys');
+  $('ver').textContent = 'v' + PAGE_VERSION;
+
+  // ---- drawer ----
+  const drawer = $('drawer'), shade = $('shade');
+  function toggleDrawer(open) { drawer.classList.toggle('open', open); shade.classList.toggle('open', open); }
+  $('menuBtn').addEventListener('click', (e) => { e.stopPropagation(); toggleDrawer(!drawer.classList.contains('open')); });
+  shade.addEventListener('click', (e) => { e.stopPropagation(); toggleDrawer(false); });
+  drawer.addEventListener('click', (e) => e.stopPropagation());
+
+  let holding = false, busy = false, liveItem = null, lastCard = null, cancelled = false;
+
+  function setStatus(t, ok) {
+    status.textContent = t;
+    status.style.color = ok === true ? '#5ad46a' : ok === false ? '#ff6b6b' : '#9a9aa6';
+  }
+  function setBtn(state) {
+    mid.classList.toggle('rec', state === 'rec');
+    mid.classList.toggle('busy', state === 'busy');
+    if (state === 'rec') startMeter(); else stopMeter();
+  }
+  function scrollBottom() { history.scrollTop = history.scrollHeight; }
+  function newLiveItem() {
+    liveItem = document.createElement('div');
+    liveItem.className = 'item live';
+    hwrap.appendChild(liveItem);
+    scrollBottom();
+  }
+  function addCard(text, meta, d) {
+    if (!d) d = hwrap.appendChild(document.createElement('div'));
+    d.className = 'item';
+    d.textContent = text;
+    const s = document.createElement('small');
+    s.textContent = (meta ? meta + '  ·  ' : '') + '撳一下再送一次';
+    d.appendChild(s);
+    d.addEventListener('click', (e) => { e.stopPropagation(); resend(text, d); });
+    scrollBottom();
+    return d;
+  }
+  function finishItem(text, meta) { const d = liveItem; liveItem = null; return addCard(text, meta, d); }
+  function dropLiveItem() { if (liveItem) { liveItem.remove(); liveItem = null; } }
+  function done(text, meta, pasted) {
+    busy = false; setBtn('idle');
+    if (!text) { dropLiveItem(); setStatus('冇聽到嘢，再試下', false); return; }
+    const card = finishItem(text, meta);
+    lastCard = pasted ? card : null;
+    setStatus((pasted ? '已貼上電腦' : '已送到電腦剪貼簿，Ctrl+V 就得') + (meta ? '  (' + meta + ')' : ''), true);
+    if (navigator.vibrate) navigator.vibrate(40);
+  }
+  function fail(msg) { busy = false; setBtn('idle'); dropLiveItem(); setStatus(msg, false); }
+
+  async function postJSON(url, body, headers) {
+    const r = await fetch(url, { method: 'POST', headers: authHeaders(headers), body });
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 403) throw new Error('未授權，請用 server 印出嘅網址重新開一次');
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    return j;
+  }
+  async function resend(text, card, verbatim) {
+    try {
+      const j = await postJSON('/text' + qs(pasteQ(), verbatim ? '' : punctQ()), JSON.stringify({ text }), { 'Content-Type': 'application/json' });
+      lastCard = j.pasted ? card : null;
+      if (card) card.classList.remove('undone');
+      setStatus(j.pasted ? '已再貼上電腦' : '已再送到電腦剪貼簿', true);
+    } catch (e) { setStatus('送唔到電腦，' + e.message, false); }
+  }
+
+  // ---------- ask mode: the sentence goes to an AI on the PC (Jarvis or Claude Code), the reply comes back here ----------
+  const askBtn = $('askBtn'), speakBox = $('speak');
+  const MODE_NAMES = { default: '問我', acceptEdits: '自動改檔', plan: '只計劃' };
+  const CLAUDE_MODEL_NAMES = { '': '', opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' };
+  const CHAT_ERRORS = {
+    jarvis_down: '電腦上面嘅 Jarvis 未開。喺電腦行 jarvis serve 再試',
+    jarvis_auth: 'Jarvis 唔接受 API key，請檢查電腦上面嘅設定',
+    jarvis_timeout: 'Jarvis 太耐冇回覆，再試下',
+    jarvis_error: 'Jarvis 出錯',
+    ask_off: '電腦冇開問 AI 功能',
+    busy: 'Jarvis 仲答緊上一句，等陣先',
+    bad_folder: '呢個資料夾唔喺電腦設定嘅 claude_folders 入面',
+    bad_target: '揀嘅 AI 唔啱，再揀一次',
+    claude_off: '電腦冇開 Claude Code 功能',
+    claude_preparing: 'Claude Code 喺電腦準備緊，等一陣',
+    claude_unavailable: 'Claude Code 喺電腦開唔到',
+    claude_start: 'Claude Code 開唔到',
+    claude_exit: 'Claude Code 停咗',
+    claude_error: 'Claude Code 出錯',
+    no_approval: '呢個請求已經唔再等',
+  };
+  const WITH_DETAIL = ['jarvis_error', 'claude_unavailable', 'claude_start', 'claude_exit', 'claude_error'];
+  const chat = { id: '', seq: 0, polling: false, busy: false, approvals: {}, steps: {}, lastText: '', label: '' };
+  let askMode = localStorage.getItem('ask') === '1', askAvailable = true, chatAvailable = false, aiOptions = null;
+  let ai = loadAi();
+
+  function loadAi() {
+    let t = {};
+    try { t = JSON.parse(localStorage.getItem('ai') || '{}') || {}; } catch (e) { t = {}; }
+    return {
+      kind: t.kind === 'claude' ? 'claude' : 'jarvis',
+      jarvisModel: typeof t.jarvisModel === 'string' ? t.jarvisModel : '',
+      claudeModel: Object.prototype.hasOwnProperty.call(CLAUDE_MODEL_NAMES, t.claudeModel) ? t.claudeModel : '',
+      folder: typeof t.folder === 'string' ? t.folder : '',
+      mode: MODE_NAMES[t.mode] ? t.mode : 'default',
+    };
+  }
+  function saveAi() { localStorage.setItem('ai', JSON.stringify(ai)); renderAiBar(); }
+  function aiTarget() {
+    return ai.kind === 'claude'
+      ? { kind: 'claude', model: ai.claudeModel, folder: ai.folder, mode: ai.mode }
+      : { kind: 'jarvis', model: ai.jarvisModel };
+  }
+  function aiName() { return ai.kind === 'claude' ? 'Claude Code' : 'Jarvis'; }
+  // BEGIN folderName (tested by tests/voiceclip/page.test.js)
+  // The last part of a Windows or POSIX path, for the AI bar: D:\work\app -> app
+  function folderName(path) {
+    const parts = String(path || '').split(/[\\/]+/).filter(Boolean);
+    return parts.length ? parts[parts.length - 1] : '';
+  }
+  // END folderName
+  function renderAiBar() {
+    $('aiLabel').textContent = aiName() + (ai.kind === 'claude' && ai.claudeModel ? ' ' + CLAUDE_MODEL_NAMES[ai.claudeModel] : '');
+    const jarvisDefault = aiOptions && aiOptions.jarvis.default ? ' (' + aiOptions.jarvis.default + ')' : '';
+    $('aiSub').textContent = ai.kind === 'claude'
+      ? (ai.folder ? folderName(ai.folder) : '未揀資料夾') + '  ·  ' + MODE_NAMES[ai.mode]
+      : (ai.jarvisModel || '預設模型' + jarvisDefault);
+  }
+
+  function setAsk(on) {
+    askMode = !!on && askAvailable;
+    askBtn.classList.toggle('on', askMode);
+    askBtn.setAttribute('aria-pressed', askMode ? 'true' : 'false');
+    document.body.classList.toggle('ask', askMode);
+    localStorage.setItem('ask', askMode ? '1' : '0');
+    if (askMode) pollLoop();
+  }
+  askBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (holding || busy) return;
+    setAsk(!askMode);
+    setStatus(askMode ? '問 ' + aiName() + '：講嘅嘢會送去 AI，唔會貼上電腦' : '返回貼上電腦模式', askMode ? true : undefined);
+  });
+  speakBox.checked = localStorage.getItem('speak') === '1';
+  speakBox.addEventListener('change', () => { localStorage.setItem('speak', speakBox.checked ? '1' : '0'); if (!speakBox.checked) stopSpeaking(); });
+
+  async function chatPost(url, body) {
+    const r = await fetch(url, { method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 403) throw new Error('未授權，請用 server 印出嘅網址重新開一次');
+    if (!r.ok) throw new Error(CHAT_ERRORS[j.code] || j.error || r.statusText);
+    return j;
+  }
+  $('newChat').addEventListener('click', async (e) => {
+    e.stopPropagation();
+    toggleDrawer(false);
+    try { await chatPost('/chat/new', {}); setStatus('開咗新對話', true); pollLoop(); }
+    catch (err) { setStatus('開唔到新對話，' + err.message, false); }
+  });
+  $('aiStop').addEventListener('click', async (e) => {
+    e.stopPropagation();
+    try { await chatPost('/chat/stop', {}); setStatus('叫咗佢停'); }
+    catch (err) { setStatus('停唔到，' + err.message, false); }
+  });
+
+  // ---------- the AI picker sheet ----------
+  const sheet = $('sheet'), sheetShade = $('sheetShade');
+  function openSheet(open) {
+    sheet.classList.toggle('open', open);
+    sheetShade.classList.toggle('open', open);
+    sheet.setAttribute('aria-hidden', open ? 'false' : 'true');
+    if (open) { renderSheet(); loadOptions(); }
+  }
+  async function loadOptions() {
+    try {
+      const r = await fetch('/chat/options', { headers: authHeaders() });
+      if (!r.ok) throw new Error(r.statusText);
+      aiOptions = await r.json();
+    } catch (e) {
+      $('jarvisNote').textContent = $('claudeNote').textContent = '攞唔到電腦嘅選項，' + e.message;
+      return;
+    }
+    const folders = aiOptions.claude.folders || [];
+    if (folders.length && !folders.includes(ai.folder)) ai.folder = folders[0];
+    if (ai.jarvisModel && aiOptions.jarvis.available && !(aiOptions.jarvis.models || []).includes(ai.jarvisModel)) ai.jarvisModel = '';
+    saveAi();
+    renderSheet();
+    // Claude Code is set up in the background on the PC's first start; look again while the sheet is open
+    if (aiOptions.claude.code === 'claude_preparing' && sheet.classList.contains('open')) setTimeout(loadOptions, 3000);
+  }
+  function fillSelect(sel, items, value) {
+    sel.replaceChildren(...items.map(([v, label]) => { const o = document.createElement('option'); o.value = v; o.textContent = label; return o; }));
+    sel.value = value;
+  }
+  function note(id, part) {
+    const n = $(id);
+    n.textContent = !aiOptions ? '載入緊…' : part.available ? '' : (CHAT_ERRORS[part.code] || part.error || '');
+    n.className = aiOptions && !part.available && part.code !== 'claude_preparing' ? 'warn' : '';
+  }
+  function renderSheet() {
+    $('kindJarvis').classList.toggle('on', ai.kind === 'jarvis');
+    $('kindClaude').classList.toggle('on', ai.kind === 'claude');
+    $('jarvisBox').hidden = ai.kind !== 'jarvis';
+    $('claudeBox').hidden = ai.kind !== 'claude';
+    const jm = aiOptions ? aiOptions.jarvis : { models: [], default: '' };
+    fillSelect($('jarvisModel'), [['', '預設' + (jm.default ? ' (' + jm.default + ')' : '')]].concat((jm.models || []).map(m => [m, m])), ai.jarvisModel);
+    const cl = aiOptions ? aiOptions.claude : { folders: [] };
+    fillSelect($('claudeFolder'), (cl.folders || []).map(f => [f, f]), ai.folder);
+    $('claudeModel').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === ai.claudeModel));
+    $('claudeMode').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === ai.mode));
+    note('jarvisNote', jm);
+    note('claudeNote', cl);
+  }
+  // Model and permission changes reach a running Claude Code session at once; the rest waits for the next message.
+  async function applyLive() {
+    if (!chatAvailable || ai.kind !== 'claude') return;
+    try { await chatPost('/chat/target', { target: aiTarget() }); } catch (e) { /* applied with the next message instead */ }
+  }
+  $('aiPick').addEventListener('click', (e) => { e.stopPropagation(); openSheet(true); });
+  sheetShade.addEventListener('click', (e) => { e.stopPropagation(); openSheet(false); });
+  $('sheetDone').addEventListener('click', (e) => { e.stopPropagation(); openSheet(false); });
+  sheet.addEventListener('click', (e) => e.stopPropagation());
+  $('kindJarvis').addEventListener('click', () => { ai.kind = 'jarvis'; saveAi(); renderSheet(); });
+  $('kindClaude').addEventListener('click', () => { ai.kind = 'claude'; saveAi(); renderSheet(); });
+  $('jarvisModel').addEventListener('change', (e) => { ai.jarvisModel = e.target.value; saveAi(); });
+  $('claudeFolder').addEventListener('change', (e) => { ai.folder = e.target.value; saveAi(); });
+  $('claudeModel').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    ai.claudeModel = b.dataset.v; saveAi(); renderSheet(); applyLive();
+  });
+  $('claudeMode').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    ai.mode = b.dataset.v; saveAi(); renderSheet(); applyLive();
+  });
+  renderAiBar();
+
+  // BEGIN speechLang (tested by tests/voiceclip/page.test.js)
+  // Reading a reply aloud: pick the voice language from the text itself.
+  function speechLang(text) {
+    if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text)) return 'ja-JP';
+    if (/\p{Script=Han}/u.test(text)) return 'zh-HK';
+    return 'en-GB';
+  }
+  // END speechLang
+  function stopSpeaking() { if (window.speechSynthesis) window.speechSynthesis.cancel(); }
+  function speak(text) {
+    if (!window.speechSynthesis || !text) return;
+    stopSpeaking();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = speechLang(text);
+    const wanted = u.lang === 'zh-HK' ? ['zh-HK', 'yue'] : [u.lang];
+    const voice = window.speechSynthesis.getVoices().find(v => wanted.some(p => v.lang.replace('_', '-').startsWith(p)));
+    if (voice) u.voice = voice;
+    window.speechSynthesis.speak(u);
+  }
+  function showReply(card, text, label) {
+    card.className = 'item reply';
+    card.textContent = text;
+    const s = document.createElement('small');
+    s.textContent = (label || 'AI') + '  ·  撳一下送去電腦';
+    const b = document.createElement('button');
+    b.className = 'speak'; b.textContent = '讀出'; b.setAttribute('aria-label', '讀出回覆');
+    b.addEventListener('click', (e) => { e.stopPropagation(); speak(text); });
+    s.appendChild(b);
+    card.appendChild(s);
+    card.addEventListener('click', (e) => { e.stopPropagation(); resend(text, card, true); });
+  }
+
+  // ---------- the conversation, as events from /chat/events ----------
+  function el(tag, cls, text) {
+    const d = document.createElement(tag);
+    if (cls) d.className = cls;
+    if (text != null) d.textContent = text;
+    return d;
+  }
+  function addItem(cls, text) { return hwrap.appendChild(el('div', 'item ' + cls, text)); }
+  function errorText(code, message) {
+    if (!CHAT_ERRORS[code]) return message || '出錯';
+    return CHAT_ERRORS[code] + (WITH_DETAIL.includes(code) && message ? '\n' + message : '');
+  }
+  function renderEvent(ev, live) {
+    switch (ev.kind) {
+      case 'user': {
+        chat.label = ev.label;
+        const d = addItem('q', ev.text);
+        d.appendChild(el('small', null, [ev.source, '問 ' + ev.label].filter(Boolean).join('  ·  ')));
+        break;
+      }
+      case 'text':
+        if (ev.sub) { addItem('step sub', ev.text); break; }
+        showReply(addItem('reply'), ev.text, ev.label);
+        chat.lastText = ev.text;
+        break;
+      case 'tool': {
+        const d = addItem('step' + (ev.sub ? ' sub' : ''), '⚙ ' + ev.name + (ev.summary ? '  ' + ev.summary : ''));
+        if (ev.id) chat.steps[ev.id] = d;
+        break;
+      }
+      case 'tool_error': addItem('step err' + (ev.sub ? ' sub' : ''), ev.text); break;
+      case 'info':
+        if (ev.what === 'claude_start') {
+          addItem('info', 'Claude Code  ·  ' + folderName(ev.cwd) + (ev.model ? '  ·  ' + ev.model : '') + (ev.mode ? '  ·  ' + (MODE_NAMES[ev.mode] || ev.mode) : ''));
+        }
+        break;
+      case 'mode':
+        if (ai.kind === 'claude' && MODE_NAMES[ev.mode]) { ai.mode = ev.mode; saveAi(); }
+        addItem('info', '權限轉咗做「' + (MODE_NAMES[ev.mode] || ev.mode) + '」');
+        break;
+      case 'approval': renderApproval(ev, live); break;
+      case 'approval_done': settleApproval(ev); break;
+      case 'error': addItem('reply err', errorText(ev.code, ev.message)); break;
+      case 'done':
+        if (ev.stopped) addItem('info', '已停');
+        else if (!ev.ok && ev.error) addItem('step err', ev.error);
+        if (live) {
+          setStatus(ev.ok ? (chat.label || 'AI') + ' 答咗' + (ev.seconds ? '  (' + ev.seconds + 's)' : '') : '停咗', ev.ok ? true : undefined);
+          if (navigator.vibrate) navigator.vibrate(40);
+          if (ev.ok && speakBox.checked && chat.lastText) speak(chat.lastText);
+        }
+        chat.lastText = '';
+        break;
+    }
+  }
+
+  // BEGIN collectAnswers (tested by tests/voiceclip/page.test.js)
+  // Answers for Claude's multiple-choice questions: question text -> chosen labels plus anything typed, comma separated.
+  function collectAnswers(questions, picked, typed) {
+    const answers = {};
+    questions.forEach((q, i) => {
+      const chosen = Array.from(picked[i] || []);
+      const own = (typed[i] || '').trim();
+      if (own) chosen.push(own);
+      if (chosen.length) answers[q.question] = chosen.join(', ');
+    });
+    return answers;
+  }
+  // END collectAnswers
+  function buttonRow(card, buttons) {
+    const row = card.appendChild(el('div', 'row'));
+    for (const [label, cls, onClick] of buttons) {
+      const b = row.appendChild(el('button', cls, label));
+      b.type = 'button';
+      b.addEventListener('click', (e) => { e.stopPropagation(); onClick(); });
+    }
+  }
+  function renderApproval(ev, live) {
+    if (chat.steps[ev.id]) { chat.steps[ev.id].remove(); delete chat.steps[ev.id]; }  // the card says it all
+    const d = addItem('approve');
+    d.dataset.form = ev.form;
+    chat.approvals[ev.id] = d;
+    const answer = (allow, extra) => sendAnswer(ev.id, allow, extra);
+    if (ev.form === 'question') {
+      d.appendChild(el('h4', null, 'Claude Code 想問你'));
+      const picked = ev.questions.map(() => new Set()), inputs = [];
+      ev.questions.forEach((q, i) => {
+        d.appendChild(el('div', 'qhead', (q.header ? q.header + '：' : '') + q.question));
+        for (const o of q.options) {
+          const b = d.appendChild(el('button', 'opt'));
+          b.type = 'button';
+          b.appendChild(el('span', null, o.label));
+          if (o.description) b.appendChild(el('small', null, o.description));
+          b.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const on = !picked[i].has(o.label);
+            if (!q.multi) { picked[i].clear(); b.parentNode.querySelectorAll('.opt[data-q="' + i + '"]').forEach(x => x.classList.remove('on')); }
+            if (on) picked[i].add(o.label); else picked[i].delete(o.label);
+            b.classList.toggle('on', on);
+          });
+          b.dataset.q = String(i);
+        }
+        const own = d.appendChild(el('input'));
+        own.type = 'text'; own.placeholder = '或者自己打答案'; own.setAttribute('aria-label', '自己嘅答案');
+        own.addEventListener('click', (e) => e.stopPropagation());
+        inputs.push(own);
+      });
+      buttonRow(d, [
+        ['送出答案', 'yes', () => {
+          const answers = collectAnswers(ev.questions, picked, inputs.map(x => x.value));
+          if (!Object.keys(answers).length) { setStatus('揀一個答案先', false); return; }
+          answer(true, { answers });
+        }],
+        ['唔答', 'no', () => answer(false, { message: 'No answer given.' })],
+      ]);
+    } else if (ev.form === 'plan') {
+      d.appendChild(el('h4', null, 'Claude Code 出咗計劃'));
+      d.appendChild(el('pre', null, ev.plan));
+      buttonRow(d, [
+        ['照做，改嘢前問我', 'yes', () => answer(true, { mode: 'default' })],
+        ['照做，自動改檔', '', () => answer(true, { mode: 'acceptEdits' })],
+        ['繼續計劃', 'no', () => answer(false, { message: 'Keep planning. The plan was not accepted yet.' })],
+      ]);
+    } else {
+      d.appendChild(el('h4', null, 'Claude Code 想用 ' + ev.tool + (ev.sub ? '（子代理）' : '')));
+      if (ev.title) d.appendChild(el('p', null, ev.title));
+      if (ev.subtitle && ev.subtitle !== ev.summary && ev.subtitle !== ev.detail) d.appendChild(el('p', null, ev.subtitle));
+      if (ev.reason) d.appendChild(el('p', null, ev.reason));
+      if (ev.detail) d.appendChild(el('pre', null, ev.detail));
+      const buttons = [['允許', 'yes', () => answer(true)]];
+      if (ev.can_always) buttons.push(['今次對話都允許', '', () => answer(true, { always: true })]);
+      buttons.push(['拒絕', 'no', () => answer(false)]);
+      buttonRow(d, buttons);
+    }
+    if (live) {
+      setStatus('Claude Code 等緊你批准');
+      if (navigator.vibrate) navigator.vibrate([60, 60, 60]);
+    }
+  }
+  function settleApproval(ev) {
+    const d = chat.approvals[ev.id];
+    if (!d) return;
+    delete chat.approvals[ev.id];
+    d.classList.add('done');
+    d.querySelectorAll('.row, input').forEach(x => x.remove());
+    d.querySelectorAll('button').forEach(b => { b.disabled = true; });
+    const verdict = ev.cancelled ? '已取消'
+      : !ev.allow ? (d.dataset.form === 'question' ? '冇答' : d.dataset.form === 'plan' ? '繼續計劃' : '已拒絕')
+      : d.dataset.form === 'question' ? '已答' : ev.always ? '已允許，今次對話都唔使再問' : '已允許';
+    d.appendChild(el('span', 'verdict', verdict));
+  }
+  async function sendAnswer(id, allow, extra) {
+    const d = chat.approvals[id];
+    const controls = d ? d.querySelectorAll('button, input') : [];
+    controls.forEach(b => { b.disabled = true; });
+    try { await chatPost('/chat/answer', Object.assign({ id, allow }, extra || {})); }
+    catch (e) { controls.forEach(b => { b.disabled = false; }); setStatus('答唔到，' + e.message, false); }
+  }
+
+  function setChatBusy(isBusy, waiting) {
+    const was = chat.busy;
+    chat.busy = isBusy;
+    $('aiStop').hidden = !isBusy;
+    if (holding || busy) return;
+    if (waiting) setStatus('Claude Code 等緊你批准');
+    else if (isBusy && !was) setStatus((chat.label || aiName()) + ' 做緊嘢…');
+  }
+  function applyEvents(j) {
+    const first = !chat.id;
+    if (j.chat !== chat.id) {
+      if (!first) addItem('info', '新對話');
+      chat.id = j.chat;
+      chat.approvals = {};
+      chat.steps = {};
+      chat.lastText = '';
+    }
+    for (const ev of j.events) renderEvent(ev, !first);
+    chat.seq = j.seq;
+    setChatBusy(j.busy, (j.pending || []).length);
+    if (j.events.length) scrollBottom();
+  }
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  // Long polling: the PC answers as soon as something happens, or after 20 s with nothing.
+  async function pollLoop() {
+    if (!chatAvailable || chat.polling) return;
+    chat.polling = true;
+    let backoff = 1000;
+    while (askMode && document.visibilityState === 'visible') {
+      try {
+        const r = await fetch('/chat/events?after=' + chat.seq + '&chat=' + encodeURIComponent(chat.id) + '&wait=20', { headers: authHeaders() });
+        if (r.status === 403) { setStatus('未授權，請用 server 印出嘅網址重新開一次', false); break; }
+        if (!r.ok) throw new Error(r.statusText);
+        applyEvents(await r.json());
+        backoff = 1000;
+      } catch (e) {
+        await sleep(backoff);
+        backoff = Math.min(backoff * 2, 15000);
+      }
+    }
+    chat.polling = false;
+  }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && askMode) pollLoop(); });
+
+  // opts.clean: a Google result that still needs the PC's filler rules and dictionary
+  async function askJarvis(text, meta, opts) {
+    opts = opts || {};
+    busy = true; setBtn('busy'); setStatus('送緊去 ' + aiName() + '…');
+    dropLiveItem();  // the PC sends the sentence back as the question card
+    const body = { text, target: aiTarget(), source: meta || '' };
+    if (opts.language) body.language = opts.language;
+    try {
+      const j = await chatPost('/chat/send' + qs(opts.clean ? 'clean=1' : '', punctQ()), body);
+      busy = false; setBtn('idle');
+      if (!j.question) { setStatus('冇聽到嘢，再試下', false); return; }
+      setStatus(j.label + ' 收到');
+      if (navigator.vibrate) navigator.vibrate(20);
+      pollLoop();
+    } catch (e) {
+      busy = false; setBtn('idle');
+      const q = addItem('q', text);
+      q.appendChild(el('small', null, (meta ? meta + '  ·  ' : '') + '冇送到'));
+      addItem('reply err', e.message);
+      scrollBottom();
+      setStatus('送唔到，' + e.message, false);
+    }
+  }
+  setAsk(askMode);
+
+  // ---------- volume meter driving the blob animation ----------
+  let audioCtx = null, analyser = null, meterRaf = null, meterData = null;
+  function attachMeter(s) {
+    try {
+      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      analyser = audioCtx.createAnalyser(); analyser.fftSize = 512;
+      audioCtx.createMediaStreamSource(s).connect(analyser);
+      meterData = new Uint8Array(analyser.fftSize);
+    } catch (e) { analyser = null; }
+  }
+  function startMeter() {
+    if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+    const t0 = performance.now();
+    const tick = () => {
+      let lvl;
+      if (analyser && engine === 'pc') {
+        analyser.getByteTimeDomainData(meterData);
+        let sum = 0;
+        for (let i = 0; i < meterData.length; i++) { const v = (meterData[i] - 128) / 128; sum += v * v; }
+        lvl = Math.min(1, Math.sqrt(sum / meterData.length) * 4);
+      } else {
+        lvl = 0.35 + 0.25 * Math.sin((performance.now() - t0) / 350);  // Google mode has no mic stream of its own
+      }
+      blobs.style.setProperty('--lvl', lvl.toFixed(3));
+      meterRaf = requestAnimationFrame(tick);
+    };
+    meterRaf = requestAnimationFrame(tick);
+  }
+  function stopMeter() { if (meterRaf) cancelAnimationFrame(meterRaf); meterRaf = null; blobs.style.setProperty('--lvl', 0); }
+
+  // ---------- engine A: record on phone, recognise on PC (SenseVoice), live preview ----------
+  let micInfo = '', stream = null, recorder = null, chunks = [], previewBusy = false, previewPending = false;
+  const pcLangQ = () => 'lang=' + langId;
+  async function getStream() {
+    if (stream && stream.active) return stream;
+    // Raw microphone: the phone's call-style processing mutes quiet sounds to exact silence and can swallow
+    // the start of a word. Speech recognisers are trained on noisy audio and do better without it.
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true } });
+    const t = stream.getAudioTracks()[0], st = t && t.getSettings ? t.getSettings() : {};
+    micInfo = ['echoCancellation', 'noiseSuppression', 'autoGainControl', 'sampleRate'].map(k => k + '=' + st[k]).join(',');
+    attachMeter(stream);
+    return stream;
+  }
+  async function preview() {
+    if (!liveBox.checked || !holding) return;
+    if (previewBusy) { previewPending = true; return; }
+    previewBusy = true;
+    try {
+      const blob = new Blob(chunks, { type: recorder.mimeType });
+      const j = await postJSON('/audio' + qs('partial=1', pcLangQ(), punctQ()), blob, { 'Content-Type': recorder.mimeType || 'application/octet-stream' });
+      if (holding && liveItem && j.text) { liveItem.textContent = j.text; scrollBottom(); }
+    } catch (e) { /* preview is best effort */ }
+    previewBusy = false;
+    if (previewPending) { previewPending = false; preview(); }
+  }
+  async function pcStart() {
+    try { await getStream(); } catch (e) { fail('用唔到個咪，' + e.message); holding = false; return; }
+    if (!holding) return;  // stopped before permission came back
+    chunks = [];
+    const type = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : '';
+    recorder = new MediaRecorder(stream, Object.assign({ audioBitsPerSecond: 96000 }, type ? { mimeType: type } : {}));
+    recorder.onstart = () => { if (navigator.vibrate) navigator.vibrate(25); };  // speak after the tick
+    recorder.ondataavailable = (e) => { if (e.data.size) { chunks.push(e.data); if (recorder.state === 'recording') preview(); } };
+    recorder.onstop = async () => {
+      if (cancelled) { cancelled = false; setBtn('idle'); dropLiveItem(); setStatus('已取消，冇送到電腦'); return; }
+      const blob = new Blob(chunks, { type: recorder.mimeType });
+      busy = true; setBtn('busy'); setStatus('電腦辨識緊…');
+      try {
+        if (askMode) {  // recognise only, then the text goes to Jarvis instead of the PC
+          const r = await postJSON('/audio' + qs('quiet=1', pcLangQ(), punctQ()), blob, { 'Content-Type': recorder.mimeType || 'application/octet-stream', 'X-Mic': micInfo });
+          if (!r.text) { done('', '', false); return; }
+          await askJarvis(r.text, '電腦 ' + (r.language || '?'));
+          return;
+        }
+        const j = await postJSON('/audio' + qs(pasteQ(), pcLangQ(), punctQ()), blob, { 'Content-Type': recorder.mimeType || 'application/octet-stream', 'X-Mic': micInfo });
+        done(j.text, '電腦 ' + (j.language || '?') + (j.seconds ? ' ' + j.seconds + 's' : ''), j.pasted);
+      } catch (e) { fail('辨識失敗，' + e.message); }
+    };
+    newLiveItem();
+    recorder.start(1000);  // a chunk every second drives the live preview
+    setBtn('rec'); setStatus('錄緊音 (電腦 ' + lang().name + ')，再撳一下停');
+  }
+  function pcStop() {
+    if (recorder && recorder.state === 'recording') recorder.stop();
+    else { setBtn('idle'); dropLiveItem(); }
+  }
+
+  // ---------- engine B: Google Web Speech on the phone ----------
+  // BEGIN mergeGoogleResults (tested by tests/google_merge.test.js)
+  // Android Chrome keeps every interim stage as its own entry, each one the cumulative text so far
+  // ("in", "in tracible Miss", "intracible Miss no" ...), may rewrite earlier words or case on the way,
+  // and sometimes starts the utterance over at the end ("... no program", "what the").
+  // Desktop Chrome gives separate segments instead. So: drop an entry that is (nearly) the start of a
+  // later one, and drop a later entry that is (nearly) the start of one already kept. Comparison ignores
+  // case, spaces and punctuation and allows a quarter of the characters to differ.
+  function mergeGoogleResults(parts) {
+    const norm = (s) => s.toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
+    const lev = (a, b) => {
+      let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+      for (let i = 1; i <= a.length; i++) {
+        const cur = [i];
+        for (let j = 1; j <= b.length; j++) cur.push(Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] !== b[j - 1])));
+        prev = cur;
+      }
+      return prev[b.length];
+    };
+    const startOf = (a, b) => {  // a is (nearly) the start of b
+      if (b.startsWith(a)) return true;
+      if (a.length < 4 || b.length < a.length * 0.8) return false;
+      return lev(a, b.slice(0, a.length)) <= Math.floor(a.length / 4);
+    };
+    const n = parts.map(norm);
+    const keep = parts.map((_, i) => !n.slice(i + 1).some(u => startOf(n[i], u)));
+    for (let j = 0; j < parts.length; j++) {
+      if (keep[j] && n.slice(0, j).some((s, i) => keep[i] && n[j].length < s.length && startOf(n[j], s))) keep[j] = false;
+    }
+    return parts.filter((_, i) => keep[i]);
+  }
+  // END mergeGoogleResults
+  let rec = null, finals = [], earlier = [];  // earlier: text from sessions Android ended on its own
+  let lastParts = [], googleEvents = [], googleErrors = [];  // raw results and errors per press, logged on the PC
+  // Android Chrome gives Google no audio while the PC engine's microphone capture is still open.
+  function releaseMic() {
+    if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  }
+  function googleStart() {
+    if (!SR) { fail('呢個瀏覽器冇 Google 語音辨識，請用 Chrome 或者轉用電腦引擎'); holding = false; return; }
+    finals = []; earlier = []; googleEvents = []; googleErrors = [];
+    releaseMic();
+    newLiveItem();
+    googleSession();
+  }
+  function googleSession() {
+    finals = []; lastParts = [];
+    rec = new SR();
+    rec.lang = lang().google;
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.onresult = (ev) => {
+      const parts = [];
+      for (let i = 0; i < ev.results.length; i++) {
+        const s = ev.results[i][0].transcript.trim();
+        if (s) parts.push(s);
+      }
+      lastParts = parts;
+      finals = mergeGoogleResults(parts);
+      if (liveItem) { liveItem.textContent = earlier.concat(finals).join(' '); scrollBottom(); }
+    };
+    rec.onerror = (ev) => {
+      googleErrors.push(ev.error);
+      if (ev.error !== 'no-speech' && ev.error !== 'aborted') setStatus('辨識錯誤，' + ev.error, false);
+      // these will not go away by restarting, so end the recording instead of looping
+      if (['not-allowed', 'service-not-allowed', 'audio-capture', 'network', 'language-not-supported'].includes(ev.error)) holding = false;
+    };
+    rec.onend = async () => {
+      if (cancelled) { cancelled = false; setBtn('idle'); dropLiveItem(); setStatus('已取消，冇送到電腦'); return; }
+      googleEvents.push(lastParts);
+      if (holding) {  // Android ends a session after a pause; the user has not tapped stop, so carry on
+        earlier = earlier.concat(finals);
+        googleSession();
+        return;
+      }
+      const text = earlier.concat(finals).join(' ').trim();
+      const errs = googleErrors.join(',');
+      if (!text) {  // log the empty result too, so the PC can see why (nothing is pasted)
+        postJSON('/text?clean=1', JSON.stringify({ text: '', language: rec.lang, source: 'Google ' + rec.lang, google_error: errs,
+          google_events: JSON.stringify(googleEvents) }), { 'Content-Type': 'application/json' }).catch(() => {});
+        fail('冇聽到嘢，再試下' + (errs ? ' (' + errs + ')' : ''));
+        return;
+      }
+      if (askMode) { askJarvis(text, 'Google ' + lang().name, { clean: true, language: rec.lang }); return; }
+      try {
+        const j = await postJSON('/text' + qs(pasteQ(), 'clean=1', punctQ()),
+          JSON.stringify({ text, language: rec.lang, source: 'Google ' + rec.lang, google_error: errs, google_events: JSON.stringify(googleEvents) }), { 'Content-Type': 'application/json' });
+        done(j.text || text, 'Google ' + lang().name, j.pasted);
+      } catch (e) { fail('送唔到電腦，' + e.message); }
+    };
+    try { rec.start(); }
+    catch (e) { fail('Google 辨識開唔到，' + e.message); holding = false; return; }
+    setBtn('rec'); setStatus('錄緊音 (Google ' + lang().name + ')，再撳一下停');
+  }
+  function googleStop() { if (rec) { setStatus('處理緊…'); rec.stop(); } }
+
+  // ---------- record button: tap to start, tap (anywhere) to stop ----------
+  function start() {
+    if (holding || busy) return;
+    stopSpeaking();  // the microphone must not hear a reply being read aloud
+    holding = true;
+    cancelled = false;  // a cancel that landed before the previous recording started must not swallow this one
+    if (engine === 'pc') pcStart(); else googleStart();
+  }
+  function stop() {
+    if (!holding) return;
+    holding = false;
+    if (engine === 'pc') pcStop(); else googleStop();
+  }
+  btn.addEventListener('click', (e) => { e.stopPropagation(); if (holding) stop(); else start(); });
+  // ✕ while recording: stop and throw the recording away, nothing is transcribed or pasted
+  function cancel() {
+    if (!holding) return;
+    holding = false;
+    cancelled = true;
+    if (engine === 'pc') {
+      if (recorder && recorder.state === 'recording') recorder.stop();
+      else { cancelled = false; setBtn('idle'); dropLiveItem(); setStatus('已取消'); }
+    } else if (rec) { rec.abort(); }
+    if (navigator.vibrate) navigator.vibrate(15);
+  }
+  // ↶ when idle: Backspace away the last pasted text on the PC (refused if the caret moved since)
+  async function undoLast() {
+    try {
+      const r = await fetch('/undo', { method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }), body: '{}' });
+      const j = await r.json().catch(() => ({}));
+      if (r.status === 409) { setStatus('冇嘢可以刪：上句未貼上，或者之後郁過游標', false); return; }
+      if (!r.ok) throw new Error(j.error || r.statusText);
+      if (lastCard) { lastCard.classList.add('undone'); lastCard = null; }
+      setStatus('已刪咗上句', true);
+      if (navigator.vibrate) navigator.vibrate(30);
+    } catch (e) { setStatus('刪唔到，' + e.message, false); }
+  }
+  $('actBtn').addEventListener('click', (e) => { e.stopPropagation(); if (holding) cancel(); else if (!busy) undoLast(); });
+  $('actBtn').addEventListener('contextmenu', (e) => e.preventDefault());
+  document.addEventListener('click', (e) => {
+    if (!holding) return;
+    if (e.target.closest('#pad, #drawer, #menuBtn, #langBtn, #actBtn')) return;  // the pad and settings keep working while recording
+    stop();
+  });
+
+  // ---------- compose bar: type with the phone's own keyboard, send to the PC like a recognised sentence ----------
+  const typed = $('typed'), sendBtn = $('sendBtn'), enterBox = $('enterSend');
+  let typedBusy = false;
+  enterBox.checked = localStorage.getItem('enterSend') !== '0';
+  function applyEnter() { typed.setAttribute('enterkeyhint', enterBox.checked ? 'send' : 'enter'); }
+  enterBox.addEventListener('change', () => { localStorage.setItem('enterSend', enterBox.checked ? '1' : '0'); applyEnter(); });
+  applyEnter();
+  function autosize() {
+    typed.style.height = 'auto';
+    typed.style.height = Math.min(typed.scrollHeight, 128) + 'px';
+    sendBtn.classList.toggle('ready', !!typed.value.trim());
+    sendBtn.disabled = typedBusy || !typed.value.trim();
+  }
+  // BEGIN enterSends (tested by tests/page.test.js)
+  // Enter on the phone keyboard sends when the setting is on, except while an IME is still composing
+  // (Enter then confirms the candidate, e.g. Cantonese input) or with Shift held (newline).
+  function enterSends(ev, enabled) {
+    return enabled && ev.key === 'Enter' && !ev.isComposing && !ev.shiftKey && !ev.ctrlKey && !ev.altKey;
+  }
+  // END enterSends
+  async function sendTyped() {
+    const text = typed.value.trim();
+    if (!text || typedBusy) return;
+    typedBusy = true; autosize();
+    if (askMode) {  // typed questions go to Jarvis verbatim
+      typed.value = '';
+      await askJarvis(text, '打字');
+      typedBusy = false; autosize();
+      typed.focus();
+      return;
+    }
+    try {
+      // typed text goes verbatim: no filler rules, no dictionary, punctuation as typed
+      const j = await postJSON('/text' + qs(pasteQ()), JSON.stringify({ text }), { 'Content-Type': 'application/json' });
+      typed.value = '';
+      const card = addCard(text, '打字');
+      lastCard = j.pasted ? card : null;
+      setStatus(j.pasted ? '已貼上電腦' : '已送到電腦剪貼簿，Ctrl+V 就得', true);
+      if (navigator.vibrate) navigator.vibrate(40);
+    } catch (e) { setStatus('送唔到電腦，' + e.message, false); }
+    typedBusy = false; autosize();
+    typed.focus();  // keep the keyboard up for the next sentence
+  }
+  typed.addEventListener('input', autosize);
+  typed.addEventListener('keydown', (e) => { if (enterSends(e, enterBox.checked)) { e.preventDefault(); sendTyped(); } });
+  // some Android keyboards report every key as Unidentified; the newline they insert still shows up here
+  typed.addEventListener('beforeinput', (e) => {
+    if (e.inputType === 'insertLineBreak' && enterSends({ key: 'Enter', isComposing: e.isComposing }, enterBox.checked)) { e.preventDefault(); sendTyped(); }
+  });
+  sendBtn.addEventListener('pointerdown', (e) => e.preventDefault());  // do not take focus (and the keyboard) away from the text box
+  sendBtn.addEventListener('click', (e) => { e.stopPropagation(); sendTyped(); });
+  // Keyboard up: hide the mic so the history and the pad still fit. The Android back key closes the keyboard but
+  // leaves the box focused, so watch the viewport height instead of focus alone and blur when the keyboard goes.
+  const vv = window.visualViewport;
+  let fullHeight = 0;
+  function viewportChanged() {
+    const h = vv ? vv.height : window.innerHeight;
+    const focused = document.activeElement === typed;
+    if (!focused) fullHeight = Math.max(fullHeight, h);
+    const keyboardUp = focused && h < fullHeight - 120;
+    if (focused && !keyboardUp && fullHeight && document.body.classList.contains('typing')) typed.blur();
+    document.body.classList.toggle('typing', keyboardUp);
+    scrollBottom();
+  }
+  (vv || window).addEventListener('resize', viewportChanged);
+  window.addEventListener('orientationchange', () => { fullHeight = 0; });
+  typed.addEventListener('focus', () => setTimeout(viewportChanged, 300));
+  typed.addEventListener('blur', () => { document.body.classList.remove('typing'); scrollBottom(); });
+  viewportChanged(); autosize();
+
+  // ---------- control pad: keys ----------
+  const shiftBtn = $('shiftBtn');
+  shiftBtn.addEventListener('click', (e) => { e.stopPropagation(); shiftBtn.classList.toggle('on'); });
+  const ARROWS = ['left', 'right', 'up', 'down', 'home', 'end'];
+  async function sendKey(key, mods) {
+    try { await postJSON('/key', JSON.stringify({ key, mods }), { 'Content-Type': 'application/json' }); }
+    catch (e) { setStatus('送唔到按鍵，' + e.message, false); }
+  }
+  function withShift(key, mods) {
+    mods = mods.slice();
+    if (ARROWS.includes(key) && shiftBtn.classList.contains('on')) mods.push('shift');
+    return mods;
+  }
+  // BEGIN isCleanTap (tested by tests/page.test.js)
+  // A pad key is sent when the finger lifts, and only for a clean tap: short, and without sliding.
+  // Brushing past a key, scrolling, a palm resting on the screen or a long press send nothing.
+  // Holding a repeat key (arrows, Backspace, Del) past 350 ms is deliberate and repeats as before.
+  const TAP_MAX_MS = 600, TAP_MAX_MOVE = 12;
+  function isCleanTap(ms, movedPx, repeated) {
+    return !repeated && ms <= TAP_MAX_MS && movedPx <= TAP_MAX_MOVE;
+  }
+  // END isCleanTap
+  document.querySelectorAll('#pad button[data-key]').forEach((b) => {
+    let timer = null, interval = null, downAt = 0, x0 = 0, y0 = 0, moved = 0, repeated = false, active = false;
+    const fire = () => {
+      sendKey(b.dataset.key, withShift(b.dataset.key, (b.dataset.mods || '').split(',').filter(Boolean)));
+      if (navigator.vibrate) navigator.vibrate(8);
+    };
+    const reset = () => { clearTimeout(timer); clearInterval(interval); timer = interval = null; active = false; b.classList.remove('down'); };
+    b.addEventListener('pointerdown', (e) => {
+      e.preventDefault(); e.stopPropagation(); b.setPointerCapture(e.pointerId); b.classList.add('down');
+      active = true; downAt = performance.now(); x0 = e.clientX; y0 = e.clientY; moved = 0; repeated = false;
+      if (b.classList.contains('rep')) timer = setTimeout(() => {
+        if (moved > TAP_MAX_MOVE) return;
+        repeated = true; fire(); interval = setInterval(fire, 70);
+      }, 350);
+    });
+    b.addEventListener('pointermove', (e) => {
+      if (!active) return;
+      moved = Math.max(moved, Math.hypot(e.clientX - x0, e.clientY - y0));
+      if (moved > TAP_MAX_MOVE && !repeated) { clearTimeout(timer); b.classList.remove('down'); }  // a slide is not a press
+    });
+    b.addEventListener('pointerup', () => {
+      if (active && isCleanTap(performance.now() - downAt, moved, repeated)) fire();
+      reset();
+    });
+    b.addEventListener('pointercancel', reset);
+    b.addEventListener('click', (e) => e.stopPropagation());
+    b.addEventListener('contextmenu', (e) => e.preventDefault());
+  });
+
+  // ---------- control pad: joystick ----------
+  const stick = $('stick'), knob = stick.querySelector('.knob'), base = stick.querySelector('.base');
+  const R = 40, DEAD = 10;
+  let joyTimer = null, joyDir = null, joyMag = 0, joyCentre = null, joyLast = 0;
+  function joyLoop(now) {
+    if (!joyDir) return;
+    const gap = 260 - 220 * joyMag;  // 260 ms at the edge of the dead zone, 40 ms fully pushed
+    if (now - joyLast >= gap) { joyLast = now; sendKey(joyDir, withShift(joyDir, [])); }
+    joyTimer = requestAnimationFrame(joyLoop);
+  }
+  function joyMove(e) {
+    const dx = e.clientX - joyCentre.x, dy = e.clientY - joyCentre.y;
+    const dist = Math.hypot(dx, dy), clamp = Math.min(dist, R);
+    const ux = dist ? dx / dist : 0, uy = dist ? dy / dist : 0;
+    knob.style.transform = `translate(${(ux * clamp).toFixed(1)}px, ${(uy * clamp).toFixed(1)}px)`;
+    if (dist < DEAD) { joyDir = null; joyMag = 0; return; }
+    joyDir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
+    joyMag = Math.min(1, (dist - DEAD) / (R - DEAD));
+    if (!joyTimer) { joyLast = 0; joyTimer = requestAnimationFrame(joyLoop); }
+  }
+  function joyEnd() {
+    joyDir = null; joyMag = 0;
+    if (joyTimer) cancelAnimationFrame(joyTimer); joyTimer = null;
+    knob.style.transform = ''; stick.classList.remove('active');
+  }
+  stick.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); e.stopPropagation(); stick.setPointerCapture(e.pointerId);
+    const r = base.getBoundingClientRect();
+    joyCentre = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    stick.classList.add('active'); joyMove(e);
+  });
+  stick.addEventListener('pointermove', (e) => { if (stick.classList.contains('active')) joyMove(e); });
+  stick.addEventListener('pointerup', joyEnd);
+  stick.addEventListener('pointercancel', joyEnd);
+  stick.addEventListener('click', (e) => e.stopPropagation());
+
+  // ---------- server capabilities ----------
+  setEngine(engine);
+  fetch('/config', { headers: authHeaders() }).then(r => {
+    if (r.status === 403) { setStatus('未授權，請用 server 印出嘅網址（帶 ?k=）重新開一次', false); }
+    return r.json();
+  }).then(cfg => {
+    if (cfg.paste === false) { pasteBox.checked = false; pasteBox.disabled = true; }
+    pcAvailable = !!cfg.whisper;
+    $('engPc').disabled = !pcAvailable;
+    $('engPc').textContent = pcAvailable ? '電腦 ' + cfg.model : '電腦 (未開)';
+    setEngine(engine);
+    askAvailable = cfg.ask === true && cfg.chat === true;
+    chatAvailable = cfg.chat === true;
+    askBtn.disabled = !askAvailable;
+    setAsk(askMode);
+    if (chatAvailable) loadOptions();
+  }).catch(() => {});
+})();
+</script>
+</body>
+</html>

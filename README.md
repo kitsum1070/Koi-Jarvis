@@ -1,184 +1,76 @@
-<div align="center">
-  <img alt="OpenJarvis" src="assets/OpenJarvis_Horizontal_Logo.png" width="400">
+# Koi-Jarvis
 
-  <p><i>Personal AI, On Personal Devices.</i></p>
+A personal assistant that runs on your own Windows PC. A 9B model served by Ollama does the thinking on a consumer graphics card, and you talk to it through a pixel-art companion on the desktop, a web dashboard, Telegram or your phone.
 
-  <p>
-    <a href="https://arxiv.org/abs/2605.17172"><img src="https://img.shields.io/badge/arXiv-2605.17172-b31b1b.svg" alt="arXiv"></a>
-    <a href="https://openjarvis.stanford.edu/"><img src="https://img.shields.io/badge/project-OpenJarvis-blue" alt="Project"></a>
-    <a href="https://open-jarvis.github.io/OpenJarvis/"><img src="https://img.shields.io/badge/docs-mkdocs-blue" alt="Docs"></a>
-    <img src="https://img.shields.io/badge/python-%3E%3D3.10-blue" alt="Python">
-    <img src="https://img.shields.io/badge/license-Apache%202.0-green" alt="License">
-    <a href="https://discord.gg/CMVBmDQ5Fj"><img src="https://img.shields.io/badge/discord-join-7289da?logo=discord&logoColor=white" alt="Discord"></a>
-    <a href="https://x.com/OpenJarvisAI"><img src="https://img.shields.io/badge/X-@OpenJarvisAI-black?logo=x&logoColor=white" alt="X / Twitter"></a>
-  </p>
-</div>
-
----
-
-<div align="center">
-  <img alt="OpenJarvis demo reel" src="assets/openjarvis_demo_reel.webp" width="75%">
-</div>
-
----
-
-> **[Documentation](https://open-jarvis.github.io/OpenJarvis/)**
->
-> **[Project Site](https://openjarvis.stanford.edu/)**
->
-> **[Paper](https://arxiv.org/abs/2605.17172)**
->
-> **[Leaderboard](https://open-jarvis.github.io/OpenJarvis/leaderboard/)**
->
-> **[Roadmap](https://open-jarvis.github.io/OpenJarvis/development/roadmap/)**
-
-## Why OpenJarvis?
-
-Personal AI agents are exploding in popularity, but nearly all of them still route intelligence through cloud APIs. Your "personal" AI continues to depend on someone else's server. At the same time, our [Intelligence Per Watt](https://www.intelligence-per-watt.ai/) research showed that local language models already handle 88.7% of single-turn chat and reasoning queries, with intelligence efficiency improving 5.3× from 2023 to 2025. The models and hardware are increasingly ready. What has been missing is the software stack to make local-first personal AI practical.
-
-OpenJarvis is that stack. It is a framework for local-first personal AI, built around three core ideas: shared primitives for building on-device agents; evaluations that treat energy, FLOPs, latency, and dollar cost as first-class constraints alongside accuracy; and a learning loop that improves models using local trace data. The goal is simple: make it possible to build personal AI agents that run locally by default, calling the cloud only when truly necessary. OpenJarvis aims to be both a research platform and a production foundation for local AI, in the spirit of PyTorch.
-
-## Installation
-
-Pick your platform and run one command. Each installer handles [uv](https://docs.astral.sh/uv/), the Python venv, Ollama, and a starter model — about 3 minutes on broadband.
-
-| Platform | One-liner |
-|---|---|
-| **macOS · Linux · WSL2** | `curl -fsSL https://open-jarvis.github.io/OpenJarvis/install.sh \| bash` |
-| **Native Windows** | `irm https://open-jarvis.github.io/OpenJarvis/install.ps1 \| iex` |
-| **Desktop GUI** | Download `.exe` / `.dmg` / `.deb` / `.rpm` / `.AppImage` from the [latest release](https://github.com/open-jarvis/OpenJarvis/releases/latest) |
-
-Then `jarvis` to start. The Rust extension and larger models continue downloading in the background; `jarvis doctor` shows status.
-
-Platform-specific notes (WSL2 setup, native-Windows scheduled-task service, desktop prerequisites, manual / contributor install): see the [installation docs](https://open-jarvis.github.io/OpenJarvis/getting-started/install/).
-
-## Quick Start
-
-```bash
-jarvis                          # start chatting (default: chat-simple)
-jarvis gui                      # start the graphical browser interface
-jarvis init --preset <name> --force  # replace config with a starter preset
-```
-
-`jarvis gui` starts the local API server and frontend, then opens the graphical
-chat interface in your default browser. It requires Node.js 22+ and is
-available from a source checkout; packaged desktop installers are available
-from the [latest release](https://github.com/open-jarvis/OpenJarvis/releases/latest).
-
-> Prefix `jarvis ...` with `uv run`, or `source .venv/bin/activate` first.
-
-| Preset | What it does |
-|---|---|
-| `morning-digest-mac` / `morning-digest-linux` / `morning-digest-minimal` | Spoken daily briefing from email, calendar, health, news |
-| `deep-research` | Multi-hop research across indexed docs with citations |
-| `code-assistant` | Agent with code execution, file I/O, and shell access |
-| `scheduled-monitor` | Stateful agent on a schedule with memory |
-| `chat-simple` | Lightweight conversation, no tools |
-
-Example:
-
-```bash
-jarvis init --preset morning-digest-mac --force
-jarvis connect gdrive          # one OAuth covers Gmail / Calendar / Tasks
-jarvis digest --fresh          # generate and play your first briefing
-```
-
-Per-preset deep dives: [morning digest](https://open-jarvis.github.io/OpenJarvis/user-guide/morning-digest/) · [deep research](https://open-jarvis.github.io/OpenJarvis/user-guide/deep-research/) · [code assistant](https://open-jarvis.github.io/OpenJarvis/user-guide/code-assistant/) · [scheduled monitor](https://open-jarvis.github.io/OpenJarvis/user-guide/scheduled-monitor/) · [chat simple](https://open-jarvis.github.io/OpenJarvis/user-guide/chat-simple/) · or the full [quickstart guide](https://open-jarvis.github.io/OpenJarvis/getting-started/quickstart/).
-
-### Skills
-
-Skills teach agents how to better use tools and improve their reasoning. Every skill is a tool — agents discover them from a catalog and invoke them on demand.
-
-```bash
-# Install skills from public sources
-jarvis skill install hermes:arxiv
-jarvis skill sync hermes --category research
-
-# Use skills with any agent
-jarvis ask "Use the code-explainer skill to explain this Python code: for i in range(5): print(i*2)"
-
-# Optimize skills from your trace history
-jarvis optimize skills --policy dspy
-
-# Benchmark the impact
-jarvis bench skills --max-samples 5 --seeds 42
-```
-
-Import from [Hermes Agent](https://github.com/NousResearch/hermes-agent) (~150 skills), [OpenClaw](https://github.com/openclaw/skills) (~13,700 community skills), or any GitHub repo. Skills follow the [agentskills.io](https://agentskills.io/specification) open standard.
-
-See the [Skills User Guide](https://open-jarvis.github.io/OpenJarvis/user-guide/skills/) and [Skills Tutorial](https://open-jarvis.github.io/OpenJarvis/tutorials/skills-workflow/) for details.
-
-### Built-in Agents
-
-OpenJarvis ships with eight built-in agents across three execution modes (on-demand, scheduled, continuous):
-
-| Agent | Type | What it does |
-|-------|------|-------------|
-| `morning_digest` | Scheduled | Daily briefing from email, calendar, health, news — with TTS audio |
-| `deep_research` | On-demand | Multi-hop research with citations across web and local docs |
-| `monitor_operative` | Continuous | Long-horizon monitoring with memory, compression, and retrieval |
-| `orchestrator` | On-demand | Multi-turn reasoning with automatic tool selection |
-| `native_react` | On-demand | ReAct (Thought-Action-Observation) loop agent |
-| `operative` | Continuous | Persistent autonomous agent with state management |
-| `native_openhands` | On-demand | CodeAct — generates and executes Python code |
-| `simple` | On-demand | Single-turn chat, no tools |
-
-See the [User Guide](https://open-jarvis.github.io/OpenJarvis/user-guide/morning-digest/) and [Tutorials](https://open-jarvis.github.io/OpenJarvis/tutorials/) for detailed setup instructions.
-
-Full documentation — including Docker deployment, cloud engines, development setup, and tutorials — at **[open-jarvis.github.io/OpenJarvis](https://open-jarvis.github.io/OpenJarvis/)**.
-
-## Community
-
-- **GitHub:** [github.com/open-jarvis/OpenJarvis](https://github.com/open-jarvis/OpenJarvis)
-- **Discord:** [discord.gg/CMVBmDQ5Fj](https://discord.gg/CMVBmDQ5Fj)
-- **X / Twitter:** [@OpenJarvisAI](https://x.com/OpenJarvisAI)
-- **Docs:** [open-jarvis.github.io/OpenJarvis](https://open-jarvis.github.io/OpenJarvis/)
-
-## Contributing
-
-We welcome contributions! See the [Contributing Guide](CONTRIBUTING.md) for incentives, contribution types, and the PR process.
-
-Quick start for contributors:
-
-```bash
-git clone https://github.com/open-jarvis/OpenJarvis.git
-cd OpenJarvis
-uv sync --extra dev
-uv run pre-commit install
-uv run pytest tests/ -v
-```
-
-Browse the [Roadmap](https://open-jarvis.github.io/OpenJarvis/development/roadmap/) for areas where help is needed. Comment **"take"** on any issue to get auto-assigned.
-
-## About
-
-OpenJarvis is part of [Intelligence Per Watt](https://www.intelligence-per-watt.ai/), a research initiative studying the intelligence efficiency of AI systems. The project is developed at [Hazy Research](https://hazyresearch.stanford.edu/) and the [Scaling Intelligence Lab](https://scalingintelligence.stanford.edu/) at [Stanford SAIL](https://ai.stanford.edu/).
-
-## Sponsors
-
-<p>
-  <a href="https://www.laude.org/">Laude Institute</a> &bull;
-  <a href="https://datascience.stanford.edu/marlowe">Stanford Marlowe</a> &bull;
-  <a href="https://cloud.google.com/">Google Cloud Platform</a> &bull;
-  <a href="https://lambda.ai/">Lambda Labs</a> &bull;
-  <a href="https://ollama.com/">Ollama</a> &bull;
-  <a href="https://research.ibm.com/">IBM Research</a> &bull;
-  <a href="https://hai.stanford.edu/">Stanford HAI</a>
+<p align="center">
+  <img src="docs/assets/desktop-buddy.png" alt="Koi, the desktop buddy, greeting you in her speech bubble above a message box" width="320">
 </p>
 
-## Citation
-```bibtex
-@misc{saadfalcon2026openjarvispersonalaipersonal,
-      title={OpenJarvis: Personal AI, On Personal Devices}, 
-      author={Jon Saad-Falcon and Avanika Narayan and Robby Manihani and Tanvir Bhathal and Herumb Shandilya and Hakki Orhun Akengin and Gabriel Bo and Andrew Park and Matthew Hart and Caia Costello and Chuan Li and Christopher Ré and Azalia Mirhoseini},
-      year={2026},
-      eprint={2605.17172},
-      archivePrefix={arXiv},
-      primaryClass={cs.LG},
-      url={https://arxiv.org/abs/2605.17172}, 
-}
+Koi-Jarvis is built on [OpenJarvis](https://github.com/open-jarvis/OpenJarvis), a framework for building AI agents that run on your own hardware. [Built on OpenJarvis](#built-on-openjarvis) explains which parts come from the framework.
+
+## What it does
+
+| Feature | |
+|---|---|
+| [Desktop buddy](docs/user-guide/desktop-buddy.md) | Koi sits above the taskbar. Hover over her to type a message: her face shows what Jarvis is doing and her speech bubble shows the reply. Built with Electron, React and TypeScript. |
+| [PC control](docs/user-guide/pc-control.md) | Plays and pauses media, shows synced lyrics under the buddy, changes the volume, sets reminders that pop up on screen, opens apps, websites, folders and documents, and starts coding sessions in a chosen folder. |
+| [Voice Clip](docs/user-guide/voice-clip.md) | Turns an Android phone into a microphone and remote keyboard. The PC recognises the speech locally (Cantonese, English, Mandarin and Japanese), cleans it up and pastes it into the active window, or sends it to Jarvis as a question and shows the reply on the phone. |
+| [Quick lists](docs/user-guide/quick-lists-telegram.md) | Add a task or a list item in one short message from Telegram or any other connected channel, and tick it off later. |
+| [IG Digest](docs/user-guide/ig-digest.md) | Every three days a separate Instagram account collects new reels and transcribes them. A judge grades each reel Gold, Silver, Bronze or Trash, so only the useful ones reach the dashboard. |
+| [Operators](docs/user-guide/operators.md) | Scheduled agents record metrics for every run. They can only call tools whose capabilities their manifest declares, and each one has its own rate limits. |
+| [Dashboard](docs/user-guide/keyboard.md) | A dark web dashboard for chat, agents, logs and IG Digest that works fully from the keyboard. Press **?** on any page to see the shortcuts. |
+
+## Testing against the real model
+
+The unit tests run against mock engines, so they can pass even when the real model gets something wrong. A 9B model follows tool descriptions loosely, and sometimes says it has done something without calling the tool. Two scripts cover that gap:
+
+- `scripts/jarvis_scenarios.py` replays conversations from `scripts/jarvis_scenarios.toml` against the real model, using the same configuration, system prompt and tool definitions as the server. Every tool is replaced by a fake that records the call, so nothing actually happens on the PC. The model's output varies between runs, so each scenario runs several times and only passes if every run does.
+- `scripts/jarvis_traces.py` shows what the model replied, which tools it called and what they returned, over a chosen time window.
+
+Each bug is first added to the scenario file as the conversation that went wrong, and fixed once it fails there.
+
+```powershell
+.venv\Scripts\python.exe scripts\jarvis_scenarios.py --runs 3
 ```
 
-## License
+```powershell
+uv run pytest tests/ -m "not live and not cloud and not hub"
+```
 
-[Apache 2.0](LICENSE)
+## Getting started
+
+You need Windows 10 or 11, [uv](https://docs.astral.sh/uv/), [Node.js](https://nodejs.org/) 22.22 or later, [Rust](https://rustup.rs/) with the Visual Studio C++ build tools, and [Ollama](https://ollama.com/). The setup script names the install command for anything missing. The buddy, PC control and Voice Clip only work on Windows.
+
+```powershell
+git clone https://github.com/sum1070/Koi-Jarvis.git
+Set-Location Koi-Jarvis
+powershell -ExecutionPolicy Bypass -File .\scripts\setup.ps1
+```
+
+The setup script installs the Python and Node packages, builds the Rust extension and the buddy, downloads `qwen3.5:9b` and writes `~/.openjarvis/config.toml` on the first run. Run it again after pulling changes; it keeps your settings.
+
+To start everything from one shortcut, add a **Jarvis** entry to the Start menu (`-Desktop` and `-StartAtSignIn` add more shortcuts):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\windows\install-shortcuts.ps1
+```
+
+The shortcut starts Ollama, the server, the dashboard and the buddy. With Firefox installed, the dashboard gets its own window and the server stops once that window and the buddy are both closed; otherwise the dashboard opens in your default browser. **Quit Jarvis** in the buddy's tray menu always stops everything. To start the parts by hand instead, run `.venv\Scripts\jarvis.exe gui` for the server and dashboard, and `.venv\Scripts\jarvis.exe buddy` in a second window.
+
+The guides under [docs/user-guide](docs/user-guide) cover each feature's settings, and the [project map](docs/development/project-map.md) shows how the server, dashboard, buddy and Voice Clip fit together.
+
+## Built on OpenJarvis
+
+Koi-Jarvis started from a snapshot of [OpenJarvis](https://github.com/open-jarvis/OpenJarvis) taken in November 2026. OpenJarvis provides the framework underneath: agents, inference engines, memory, tools, channels, telemetry, the `jarvis` command line and the evaluation tools. It is developed at Hazy Research and the Scaling Intelligence Lab at Stanford. Its [documentation](https://open-jarvis.github.io/OpenJarvis/) and [paper](https://arxiv.org/abs/2605.17172) describe the framework itself.
+
+The first commit in this repository is that snapshot, without one 77 MB macOS Ollama binary, so the changes since then can be listed against it:
+
+```powershell
+git diff --stat (git rev-list --max-parents=0 HEAD) HEAD
+```
+
+A [weekly check](docs/development/upstream-sync.md) flags new OpenJarvis releases worth bringing in.
+
+## Licence
+
+Apache License 2.0, the same licence as OpenJarvis. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Koi and the dog in `apps/desktop-buddy/assets` were drawn by Kit Sum Chan.

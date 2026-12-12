@@ -28,6 +28,9 @@ class ChatCompletionRequest(BaseModel):
     max_tokens: int = 1024
     stream: bool = False
     tools: Optional[List[Dict[str, Any]]] = None
+    # OpenJarvis extension: false skips the memory context the server would
+    # otherwise retrieve and add to the system prompt for this request.
+    memory_context: bool = True
 
 
 # ---------------------------------------------------------------------------

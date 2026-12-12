@@ -650,5 +650,8 @@ class InstrumentedEngine(InferenceEngine):
     def close(self) -> None:
         self._inner.close()
 
+    def prepare(self, model: str) -> None:
+        self._inner.prepare(model)
+
 
 __all__ = ["InstrumentedEngine", "_compute_itl_stats", "_percentile"]

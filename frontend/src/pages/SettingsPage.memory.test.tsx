@@ -25,7 +25,7 @@ describe('Settings memory status', () => {
     expect(failed).toContain('Retry');
     expect(failed).toContain('Unavailable');
     expect(failed).not.toContain('Unable to reach memory service');
-    expect(recovered).toContain('sqlite backend — 3 entries');
+    expect(recovered).toContain('3 entries');
     expect(recovered).not.toContain('Retry');
     expect(recovered).not.toContain('Missing Authorization header');
   });

@@ -24,8 +24,8 @@ should call :func:`get_config_dir` (or :func:`get_data_dir` /
 Defense in depth: the resolved root must never live inside the OpenJarvis
 source tree (a misconfigured ``$OPENJARVIS_HOME`` pointing at the repo would
 otherwise scatter runtime artifacts into the working tree). This mirrors the
-guard in ``learning/spec_search/storage/paths.py`` and fails loudly per
-REVIEW.md's no-silent-failure discipline.
+guard in ``learning/spec_search/storage/paths.py`` and fails loudly rather
+than silently.
 """
 
 from __future__ import annotations

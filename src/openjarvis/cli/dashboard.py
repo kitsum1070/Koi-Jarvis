@@ -57,7 +57,7 @@ class DashboardApp:
         class JarvisDashboard(App):
             """OpenJarvis TUI Dashboard."""
 
-            TITLE = "OpenJarvis Dashboard"
+            TITLE = "Koi-Jarvis Dashboard"
             CSS_PATH = None
             CSS = """
             Screen {

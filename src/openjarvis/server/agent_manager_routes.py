@@ -835,9 +835,9 @@ def _sse_chunk(chunk_id: str, model: str, content: str) -> str:
 def _tool_progress_label(tool_name: str, args: str) -> str:
     """Human-readable label for a tool call in progress."""
     labels = {
-        "knowledge_search": "Searching your knowledge base",
-        "knowledge_sql": "Querying data with SQL",
-        "scan_chunks": "Scanning documents for semantic matches",
+        "knowledge_search": "Searching your data",
+        "knowledge_sql": "Querying your data",
+        "scan_chunks": "Reading your documents",
         "think": "Planning next step",
     }
     label = labels.get(tool_name, f"Using {tool_name}")
@@ -849,7 +849,7 @@ def _tool_progress_label(tool_name: str, args: str) -> str:
             parsed = _json.loads(args)
             q = parsed.get("query") or parsed.get("question") or ""
             if q:
-                label += f' — "{q[:50]}"'
+                label += f': "{q[:50]}"'
         except Exception:
             pass
     return label
@@ -1853,193 +1853,12 @@ def create_agent_manager_router(
             routing_mode=req.routing_mode,
         )
 
-        # Start iMessage daemon if binding iMessage
-        if req.channel_type == "imessage":
-            identifier = (req.config or {}).get("identifier", "")
-            if identifier:
-                try:
-                    from openjarvis.channels.imessage_daemon import (
-                        is_running,
-                        run_daemon,
-                    )
+        # Start the channel in the background; restart-restore uses the same
+        # path, so a binding behaves identically before and after a restart.
+        from openjarvis.server.channel_restore import get_channel_runtime
 
-                    if not is_running():
-                        import threading
-
-                        engine = getattr(request.app.state, "engine", None)
-                        if engine:
-                            tools = _build_deep_research_tools(engine=engine, model="")
-                            if tools:
-                                from openjarvis.agents.deep_research import (
-                                    DeepResearchAgent,
-                                )
-
-                                agent_inst = DeepResearchAgent(
-                                    engine=engine,
-                                    model=getattr(engine, "_model", ""),
-                                    tools=tools,
-                                    bus=getattr(request.app.state, "bus", None),
-                                    capability_policy=getattr(
-                                        request.app.state,
-                                        "capability_policy",
-                                        None,
-                                    ),
-                                    rate_limiter=getattr(
-                                        request.app.state, "rate_limiter", None
-                                    ),
-                                    agent_id=agent_id,
-                                    interactive=True,
-                                    confirm_callback=lambda _prompt: True,
-                                )
-
-                                def handler(text: str) -> str:
-                                    result = agent_inst.run(text)
-                                    return result.content or "No results."
-
-                                t = threading.Thread(
-                                    target=run_daemon,
-                                    kwargs={
-                                        "chat_identifier": identifier,
-                                        "handler": handler,
-                                    },
-                                    daemon=True,
-                                )
-                                t.start()
-                except Exception as exc:
-                    logger.warning("Failed to start iMessage daemon: %s", exc)
-
-        # Initialize SendBlue channel if binding sendblue
-        if req.channel_type == "sendblue":
-            config = req.config or {}
-            api_key_id = config.get("api_key_id", "")
-            api_secret_key = config.get("api_secret_key", "")
-            from_number = config.get("from_number", "")
-            if api_key_id and api_secret_key:
-                try:
-                    from openjarvis.channels.sendblue import (
-                        SendBlueChannel,
-                    )
-
-                    sb_channel = SendBlueChannel(
-                        api_key_id=api_key_id,
-                        api_secret_key=api_secret_key,
-                        from_number=from_number,
-                    )
-                    sb_channel.connect()
-                    # Store on app state so webhook route can use it
-                    request.app.state.sendblue_channel = sb_channel
-
-                    # Create or update the channel bridge
-                    bridge = getattr(request.app.state, "channel_bridge", None)
-                    if bridge and hasattr(bridge, "_channels"):
-                        bridge._channels["sendblue"] = sb_channel
-                    else:
-                        # Create a new ChannelBridge with DeepResearch
-                        from openjarvis.server.channel_bridge import (
-                            ChannelBridge,
-                        )
-                        from openjarvis.server.session_store import (
-                            SessionStore,
-                        )
-
-                        session_store = SessionStore()
-                        engine = getattr(request.app.state, "engine", None)
-                        dr_agent = None
-                        if engine:
-                            tools = _build_deep_research_tools(engine=engine, model="")
-                            if tools:
-                                from openjarvis.agents.deep_research import (
-                                    DeepResearchAgent,
-                                )
-
-                                model_name = getattr(engine, "_model", "") or getattr(
-                                    request.app.state,
-                                    "model",
-                                    "",
-                                )
-                                dr_agent = DeepResearchAgent(
-                                    engine=engine,
-                                    model=model_name,
-                                    tools=tools,
-                                    bus=getattr(request.app.state, "bus", None),
-                                    capability_policy=getattr(
-                                        request.app.state,
-                                        "capability_policy",
-                                        None,
-                                    ),
-                                    rate_limiter=getattr(
-                                        request.app.state, "rate_limiter", None
-                                    ),
-                                    agent_id=agent_id,
-                                    interactive=True,
-                                    confirm_callback=lambda _prompt: True,
-                                )
-                        bus = getattr(request.app.state, "bus", None)
-                        if bus is None:
-                            from openjarvis.core.events import EventBus
-
-                            bus = EventBus()
-                        bridge = ChannelBridge(
-                            channels={"sendblue": sb_channel},
-                            session_store=session_store,
-                            bus=bus,
-                            agent_manager=manager,
-                            deep_research_agent=dr_agent,
-                        )
-                        request.app.state.channel_bridge = bridge
-
-                    logger.info(
-                        "SendBlue channel connected: %s",
-                        from_number,
-                    )
-                except Exception as exc:
-                    logger.warning("Failed to init SendBlue channel: %s", exc)
-
-        # Start Slack via slack-bolt Socket Mode
-        if req.channel_type == "slack":
-            config = req.config or {}
-            bot_token = config.get("bot_token", "")
-            app_token = config.get("app_token", "")
-            if bot_token and app_token:
-                try:
-                    from openjarvis.channels.slack_daemon import (
-                        start_slack_daemon,
-                    )
-                    from openjarvis.channels.slack_daemon import (
-                        stop_daemon as stop_slack,
-                    )
-
-                    # Stop any existing daemon first
-                    stop_slack()
-
-                    # Spawn as subprocess (reliable)
-                    srv_model = (
-                        getattr(
-                            getattr(
-                                request.app.state,
-                                "engine",
-                                None,
-                            ),
-                            "_model",
-                            "qwen3.5:9b",
-                        )
-                        or "qwen3.5:9b"
-                    )
-                    pid = start_slack_daemon(
-                        bot_token=bot_token,
-                        app_token=app_token,
-                        model=srv_model,
-                    )
-                    logger.info(
-                        "Slack daemon started (PID %d)",
-                        pid,
-                    )
-                except Exception as exc:
-                    logger.warning(
-                        "Failed to start Slack: %s",
-                        exc,
-                    )
-
+        binding = dict(binding)
+        binding["runtime"] = get_channel_runtime(request.app).start_binding(binding)
         return binding
 
     @agents_router.delete("/{agent_id}/channels/{binding_id}")
@@ -2048,25 +1867,19 @@ def create_agent_manager_router(
         binding_id: str,
         request: Request,
     ):
-        try:
-            binding = manager._get_binding(binding_id)
-            if binding:
-                ch_type = binding.get("channel_type")
-                if ch_type == "imessage":
-                    from openjarvis.channels.imessage_daemon import (
-                        stop_daemon,
-                    )
+        import asyncio
 
-                    stop_daemon()
-                elif ch_type == "slack":
-                    from openjarvis.channels.slack_daemon import (
-                        stop_daemon as stop_slack_daemon,
-                    )
+        from openjarvis.server.channel_restore import get_channel_runtime
 
-                    stop_slack_daemon()
-        except Exception:
-            pass
+        # Remove the row first so a shared duplicate that takes over cannot
+        # pick this binding again, then stop its channel off the event loop.
         manager.unbind_channel(binding_id)
+        try:
+            await asyncio.to_thread(
+                get_channel_runtime(request.app).stop_binding, binding_id
+            )
+        except Exception:
+            logger.warning("Stopping channel binding %s failed", binding_id)
         return {"status": "unbound"}
 
     # ── Messaging ────────────────────────────────────────────

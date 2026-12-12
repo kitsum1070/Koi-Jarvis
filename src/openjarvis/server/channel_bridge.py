@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from openjarvis.channels._stubs import BaseChannel, ChannelStatus
 from openjarvis.core.events import EventBus, EventType
+from openjarvis.quick_lists.service import QUICK_LIST_COMMANDS
 from openjarvis.server.session_store import SessionStore
 
 logger = logging.getLogger(__name__)
@@ -16,16 +17,22 @@ _DEFAULT_MAX_LENGTH = 4000
 _SMS_MAX_LENGTH = 1600
 
 _HELP_TEXT = """\
-Available commands:
-/agents — list running agents
-/agent <id> status — agent state and current task
-/agent <id> <message> — send a message to an agent
-/agent <id> pause — pause an agent
-/agent <id> resume — resume an agent
-/notify <channel> — set where to receive notifications
-/sessions — list your active sessions
-/more — get the rest of a truncated response
-/help — show this message\
+Quick lists:
+/add [list:] text - add a task, or an item to a list (/add shopping: oat milk)
+/list [name] - open tasks and lists, or one list; /list tasks, /list done
+/done <number> - mark an entry as done, using the # from /list
+/reopen <number> - reopen a completed entry
+
+Agents and sessions:
+/agents - list running agents
+/agent <id> status - agent state and current task
+/agent <id> <message> - send a message to an agent
+/agent <id> pause - pause an agent
+/agent <id> resume - resume an agent
+/notify <channel> - set where to receive notifications
+/sessions - list your active sessions
+/more - get the rest of a truncated response
+/help - show this message\
 """
 
 # Events the bridge subscribes to for notifications
@@ -52,6 +59,7 @@ class ChannelBridge:
         system: Any = None,
         agent_manager: Any = None,
         deep_research_agent: Any = None,
+        quick_lists: Any = None,
     ) -> None:
         self._channels = channels
         self._session_store = session_store
@@ -59,8 +67,34 @@ class ChannelBridge:
         self._system = system
         self._agent_manager = agent_manager
         self._deep_research_agent = deep_research_agent
+        self._quick_lists = quick_lists
+        # Per-channel agents: a channel registered for a specific binding
+        # sends its chat messages to that binding's agent.
+        self._channel_agents: Dict[str, Any] = {}
         self._notification_timestamps: Dict[str, float] = {}
         self._subscribe_notifications()
+
+    # --------------------------------------------------------------
+    # Channel registration (used by bind and restart restore)
+    # --------------------------------------------------------------
+
+    def register_channel(
+        self, key: str, channel: BaseChannel, agent: Any = None
+    ) -> None:
+        """Add *channel* under *key*; chat on that key goes to *agent* if set."""
+        self._channels[key] = channel
+        if agent is not None:
+            self._channel_agents[key] = agent
+        else:
+            self._channel_agents.pop(key, None)
+
+    def unregister_channel(self, key: str) -> Optional[BaseChannel]:
+        """Remove and return the channel stored under *key* (not disconnected)."""
+        self._channel_agents.pop(key, None)
+        return self._channels.pop(key, None)
+
+    def get_channel(self, key: str) -> Optional[BaseChannel]:
+        return self._channels.get(key)
 
     # --------------------------------------------------------------
     # Backward-compatible BaseChannel interface
@@ -149,6 +183,10 @@ class ChannelBridge:
         if cmd == "/help":
             return _HELP_TEXT
 
+        if cmd in QUICK_LIST_COMMANDS:
+            rest = content.split(None, 1)
+            return self._handle_quick_list(cmd, rest[1] if len(rest) > 1 else "")
+
         if cmd == "/more":
             return self._handle_more(sender_id, channel_type)
 
@@ -173,6 +211,18 @@ class ChannelBridge:
         # Unknown command — fall through to chat
         return None
 
+    def _handle_quick_list(self, cmd: str, argument: str) -> str:
+        """Deterministic quick-list commands; these never call the model."""
+        try:
+            if self._quick_lists is None:
+                from openjarvis.quick_lists.service import get_quick_lists
+
+                self._quick_lists = get_quick_lists()
+            return self._quick_lists.handle_command(cmd, argument)
+        except Exception as exc:
+            logger.warning("Quick-list command %s failed: %s", cmd, exc)
+            return f"Quick lists are unavailable: {exc}"
+
     def _handle_more(self, sender_id: str, channel_type: str) -> str:
         session = self._session_store.get_or_create(sender_id, channel_type)
         pending = session.get("pending_response")
@@ -191,7 +241,7 @@ class ChannelBridge:
         for a in agents:
             name = a.get("name", a.get("agent_id", "unknown"))
             status = a.get("status", "unknown")
-            lines.append(f"  {name} — {status}")
+            lines.append(f"  {name}: {status}")
         return "Running agents:\n" + "\n".join(lines)
 
     def _handle_agent_command(self, agent_id: str, action: str) -> str:
@@ -255,10 +305,11 @@ class ChannelBridge:
                 f"Previous conversation:\n{context_str}\n\nCurrent message: {content}"
             )
 
-        # Try DeepResearchAgent first
-        if self._deep_research_agent is not None:
+        # The channel's own agent (set per binding) wins over the shared one
+        chat_agent = self._channel_agents.get(channel_type, self._deep_research_agent)
+        if chat_agent is not None:
             try:
-                result = self._deep_research_agent.run(content)
+                result = chat_agent.run(content)
                 response_text = result.content or "No results found."
             except Exception as exc:
                 logger.error("DeepResearch agent failed: %s", exc)

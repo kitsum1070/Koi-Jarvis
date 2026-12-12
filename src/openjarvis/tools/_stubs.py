@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import atexit
 import concurrent.futures
+import contextvars
 import json
 import logging
 import queue
@@ -52,8 +53,11 @@ class _BoundedToolRunner:
     ) -> concurrent.futures.Future[ToolResult] | None:
         self._ensure_started()
         future: concurrent.futures.Future[ToolResult] = concurrent.futures.Future()
+        # Run the tool in a copy of the caller's context so context variables
+        # (for example the active operator run) reach tool code on the worker.
+        context = contextvars.copy_context()
         try:
-            self._queue.put_nowait((future, function, params))
+            self._queue.put_nowait((future, context, function, params))
         except queue.Full:
             return None
         return future
@@ -79,11 +83,11 @@ class _BoundedToolRunner:
             try:
                 if item is _STOP_WORKER:
                     return
-                future, function, params = item
+                future, context, function, params = item
                 if not future.set_running_or_notify_cancel():
                     continue
                 try:
-                    future.set_result(function(**params))
+                    future.set_result(context.run(function, **params))
                 except BaseException as exc:  # propagate tool failures to caller
                     future.set_exception(exc)
             finally:
@@ -101,7 +105,7 @@ class _BoundedToolRunner:
                 except queue.Empty:
                     break
                 if item is not _STOP_WORKER:
-                    future, _, _ = item
+                    future = item[0]
                     future.cancel()
                 self._queue.task_done()
             for _ in self._threads:
@@ -344,14 +348,17 @@ class ToolExecutor:
                     tool_call.name,
                 ):
                     if self._bus:
-                        self._bus.publish(
-                            EventType.CAPABILITY_DENIED,
-                            {
-                                "agent_id": self._agent_id,
-                                "capability": cap,
-                                "tool": tool_call.name,
-                            },
+                        denial: Dict[str, Any] = {
+                            "agent_id": self._agent_id,
+                            "capability": cap,
+                            "tool": tool_call.name,
+                        }
+                        operator_id = getattr(
+                            self._capability_policy, "operator_id", None
                         )
+                        if isinstance(operator_id, str) and operator_id:
+                            denial["operator_id"] = operator_id
+                        self._bus.publish(EventType.CAPABILITY_DENIED, denial)
                     return ToolResult(
                         tool_name=tool_call.name,
                         content=(
@@ -433,7 +440,9 @@ class ToolExecutor:
 
         # Execute with timeout
         timeout = tool.spec.timeout_seconds or self._default_timeout
-        t0 = time.time()
+        # perf_counter, not time.time(): the wall clock moves in 15.6 ms
+        # steps on Windows, so fast tools would show a latency of 0.
+        t0 = time.perf_counter()
         future = _TOOL_RUNNER.submit(tool.execute, **params)
         try:
             if future is None:
@@ -468,7 +477,7 @@ class ToolExecutor:
                 content=f"Tool execution error: {exc}",
                 success=False,
             )
-        latency = time.time() - t0
+        latency = time.perf_counter() - t0
         result.latency_seconds = latency
         result.metadata["arguments"] = params
 

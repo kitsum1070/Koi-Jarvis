@@ -1,6 +1,7 @@
 import { Trash2 } from 'lucide-react';
 import { useNavigate } from 'react-router';
 import { useAppStore } from '../../lib/store';
+import { handleListArrows } from '../../lib/keyboard-nav';
 
 interface Props {
   searchQuery: string;
@@ -43,7 +44,7 @@ export function ConversationList({ searchQuery }: Props) {
   }
 
   return (
-    <div className="flex flex-col gap-0.5 py-1">
+    <div className="flex flex-col gap-0.5 py-1" onKeyDown={(e) => handleListArrows(e, '[data-conversation]')}>
       {filtered.map((conv) => {
         const isActive = conv.id === activeId;
         const isStreaming = conv.id === streamingConversationId;
@@ -62,6 +63,8 @@ export function ConversationList({ searchQuery }: Props) {
             }}
           >
             <button
+              data-conversation=""
+              aria-current={isActive ? 'true' : undefined}
               onClick={() => {
                 selectConversation(conv.id);
                 navigate('/');
@@ -87,7 +90,8 @@ export function ConversationList({ searchQuery }: Props) {
                 deleteConversation(conv.id);
               }}
               disabled={isStreaming}
-              className="p-1.5 mr-1 rounded opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer disabled:cursor-not-allowed disabled:opacity-30"
+              aria-label={`Delete ${conv.title}`}
+              className="p-1.5 mr-1 rounded opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer disabled:cursor-not-allowed disabled:opacity-30"
               style={{ color: 'var(--color-text-tertiary)' }}
               onMouseEnter={(e) => {
                 if (!isStreaming) e.currentTarget.style.color = 'var(--color-error)';

@@ -459,19 +459,33 @@ class ToolUsingAgent(BaseAgent):
             except Exception:
                 self._max_turns = getattr(self, "_default_max_turns", 10)
 
-        # Loop guard
-        self._loop_guard = None
+        # Loop guard settings. A guard records the calls of one run, so each
+        # run makes its own with _new_loop_guard(): one agent instance serves
+        # every request the server gets, sometimes several at once.
+        self._loop_guard_config = None
         try:
-            from openjarvis.agents.loop_guard import LoopGuard, LoopGuardConfig
+            from openjarvis.agents.loop_guard import LoopGuardConfig
 
             if loop_guard_config is None:
                 loop_guard_config = LoopGuardConfig()
             elif isinstance(loop_guard_config, dict):
                 loop_guard_config = LoopGuardConfig(**loop_guard_config)
             if loop_guard_config.enabled:
-                self._loop_guard = LoopGuard(loop_guard_config, bus=bus)
+                self._loop_guard_config = loop_guard_config
         except ImportError:
             pass
+
+    def _new_loop_guard(self) -> Optional[Any]:
+        """Return a fresh loop guard for one run, or None when it is turned off.
+
+        Keep it in a local variable of the run. A guard stored on the agent
+        would count the calls of earlier and concurrent requests too.
+        """
+        if self._loop_guard_config is None:
+            return None
+        from openjarvis.agents.loop_guard import LoopGuard
+
+        return LoopGuard(self._loop_guard_config, bus=self._bus)
 
     def _emit_turn_start(self, input: str) -> None:
         # A ToolUsingAgent instance may serve many unrelated requests. Start

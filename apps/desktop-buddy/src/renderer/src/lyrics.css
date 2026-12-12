@@ -1,0 +1,1248 @@
+/* ---------- lyrics designs (LyricsDisplay.tsx) ----------
+
+   Every design draws a surface: its background on ::before (faded by --ly-bg-a, so a
+   gradient fades too), its text faded by --ly-text-a, and its size scaled by --ly-s.
+   Clicks go through everything except the song's picture and its card. Timing lives in
+   CSS animations whose delays come from the song position, so nothing runs per frame. */
+
+@property --peek-r {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 0px;
+}
+
+.ly {
+  --ly-s: 1;
+  --ly-bg-a: 0.94;
+  --ly-text-a: 1;
+  --ly-ease: cubic-bezier(0.2, 0, 0, 1);
+  --ly-font:
+    'Segoe UI Variable Display', 'Segoe UI', 'Microsoft JhengHei UI', 'Yu Gothic UI',
+    'Malgun Gothic', sans-serif;
+  /* Dark, the default theme. */
+  --ly-bg: rgb(12 12 16);
+  --ly-ring: rgb(255 255 255 / 0.08);
+  --ly-fg: #fff;
+  --ly-soft: #a9adb9;
+  --ly-dim: rgb(255 255 255 / 0.42);
+  --ly-accent: #7ee0a5;
+  --ly-edge: rgb(0 0 0 / 0.8);
+  --ly-cyan: #5fe0ff;
+  --ly-pink: #ff8ac8;
+  --ly-gold: #ffd45c;
+  --ly-card-bg: #17181e;
+  --ly-card-ring: rgb(255 255 255 / 0.1);
+  --ly-btn: rgb(255 255 255 / 0.1);
+  --ly-btn-hover: rgb(255 255 255 / 0.18);
+  --ly-focus: #8ab4ff;
+  --ly-radius: calc(20px * var(--ly-s));
+  --ly-lit: var(--ly-fg);
+  pointer-events: none;
+  font-family: var(--ly-font);
+  color: var(--ly-fg);
+  -webkit-font-smoothing: antialiased;
+}
+
+.ly.at-screen {
+  position: fixed;
+  inset: 0;
+}
+
+.ly.at-her {
+  position: absolute;
+  inset: 0;
+}
+
+.ly.theme-light {
+  --ly-bg: #fafafc;
+  --ly-ring: rgb(0 0 0 / 0.08);
+  --ly-fg: #16181d;
+  --ly-soft: #5c606b;
+  --ly-dim: rgb(22 24 29 / 0.4);
+  --ly-accent: #2f6fe4;
+  --ly-edge: rgb(255 255 255 / 0.9);
+  --ly-cyan: #00739c;
+  --ly-pink: #c0266c;
+  --ly-gold: #8a5d00;
+  --ly-card-bg: #fff;
+  --ly-card-ring: rgb(0 0 0 / 0.1);
+  --ly-btn: rgb(0 0 0 / 0.06);
+  --ly-btn-hover: rgb(0 0 0 / 0.11);
+  --ly-focus: #2f6fe4;
+}
+
+.ly.theme-glass {
+  --ly-bg: linear-gradient(160deg, rgb(255 255 255 / 0.3), rgb(255 255 255 / 0.12));
+  --ly-ring: rgb(255 255 255 / 0.45);
+  --ly-dim: rgb(255 255 255 / 0.5);
+  --ly-soft: #e4e6ee;
+}
+
+.ly.theme-candy {
+  --ly-bg: linear-gradient(135deg, #ffd9ea, #e6dcff);
+  --ly-ring: rgb(120 60 120 / 0.14);
+  --ly-fg: #3b2341;
+  --ly-soft: #6e5375;
+  --ly-dim: rgb(59 35 65 / 0.4);
+  --ly-accent: #c23a7d;
+  --ly-edge: rgb(255 255 255 / 0.9);
+  --ly-cyan: #00739c;
+  --ly-pink: #b8226a;
+  --ly-gold: #8a5d00;
+  --ly-card-bg: #fff4fa;
+  --ly-card-ring: rgb(120 60 120 / 0.16);
+  --ly-btn: rgb(59 35 65 / 0.08);
+  --ly-btn-hover: rgb(59 35 65 / 0.14);
+  --ly-focus: #c23a7d;
+}
+
+.ly.theme-pixel {
+  --ly-bg: #1d1630;
+  --ly-ring: #f49ac1;
+  --ly-soft: #b9a9cf;
+  --ly-accent: #f49ac1;
+  --ly-card-bg: #1d1630;
+  --ly-card-ring: #f49ac1;
+  --ly-radius: 0px;
+  --ly-font: 'Cubic 11', 'PxPlus IBM VGA 8x16', 'Microsoft JhengHei UI', sans-serif;
+}
+
+/* The highlight paints the sung words and the break marks. Auto keeps each design's own:
+   sung words turn solid, and captions fill cyan. */
+.ly.hl-cyan,
+.ly.hl-auto .ly-captions {
+  --ly-lit: var(--ly-cyan);
+  --ly-accent: var(--ly-cyan);
+}
+
+.ly.hl-pink {
+  --ly-lit: var(--ly-pink);
+  --ly-accent: var(--ly-pink);
+}
+
+.ly.hl-gold {
+  --ly-lit: var(--ly-gold);
+  --ly-accent: var(--ly-gold);
+}
+
+/* Each language in its own glyph forms. */
+.ly [lang^='zh'],
+.ly [lang='yue'] {
+  font-family:
+    'Segoe UI Variable Display', 'Segoe UI', 'Microsoft JhengHei UI', 'Microsoft YaHei UI',
+    sans-serif;
+}
+
+.ly [lang='ja'] {
+  font-family: 'Segoe UI Variable Display', 'Segoe UI', 'Yu Gothic UI', 'Meiryo UI', sans-serif;
+}
+
+.ly [lang='ko'] {
+  font-family: 'Segoe UI Variable Display', 'Segoe UI', 'Malgun Gothic', sans-serif;
+}
+
+.ly.theme-pixel [lang] {
+  font-family: var(--ly-font);
+  font-weight: 400;
+}
+
+/* ---------- the surface ---------- */
+
+.ly-surface {
+  position: relative;
+  isolation: isolate;
+  box-sizing: border-box;
+  border-radius: var(--ly-radius);
+  pointer-events: none;
+}
+
+.ly-surface::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--ly-bg);
+  box-shadow: inset 0 0 0 1px var(--ly-ring);
+  opacity: var(--ly-bg-a);
+}
+
+.theme-pixel .ly-surface::before {
+  box-shadow:
+    inset 0 0 0 3px var(--ly-ring),
+    inset 0 0 0 4px rgb(0 0 0 / 0.35);
+}
+
+/* A soft shadow under the background, as strong as the background is solid. It sits on the
+   design's box, so it follows the see-through spot's hole instead of being cut by it. */
+.ly-island,
+.ly-stack,
+.ly-bubble-slot,
+.ly-columns,
+.ly-captions {
+  filter: drop-shadow(0 6px 14px rgb(0 0 0 / calc(0.3 * var(--ly-bg-a))));
+}
+
+/* The text, faded by the text setting; paused songs fade further. */
+.ly-txt {
+  opacity: var(--ly-text-a);
+  transition: opacity 200ms var(--ly-ease);
+}
+
+.ly.paused .ly-txt {
+  opacity: calc(var(--ly-text-a) * 0.55);
+}
+
+/* Text without a background keeps an outline in the opposite tone, so it reads on any
+   wallpaper. Glass always has one: its background is mostly see-through. */
+.ly.bare .ly-txt,
+.ly.theme-glass .ly-txt {
+  text-shadow:
+    0 0 1px var(--ly-edge),
+    0 1px 2px var(--ly-edge),
+    0 0 10px color-mix(in srgb, var(--ly-edge) 55%, transparent);
+}
+
+.ly.bare .ly-note,
+.ly.bare .ly-bar,
+.ly.bare .ly-dots i {
+  filter: drop-shadow(0 0 1px var(--ly-edge)) drop-shadow(0 1px 2px var(--ly-edge));
+}
+
+/* The see-through spot: a soft hole round the pointer. Its radius grows and shrinks, so it
+   opens and closes instead of popping. */
+.ly.peek .ly-surface {
+  --peek-r: 0px;
+  transition: --peek-r 160ms var(--ly-ease);
+  mask-image: radial-gradient(
+    circle at var(--peek-x, -100px) var(--peek-y, -100px),
+    transparent 0 var(--peek-r),
+    #000 calc(var(--peek-r) * 1.45)
+  );
+}
+
+.ly.peek .ly-surface.peeking {
+  --peek-r: calc(34px + 10px * var(--ly-s));
+}
+
+/* Unwrapped copies of the text, measured for the background's width; never drawn. */
+.ly-measure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: max-content;
+  visibility: hidden;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.ly-measure > * {
+  display: block;
+}
+
+/* ---------- words and breaks ---------- */
+
+.ly-tk {
+  color: var(--ly-dim);
+  animation: ly-lit 160ms var(--ly-ease) both;
+}
+
+@keyframes ly-lit {
+  from {
+    color: var(--ly-dim);
+  }
+
+  to {
+    color: var(--ly-lit);
+  }
+}
+
+.ly-done {
+  color: var(--ly-lit);
+}
+
+.ly-wait {
+  color: var(--ly-dim);
+}
+
+.ly-swept {
+  position: relative;
+  display: inline-block;
+}
+
+.ly-swept-base {
+  color: var(--ly-fg);
+}
+
+.ly-swept-fill {
+  position: absolute;
+  inset: 0;
+  color: var(--ly-lit);
+  clip-path: inset(-40% 100% -40% -12px);
+  animation: ly-sweep linear both;
+}
+
+@keyframes ly-sweep {
+  to {
+    clip-path: inset(-40% -12px -40% -12px);
+  }
+}
+
+.ly-note {
+  width: 1.05em;
+  height: 1.05em;
+  flex: none;
+  fill: currentColor;
+  vertical-align: -0.15em;
+}
+
+.ly-note.sway {
+  transform-origin: 50% 85%;
+  animation: ly-sway 1400ms ease-in-out infinite alternate;
+}
+
+@keyframes ly-sway {
+  from {
+    rotate: -9deg;
+  }
+
+  to {
+    rotate: 9deg;
+  }
+}
+
+.ly-melody {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5em;
+  color: var(--ly-accent);
+  vertical-align: middle;
+}
+
+.ly-bar {
+  position: relative;
+  width: 3em;
+  height: 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, currentColor 28%, transparent);
+  overflow: hidden;
+}
+
+.ly-bar i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 100%;
+  border-radius: inherit;
+  background: currentColor;
+  transform-origin: 0 50%;
+  animation: ly-fill linear both;
+}
+
+@keyframes ly-fill {
+  from {
+    scale: 0 1;
+  }
+}
+
+.ly-dots {
+  display: inline-flex;
+  gap: 0.32em;
+  color: var(--ly-accent);
+  vertical-align: middle;
+}
+
+.ly-dots i {
+  width: 0.38em;
+  height: 0.38em;
+  border-radius: 50%;
+  background: currentColor;
+  animation: ly-dot 300ms var(--ly-ease) both;
+}
+
+@keyframes ly-dot {
+  from {
+    opacity: 0.28;
+  }
+}
+
+/* A new line comes in from just below, sharpening as it lands. */
+@keyframes ly-enter {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+    filter: blur(4px);
+  }
+}
+
+@keyframes ly-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.ly.paused :is(.ly-tk, .ly-swept-fill, .ly-bar i, .ly-dots i, .ly-note.sway, .ly-b-next) {
+  animation-play-state: paused;
+}
+
+/* ---------- the song's picture ---------- */
+
+.ly-handle {
+  --size: calc(28px * var(--ly-s));
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--size);
+  height: var(--size);
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--ly-accent) 20%, transparent);
+  color: var(--ly-accent);
+  opacity: max(var(--ly-text-a), 0.6);
+  overflow: hidden;
+  cursor: pointer;
+  pointer-events: auto;
+  transition-property: scale, box-shadow;
+  transition-duration: 150ms;
+  transition-timing-function: ease-out;
+}
+
+.ly-handle.small {
+  --size: calc(20px * var(--ly-s));
+}
+
+.ly-handle img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  outline: 1px solid rgb(255 255 255 / 0.1);
+  outline-offset: -1px;
+  border-radius: inherit;
+}
+
+.theme-light .ly-handle img,
+.theme-candy .ly-handle img {
+  outline-color: rgb(0 0 0 / 0.1);
+}
+
+.ly-handle .ly-note {
+  width: 58%;
+  height: 58%;
+}
+
+.theme-pixel .ly-handle {
+  border-radius: 0;
+}
+
+@media (hover: hover) {
+  .ly-handle:hover {
+    box-shadow: 0 0 0 2px var(--ly-accent);
+  }
+}
+
+.ly-handle:not(:disabled):active {
+  scale: 0.96;
+}
+
+.ly-handle[aria-expanded='true'] {
+  box-shadow: 0 0 0 2px var(--ly-accent);
+}
+
+.ly :focus-visible {
+  outline: 2px solid var(--ly-focus);
+  outline-offset: 2px;
+}
+
+/* ---------- the song's card ---------- */
+
+.ly-card {
+  width: calc(240px + 40px * var(--ly-s));
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 12px;
+  border: 1px solid transparent;
+  border-radius: 16px;
+  background: var(--ly-card-bg);
+  color: var(--ly-fg);
+  box-shadow:
+    0 0 0 1px var(--ly-card-ring),
+    0 12px 28px rgb(0 0 0 / 0.3);
+  font: 400 0.8125rem/1.4 var(--ly-font);
+  text-shadow: none;
+  pointer-events: auto;
+  user-select: text;
+  overscroll-behavior: contain;
+  overflow: auto;
+  animation: ly-card-in 200ms ease-out both;
+}
+
+.theme-pixel .ly-card {
+  border-radius: 0;
+  box-shadow:
+    0 0 0 3px var(--ly-card-ring),
+    0 7px 0 rgb(0 0 0 / 0.3);
+}
+
+@keyframes ly-card-in {
+  from {
+    opacity: 0;
+    translate: 0 4px;
+    filter: blur(4px);
+  }
+}
+
+.ly-card {
+  position: relative;
+}
+
+.ly-card .ly-card-close {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ly-soft);
+}
+
+.ly-card-close svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+}
+
+/* The close button's corner stays clear of the text. */
+.ly-card-text {
+  padding-right: 18px;
+}
+
+.ly-card-main {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+
+.ly-card-cover {
+  flex: none;
+  width: 56px;
+  height: 56px;
+  border-radius: 4px;
+  object-fit: cover;
+  outline: 1px solid rgb(255 255 255 / 0.1);
+  outline-offset: -1px;
+}
+
+.theme-light .ly-card-cover,
+.theme-candy .ly-card-cover {
+  outline-color: rgb(0 0 0 / 0.1);
+}
+
+.ly-card-text {
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+}
+
+.ly-card-title {
+  font-size: 0.9375rem;
+  font-weight: 650;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.ly-card-line {
+  overflow-wrap: anywhere;
+}
+
+.ly-card-line.soft {
+  color: var(--ly-soft);
+  font-size: 0.75rem;
+}
+
+.ly-card a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 30%, transparent);
+  text-underline-offset: 0.18em;
+  text-decoration-thickness: from-font;
+  border-radius: 2px;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .ly-card a:hover {
+    text-decoration-color: currentColor;
+  }
+}
+
+.ly-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.ly-card-note {
+  color: var(--ly-soft);
+  font-size: 0.75rem;
+}
+
+.ly-card-timing {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.ly-card button {
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  background: var(--ly-btn);
+  color: var(--ly-fg);
+  font: 600 0.75rem/1 var(--ly-font);
+  cursor: pointer;
+  transition-property: scale, background-color;
+  transition-duration: 150ms;
+  transition-timing-function: ease-out;
+}
+
+.theme-pixel .ly-card button {
+  border-radius: 0;
+}
+
+@media (hover: hover) {
+  .ly-card button:hover {
+    background: var(--ly-btn-hover);
+  }
+}
+
+.ly-card button:not(:disabled):active {
+  scale: 0.96;
+}
+
+/* In her window the card has a place of its own beside the lyrics. */
+.ly-card-place {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.ly-card-place .ly-card {
+  max-height: inherit;
+}
+
+/* ---------- island ---------- */
+
+.ly-island {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.ly-island.spot-top {
+  top: 12px;
+  left: 50%;
+  translate: -50% 0;
+}
+
+.ly-island.spot-top-right {
+  top: 12px;
+  right: 16px;
+  align-items: flex-end;
+}
+
+.ly-island.spot-bottom-right {
+  right: 16px;
+  bottom: 12px;
+  flex-direction: column-reverse;
+  align-items: flex-end;
+}
+
+/* Beside her, the pill sits on her side of the slot. */
+.ly-island.spot-her {
+  justify-content: flex-end;
+}
+
+.ly-island.spot-her-below {
+  justify-content: flex-start;
+}
+
+.ly-pill {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 100%;
+  min-height: calc(40px * var(--ly-s));
+  padding: 6px 16px 6px 6px;
+  transition: width 300ms var(--ly-ease);
+}
+
+.ly-pill.no-pic {
+  padding-left: 16px;
+}
+
+.ly-pill-text {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+}
+
+.ly-small {
+  font-size: calc(11px * var(--ly-s));
+  line-height: 1.35;
+  font-weight: 600;
+  color: var(--ly-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ly-pill .ly-main {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  font-size: calc(15px * var(--ly-s));
+  line-height: 1.4;
+  font-weight: 650;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  animation: ly-enter 300ms ease-out both;
+}
+
+.ly-measure .ly-main {
+  display: block;
+  font-size: calc(15px * var(--ly-s));
+  font-weight: 650;
+}
+
+.ly-main .ly-melody,
+.ly-main .ly-dots {
+  height: 1.4em;
+}
+
+/* ---------- captions ---------- */
+
+.ly-captions {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.ly-captions.spot-bottom {
+  bottom: 20px;
+  flex-direction: column-reverse;
+}
+
+.ly-captions.spot-top {
+  top: 16px;
+}
+
+.ly-band {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: 100%;
+  padding: 10px 22px 12px 12px;
+  transition: width 300ms var(--ly-ease);
+}
+
+.ly-band.no-pic {
+  padding-left: 22px;
+}
+
+.ly-band > .ly-handle {
+  --size: calc(26px * var(--ly-s));
+  align-self: flex-start;
+  margin-top: 4px;
+}
+
+.ly-cap-rows {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.ly-cap-row {
+  display: grid;
+  min-width: 0;
+}
+
+.ly-cap-row.r0 {
+  justify-items: start;
+}
+
+.ly-cap-row.r1 {
+  justify-items: end;
+}
+
+.rows-1 .ly-cap-row.r0 {
+  justify-items: center;
+}
+
+.ly-cap-line {
+  display: flex;
+  align-items: center;
+  gap: 0.4em;
+  max-width: 100%;
+  font-size: calc(28px * var(--ly-s));
+  line-height: 1.35;
+  font-weight: 800;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  animation: ly-enter 300ms ease-out both;
+}
+
+.ly-cap-line.next .ly-wait,
+.ly-cap-line.past .ly-done {
+  opacity: 0.7;
+}
+
+.ly-cap-line .ly-melody,
+.ly-cap-line .ly-dots {
+  font-size: 0.7em;
+}
+
+/* Text-only captions get the thick outline of karaoke captions. */
+.ly.bare .ly-captions .ly-txt {
+  text-shadow:
+    -2px -2px 0 var(--ly-edge),
+    2px -2px 0 var(--ly-edge),
+    -2px 2px 0 var(--ly-edge),
+    2px 2px 0 var(--ly-edge),
+    0 -2px 0 var(--ly-edge),
+    0 2px 0 var(--ly-edge),
+    -2px 0 0 var(--ly-edge),
+    2px 0 0 var(--ly-edge),
+    0 4px 12px rgb(0 0 0 / 0.4);
+}
+
+.ly-cap-title {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  padding: 2px 0;
+  text-align: center;
+}
+
+.ly-cap-title .ly-note {
+  width: calc(22px * var(--ly-s));
+  height: calc(22px * var(--ly-s));
+  color: var(--ly-accent);
+}
+
+.ly-cap-t1 {
+  font-size: calc(24px * var(--ly-s));
+  line-height: 1.25;
+  font-weight: 800;
+}
+
+.ly-cap-t2 {
+  font-size: calc(15px * var(--ly-s));
+  line-height: 1.35;
+  font-weight: 700;
+  color: var(--ly-accent);
+}
+
+.ly-captions .ly-measure .ly-cap-line {
+  display: block;
+  font-size: calc(28px * var(--ly-s));
+  font-weight: 800;
+  animation: none;
+}
+
+.ly-captions.rows-2 .ly-measure .ly-cap-line {
+  padding-inline-end: 2.5em;
+}
+
+/* ---------- stack ---------- */
+
+.ly-stack,
+.ly-bubble-slot,
+.ly-columns {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.ly-stack.below,
+.ly-bubble-slot.below,
+.ly-columns.below {
+  justify-content: flex-start;
+}
+
+.ly-panel {
+  max-width: 100%;
+  padding: 10px 18px 12px;
+  text-align: center;
+  transition: width 300ms var(--ly-ease);
+}
+
+.ly-head {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 4px;
+}
+
+.ly-head .ly-small {
+  font-size: calc(12px * var(--ly-s));
+}
+
+.ly-rows {
+  display: grid;
+}
+
+.ly-row {
+  padding: 3px 0;
+  font-size: calc(20px * var(--ly-s));
+  line-height: 1.3;
+  font-weight: 700;
+  color: var(--ly-fg);
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  scale: 0.8;
+  opacity: 0.42;
+  transition-property: scale, opacity;
+  transition-duration: 420ms;
+  transition-timing-function: var(--ly-ease);
+  animation: ly-fade-in 300ms ease-out both;
+}
+
+.ly-row.past {
+  opacity: 0.5;
+}
+
+.ly-row.current {
+  scale: 1;
+  opacity: 1;
+}
+
+.ly-row.ly-song,
+.ly-row.ly-brk {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45em;
+}
+
+.ly-row.ly-song .ly-note {
+  color: var(--ly-accent);
+}
+
+.ly-row.ly-song span {
+  font-size: 0.8em;
+}
+
+.ly-measure .ly-row {
+  scale: 1;
+  animation: none;
+}
+
+/* ---------- bubble ---------- */
+
+/* The bubble's body and tail are both drawn inside its box (::before and ::after), so the
+   see-through spot never cuts them off. */
+.ly-bubble {
+  --tail: 8px;
+  max-width: 100%;
+  min-width: 64px;
+  padding: 10px 15px calc(11px + var(--tail));
+  text-align: center;
+  transition: width 300ms var(--ly-ease);
+}
+
+.ly-bubble::before {
+  inset: 0 0 var(--tail);
+  border-radius: calc(16px * min(var(--ly-s), 1.2));
+}
+
+.ly-bubble::after {
+  content: '';
+  position: absolute;
+  left: calc(50% - 8px);
+  bottom: 0;
+  z-index: -1;
+  width: 16px;
+  height: calc(var(--tail) + 1px);
+  background: var(--ly-bg);
+  opacity: var(--ly-bg-a);
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+
+.theme-pixel .ly-bubble::before {
+  border-radius: 0;
+}
+
+.theme-pixel .ly-bubble::after {
+  background: var(--ly-ring);
+}
+
+.below .ly-bubble {
+  padding: calc(10px + var(--tail)) 15px 11px;
+}
+
+.below .ly-bubble::before {
+  inset: var(--tail) 0 0;
+}
+
+.below .ly-bubble::after {
+  top: 0;
+  bottom: auto;
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+
+.ly-b-line {
+  font-size: calc(17px * var(--ly-s));
+  line-height: 1.4;
+  font-weight: 700;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  animation: ly-enter 300ms ease-out both;
+}
+
+.ly-b-line .ly-note {
+  margin-right: 0.35em;
+  color: var(--ly-accent);
+}
+
+.ly-b-next {
+  margin-top: 3px;
+  font-size: calc(12px * var(--ly-s));
+  line-height: 1.4;
+  font-weight: 500;
+  color: var(--ly-soft);
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+/* The next line shows once the current one is well under way (delay set from script). */
+.ly-b-next.later {
+  animation: ly-fade-in 400ms var(--ly-ease) both;
+}
+
+.ly-b-foot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 6px;
+}
+
+.ly-b-foot .ly-handle {
+  --size: calc(18px * var(--ly-s));
+}
+
+.ly-measure .ly-b-line {
+  animation: none;
+}
+
+/* The foot's picture and the gap beside it. */
+.ly-measure .ly-b-foot-room {
+  padding-left: calc(18px * var(--ly-s) + 6px);
+}
+
+/* ---------- columns ---------- */
+
+.ly-vpanel {
+  display: flex;
+  flex-direction: row-reverse;
+  gap: 10px;
+  max-width: 100%;
+  height: 100%;
+  max-height: 100%;
+  padding: 14px 12px;
+}
+
+.ly-vhead {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  min-height: 0;
+  padding-left: 8px;
+  border-left: 1px solid color-mix(in srgb, var(--ly-soft) 35%, transparent);
+}
+
+.ly-vtitle {
+  min-height: 0;
+  writing-mode: vertical-rl;
+  font-size: calc(12px * var(--ly-s));
+  line-height: 1.4;
+  font-weight: 600;
+  letter-spacing: 0.15em;
+  color: var(--ly-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ly-vcols {
+  display: flex;
+  flex-direction: row-reverse;
+  gap: 12px;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+  mask-image: linear-gradient(to right, transparent 0, #000 28px);
+}
+
+.ly-vcol {
+  flex: none;
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  height: 100%;
+  font-size: calc(22px * var(--ly-s));
+  line-height: 1.5;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  color: var(--ly-fg);
+  opacity: 0.42;
+  transition: opacity 420ms var(--ly-ease);
+  animation: ly-fade-in 300ms ease-out both;
+}
+
+.ly-vcol.past {
+  opacity: 0.6;
+}
+
+.ly-vcol.current {
+  opacity: 1;
+}
+
+.ly-vcol.ly-song,
+.ly-vcol.ly-brk {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+}
+
+.ly-vcol.ly-song .ly-note {
+  color: var(--ly-accent);
+}
+
+.ly-vpanel:not(.across) .ly-vcol .ly-melody {
+  flex-direction: column;
+}
+
+.ly-vpanel:not(.across) .ly-vcol .ly-bar {
+  width: 3px;
+  height: 3em;
+}
+
+.ly-vpanel:not(.across) .ly-vcol .ly-bar i {
+  transform-origin: 50% 0;
+  animation-name: ly-fill-down;
+}
+
+@keyframes ly-fill-down {
+  from {
+    scale: 1 0;
+  }
+}
+
+.ly-vpanel:not(.across) .ly-vcol .ly-dots {
+  flex-direction: column;
+}
+
+/*
+ * Scripts other than Chinese, Japanese and Korean would lie on their side down a
+ * column, so their lines run across in narrow columns, read left to right under a
+ * row with the picture and title.
+ */
+.ly-vpanel.across {
+  flex-direction: column;
+  gap: 8px;
+  height: auto;
+  padding: 12px 14px 14px;
+}
+
+.ly-vpanel.across .ly-vhead {
+  flex-direction: row;
+  padding: 0 0 6px;
+  border-left: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--ly-soft) 35%, transparent);
+}
+
+.ly-vpanel.across .ly-vtitle {
+  writing-mode: horizontal-tb;
+  min-width: 0;
+  letter-spacing: 0.02em;
+}
+
+.ly-vpanel.across .ly-vcols {
+  flex-direction: row;
+  align-items: flex-start;
+  height: auto;
+  /* Room for the fade, so only a column that does not fit fades out. */
+  padding-right: 20px;
+  mask-image: linear-gradient(to left, transparent 0, #000 20px);
+}
+
+.ly-vpanel.across .ly-vcol {
+  writing-mode: horizontal-tb;
+  width: 6.5em;
+  height: auto;
+  font-size: calc(17px * var(--ly-s));
+  line-height: 1.3;
+  font-weight: 700;
+  letter-spacing: normal;
+  overflow-wrap: break-word;
+  hyphens: auto;
+}
+
+/* ---------- reduced motion ---------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .ly-pill .ly-main,
+  .ly-cap-line,
+  .ly-b-line {
+    animation-name: ly-fade-in;
+    animation-duration: 150ms;
+  }
+
+  .ly-card {
+    animation-name: ly-fade-in;
+  }
+
+  .ly-note.sway {
+    animation: none;
+  }
+
+  .ly-row {
+    transition-property: opacity;
+  }
+
+  .ly-pill,
+  .ly-band,
+  .ly-panel,
+  .ly-bubble {
+    transition: none;
+  }
+}

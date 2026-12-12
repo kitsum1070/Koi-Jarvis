@@ -2,75 +2,32 @@ import { useState, useMemo, useEffect } from 'react';
 import { useNavigate } from 'react-router';
 import {
   Sparkles,
-  Download,
   Terminal,
-  Globe,
-  Monitor,
-  Apple,
+  Power,
+  Smile,
+  Smartphone,
+  Clapperboard,
+  ListChecks,
   ChevronDown,
   ChevronRight,
   Copy,
   Check,
-  Cpu,
   CheckCircle2,
   MessageSquare,
   ArrowRight,
+  TriangleAlert,
 } from 'lucide-react';
-import { isTauri, checkHealth } from '../lib/api';
+import { checkHealth } from '../lib/api';
+import { shortcutGroups } from '../lib/shortcuts';
+import { modShortcutLabel } from '../lib/platform';
+import { ShortcutTable } from '../components/KeyboardShortcutsDialog';
+import { useAppStore } from '../lib/store';
 
-const GITHUB_BASE =
-  'https://github.com/open-jarvis/OpenJarvis/releases/latest/download';
+const REPO_URL = 'https://github.com/sum1070/Koi-Jarvis.git';
 
-interface Platform {
-  id: string;
-  label: string;
-  shortLabel: string;
-  file: string;
-  icon: typeof Apple;
-}
-
-const PLATFORMS: Platform[] = [
-  {
-    id: 'mac-arm',
-    label: 'macOS (Apple Silicon)',
-    shortLabel: 'macOS (Apple Silicon)',
-    file: 'OpenJarvis_universal.dmg',
-    icon: Apple,
-  },
-  {
-    id: 'mac-intel',
-    label: 'macOS (Intel)',
-    shortLabel: 'macOS (Intel)',
-    file: 'OpenJarvis_universal.dmg',
-    icon: Apple,
-  },
-  {
-    id: 'windows',
-    label: 'Windows (64-bit)',
-    shortLabel: 'Windows (64-bit)',
-    file: 'OpenJarvis_x64-setup.exe',
-    icon: Monitor,
-  },
-  {
-    id: 'linux-deb',
-    label: 'Linux (DEB)',
-    shortLabel: 'Linux (DEB)',
-    file: 'OpenJarvis_amd64.deb',
-    icon: Terminal,
-  },
-  {
-    id: 'linux-rpm',
-    label: 'Linux (RPM)',
-    shortLabel: 'Linux (RPM)',
-    file: 'OpenJarvis_x86_64.rpm',
-    icon: Terminal,
-  },
-];
-
-type DeployContext = 'hosted' | 'desktop' | 'selfhosted';
+type DeployContext = 'hosted' | 'selfhosted';
 
 function detectContext(): DeployContext {
-  if (isTauri()) return 'desktop';
   const host = window.location.hostname;
   if (host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0') {
     return 'selfhosted';
@@ -78,29 +35,32 @@ function detectContext(): DeployContext {
   return 'hosted';
 }
 
-function detectPlatform(): string {
-  const ua = navigator.userAgent.toLowerCase();
-  const platform = navigator.platform?.toLowerCase() || '';
+/** Polls /health every few seconds until the server answers. */
+function useServerHealth(pollMs = 5000): boolean | null {
+  const [healthy, setHealthy] = useState<boolean | null>(null);
 
-  if (platform.includes('mac') || ua.includes('macintosh')) {
-    try {
-      const canvas = document.createElement('canvas');
-      const gl = canvas.getContext('webgl');
-      if (gl) {
-        const ext = gl.getExtension('WEBGL_debug_renderer_info');
-        if (ext) {
-          const renderer = gl.getParameter(ext.UNMASKED_RENDERER_WEBGL);
-          if (renderer && /apple m/i.test(renderer)) return 'mac-arm';
-        }
-      }
-    } catch {}
-    return 'mac-arm';
-  }
-  if (platform.includes('win') || ua.includes('windows')) return 'windows';
-  if (ua.includes('ubuntu') || ua.includes('debian')) return 'linux-deb';
-  if (ua.includes('linux')) return 'linux-deb';
-  return 'mac-arm';
+  useEffect(() => {
+    let cancelled = false;
+    let timer: number | undefined;
+    const check = async () => {
+      const ok = await checkHealth();
+      if (cancelled) return;
+      setHealthy(ok);
+      if (!ok) timer = window.setTimeout(check, pollMs);
+    };
+    check();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [pollMs]);
+
+  return healthy;
 }
+
+// ---------------------------------------------------------------------------
+// Building blocks
+// ---------------------------------------------------------------------------
 
 function CodeBlock({ code }: { code: string }) {
   const [copied, setCopied] = useState(false);
@@ -116,16 +76,87 @@ function CodeBlock({ code }: { code: string }) {
       className="relative group rounded-lg px-4 py-3 text-sm font-mono overflow-x-auto"
       style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text)' }}
     >
-      <pre className="whitespace-pre-wrap break-all">{code}</pre>
+      <pre className="whitespace-pre-wrap break-all pr-8">{code}</pre>
       <button
         onClick={handleCopy}
-        className="absolute top-2 right-2 p-1.5 rounded-md opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+        className="absolute top-2 right-2 p-1.5 rounded-md opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
         style={{ background: 'var(--color-bg-secondary)', color: 'var(--color-text-tertiary)' }}
-        title="Copy"
+        title={copied ? 'Copied' : 'Copy'}
+        aria-label={copied ? 'Copied' : 'Copy'}
       >
         {copied ? <Check size={14} /> : <Copy size={14} />}
       </button>
     </div>
+  );
+}
+
+function Code({ children }: { children: React.ReactNode }) {
+  return (
+    <code
+      className="font-mono text-[11px] px-1 py-0.5 rounded"
+      style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text)' }}
+    >
+      {children}
+    </code>
+  );
+}
+
+function Text({ children, muted = false }: { children: React.ReactNode; muted?: boolean }) {
+  return (
+    <p
+      className="text-xs leading-relaxed"
+      style={{ color: muted ? 'var(--color-text-tertiary)' : 'var(--color-text-secondary)' }}
+    >
+      {children}
+    </p>
+  );
+}
+
+function Steps({ children }: { children: React.ReactNode }) {
+  return (
+    <ol
+      className="list-decimal pl-5 flex flex-col gap-1.5 text-xs leading-relaxed"
+      style={{ color: 'var(--color-text-secondary)' }}
+    >
+      {children}
+    </ol>
+  );
+}
+
+function Warning({ children }: { children: React.ReactNode }) {
+  return (
+    <div
+      className="flex gap-2.5 rounded-lg px-3 py-2.5 text-xs leading-relaxed"
+      style={{
+        background: 'color-mix(in srgb, var(--color-warning) 10%, transparent)',
+        color: 'var(--color-text)',
+      }}
+    >
+      <TriangleAlert size={14} className="shrink-0 mt-0.5" style={{ color: 'var(--color-warning)' }} />
+      <div>{children}</div>
+    </div>
+  );
+}
+
+function GuidePath({ file }: { file: string }) {
+  return (
+    <Text muted>
+      Full guide: <Code>{`docs/user-guide/${file}`}</Code> in the repository folder.
+    </Text>
+  );
+}
+
+function PageLink({ to, children }: { to: string; children: React.ReactNode }) {
+  const navigate = useNavigate();
+  return (
+    <button
+      onClick={() => navigate(to)}
+      className="self-start inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer"
+      style={{ color: 'var(--color-accent)' }}
+    >
+      {children}
+      <ArrowRight size={13} />
+    </button>
   );
 }
 
@@ -150,6 +181,7 @@ function Section({
     >
       <button
         onClick={() => setOpen(!open)}
+        aria-expanded={open}
         className="flex items-center gap-3 w-full px-5 py-4 text-left cursor-pointer transition-colors"
         style={{ background: open ? 'var(--color-bg-secondary)' : 'var(--color-surface)' }}
         onMouseEnter={(e) => {
@@ -179,19 +211,9 @@ function Section({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Hosted view: visitor on a deployed website
-// ---------------------------------------------------------------------------
-function HostedView() {
-  const navigate = useNavigate();
-  const [healthy, setHealthy] = useState<boolean | null>(null);
-
-  useEffect(() => {
-    checkHealth().then(setHealthy);
-  }, []);
-
+function Hero({ title }: { title: string }) {
   return (
-    <div className="text-center mb-14">
+    <div className="text-center mb-10">
       <div
         className="w-16 h-16 rounded-2xl flex items-center justify-center mx-auto mb-5"
         style={{ background: 'var(--color-accent-subtle)', color: 'var(--color-accent)' }}
@@ -199,275 +221,334 @@ function HostedView() {
         <Sparkles size={32} />
       </div>
       <h1 className="text-3xl font-bold mb-2" style={{ color: 'var(--color-text)' }}>
-        OpenJarvis
+        {title}
       </h1>
-      <p
-        className="text-sm mb-6 leading-relaxed max-w-md mx-auto"
-        style={{ color: 'var(--color-text-secondary)' }}
-      >
-        Private AI that runs on your hardware. Chat, tools, agents, and
-        energy profiling &mdash; no cloud required.
-      </p>
+    </div>
+  );
+}
+
+function StartChattingButton() {
+  const navigate = useNavigate();
+  return (
+    <button
+      onClick={() => navigate('/')}
+      className="inline-flex items-center gap-2.5 px-6 py-3 rounded-xl text-sm font-medium transition-opacity cursor-pointer"
+      style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)' }}
+      onMouseEnter={(e) => (e.currentTarget.style.opacity = '0.9')}
+      onMouseLeave={(e) => (e.currentTarget.style.opacity = '1')}
+    >
+      <MessageSquare size={18} />
+      Start chatting
+      <ArrowRight size={16} />
+    </button>
+  );
+}
+
+function StatusCard({ healthy, showStartCommand }: { healthy: boolean | null; showStartCommand: boolean }) {
+  return (
+    <div
+      className="rounded-xl p-6 mb-8 text-center"
+      style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}
+      aria-live="polite"
+    >
+      {healthy === null && (
+        <p className="text-sm" style={{ color: 'var(--color-text-tertiary)' }}>
+          Checking the server…
+        </p>
+      )}
 
       {healthy === true && (
         <div className="flex flex-col items-center gap-4">
-          <div className="flex items-center gap-2 text-sm" style={{ color: 'var(--color-accent)' }}>
-            <CheckCircle2 size={16} />
-            <span>Server is running</span>
+          <div className="flex items-center gap-2 text-sm font-medium" style={{ color: 'var(--color-accent)' }}>
+            <CheckCircle2 size={18} />
+            <span>Jarvis is running</span>
           </div>
-          <button
-            onClick={() => navigate('/')}
-            className="inline-flex items-center gap-2.5 px-6 py-3 rounded-xl text-sm font-medium transition-opacity cursor-pointer"
-            style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)' }}
-            onMouseEnter={(e) => (e.currentTarget.style.opacity = '0.9')}
-            onMouseLeave={(e) => (e.currentTarget.style.opacity = '1')}
-          >
-            <MessageSquare size={18} />
-            Start Chatting
-            <ArrowRight size={16} />
-          </button>
+          <StartChattingButton />
         </div>
       )}
 
       {healthy === false && (
-        <div
-          className="mt-4 inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm"
-          style={{ background: 'color-mix(in srgb, var(--color-error) 10%, transparent)', color: 'var(--color-error)' }}
-        >
-          Server is not responding. The backend may be starting up.
-        </div>
-      )}
-
-      {healthy === null && (
-        <div className="text-sm" style={{ color: 'var(--color-text-tertiary)' }}>
-          Checking server...
+        <div className="flex flex-col gap-3 text-left">
+          <div className="flex items-center justify-center gap-2 text-sm font-medium" style={{ color: 'var(--color-error)' }}>
+            <span>Jarvis isn&rsquo;t answering</span>
+          </div>
+          {showStartCommand ? (
+            <>
+              <Text>
+                Start it in PowerShell from the repository folder:
+              </Text>
+              <CodeBlock code={'.\\.venv\\Scripts\\Activate.ps1\njarvis start'} />
+            </>
+          ) : (
+            <p className="text-sm text-center" style={{ color: 'var(--color-text-secondary)' }}>
+              The server may still be starting.
+            </p>
+          )}
         </div>
       )}
     </div>
   );
 }
 
-// ---------------------------------------------------------------------------
-// Desktop view: running in the Tauri app
-// ---------------------------------------------------------------------------
-function DesktopView() {
-  const navigate = useNavigate();
+function Shortcuts() {
+  const pageShortcutsEnabled = useAppStore((s) => s.settings.pageShortcutsEnabled);
+  return <ShortcutTable groups={shortcutGroups(pageShortcutsEnabled, modShortcutLabel)} />;
+}
 
+// ---------------------------------------------------------------------------
+// Guides
+// ---------------------------------------------------------------------------
+
+function EverydayUse() {
+  return (
+    <Section icon={Power} title="Everyday use" defaultOpen>
+      <Text>
+        In PowerShell from the repository folder, after <Code>.\.venv\Scripts\Activate.ps1</Code>:
+      </Text>
+      <div
+        className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-xs items-baseline"
+        style={{ color: 'var(--color-text-secondary)' }}
+      >
+        <Code>jarvis gui</Code>
+        <span>Start the server and open this dashboard in your browser</span>
+        <Code>jarvis chat</Code>
+        <span>Chat in the terminal</span>
+        <Code>jarvis start</Code>
+        <span>Run the server in the background</span>
+        <Code>jarvis stop</Code>
+        <span>Stop the background server</span>
+        <Code>jarvis status</Code>
+        <span>Check whether the server is running</span>
+        <Code>jarvis doctor</Code>
+        <span>Find missing packages, models or settings</span>
+      </div>
+
+      <Shortcuts />
+
+      <p className="text-xs font-medium mt-2" style={{ color: 'var(--color-text)' }}>
+        Faster replies
+      </p>
+      <Text>
+        Ollama unloads an idle model after five minutes and reloading takes 15 s or more. Keep it
+        loaded, and use <Code>127.0.0.1</Code> to skip the slow IPv6 try for{' '}
+        <Code>localhost</Code>, in <Code>%USERPROFILE%\.openjarvis\config.toml</Code>:
+      </Text>
+      <CodeBlock code={'[engine.ollama]\nhost = "http://127.0.0.1:11434"\nkeep_alive = "8h"'} />
+      <Text muted>Restart Jarvis afterwards.</Text>
+    </Section>
+  );
+}
+
+function InstallOnWindows() {
+  return (
+    <Section icon={Terminal} title="Install on Windows">
+      <Text>
+        Windows 10 or 11, with 8 GB of RAM or more. Install Git, uv, Node.js 22.22 or later, Rust
+        with the Visual Studio C++ build tools, and Ollama first; the setup script names the install
+        command for anything missing. uv fetches a suitable Python (3.10 to 3.13) if you
+        don&rsquo;t have one.
+      </Text>
+      <CodeBlock
+        code={`git clone ${REPO_URL}\ncd Koi-Jarvis\npowershell -ExecutionPolicy Bypass -File .\\scripts\\setup.ps1`}
+      />
+      <Text>
+        It installs the Python and Node packages, builds the Rust extension and the buddy, downloads
+        the model and writes <Code>config.toml</Code>. Run it again after pulling changes; your
+        settings are kept.
+      </Text>
+      <Text>To add a Jarvis shortcut to the Start menu that starts everything:</Text>
+      <CodeBlock code={'powershell -ExecutionPolicy Bypass -File .\\scripts\\windows\\install-shortcuts.ps1'} />
+      <Text muted>
+        Add <Code>-Desktop</Code> or <Code>-StartAtSignIn</Code> for more shortcuts.
+      </Text>
+    </Section>
+  );
+}
+
+function DesktopBuddyGuide() {
+  return (
+    <Section icon={Smile} title="Desktop buddy">
+      <Text>
+        Sits above the taskbar. Hover her to type; Jarvis answers in her bubble and can play music,
+        start Voice Clip or add links to your start page.
+      </Text>
+      <CodeBlock code={'jarvis buddy'} />
+      <Text>
+        The Jarvis shortcut starts her too. The setup script installs her and switches on her
+        tools. Press <Code>Win+Alt+J</Code> to bring her back on screen.
+      </Text>
+      <Text muted>
+        Music needs yt-dlp (<Code>pip install yt-dlp</Code>) and FFmpeg&rsquo;s{' '}
+        <Code>ffplay.exe</Code> on your <Code>PATH</Code>.
+      </Text>
+      <GuidePath file="desktop-buddy.md" />
+    </Section>
+  );
+}
+
+function VoiceClipGuide() {
+  return (
+    <Section icon={Smartphone} title="Voice Clip (phone dictation)">
+      <Text>
+        Speak into your Android phone and the text is pasted where you are typing on the PC.
+        Recognition runs on the PC and understands Cantonese, English, Mandarin and Japanese. In
+        Ask Jarvis mode the phone shows Jarvis&rsquo;s reply instead.
+      </Text>
+      <Text>
+        Put a SenseVoice model (about 230 MB) in <Code>%USERPROFILE%\.openjarvis\models</Code>; the
+        guide says where to get one. Then start Voice Clip at home:
+      </Text>
+      <CodeBlock code={'jarvis voiceclip --public'} />
+      <Text muted>
+        <Code>--public</Code> listens on every network adapter, which is only safe on your home
+        network. Elsewhere, use <Code>--bind</Code> with the PC&rsquo;s address on the phone&rsquo;s
+        hotspot.
+      </Text>
+      <p className="text-xs font-medium mt-1" style={{ color: 'var(--color-text)' }}>
+        On the phone, once
+      </p>
+      <Steps>
+        <li>Connect the phone to the same Wi-Fi as the PC, or the PC to the phone&rsquo;s hotspot.</li>
+        <li>
+          In Chrome, open the printed <Code>/ca.crt</Code> address, then install the file under
+          Settings &gt; Security and privacy &gt; Other security settings &gt; Install from device
+          storage &gt; CA certificate.
+        </li>
+        <li>
+          Open the address ending in <Code>?k=</Code>, allow the microphone and add the page to the
+          home screen.
+        </li>
+      </Steps>
+      <Text muted>
+        <Code>jarvis voiceclip --print-url</Code> shows the addresses and QR codes again.
+      </Text>
+      <GuidePath file="voice-clip.md" />
+    </Section>
+  );
+}
+
+function IgDigestGuide() {
+  return (
+    <Section icon={Clapperboard} title="IG Digest">
+      <Text>
+        Every three days a separate Instagram account gathers new reels, transcribes them and
+        rates them Gold, Silver, Bronze or Trash. Trash is dropped; you can change any other verdict
+        or category, and a thumbs down removes the reel.
+      </Text>
+      <Warning>
+        Instagram doesn&rsquo;t allow automated access and can lock accounts that behave like bots.
+        Use a collecting account you can afford to lose, never your main one.
+      </Warning>
+      <Text>
+        It needs Google Chrome, and yt-dlp and FFmpeg on your <Code>PATH</Code>. Sign in once; the
+        password goes to Windows Credential Manager and Chrome opens so you can pass any security
+        check:
+      </Text>
+      <CodeBlock code={'uv pip install playwright keyring\njarvis igdigest login --setup --show'} />
+      <Text muted>
+        A plain <Code>uv sync</Code> removes both packages; the setup script keeps them.
+      </Text>
+      <Text>Name both accounts in <Code>config.toml</Code>, then do a first run by hand:</Text>
+      <CodeBlock code={'[igdigest]\nusername = "your_collecting_account"\nmain_account = "your_main_account"'} />
+      <CodeBlock code={'jarvis igdigest daily'} />
+      <Text>
+        Describe what is worth keeping in <Code>%USERPROFILE%\.openjarvis\igdigest\profile.md</Code>.
+        The judge reads it before every run.
+      </Text>
+      <Text muted>
+        The default judge sends transcripts and frames to a cloud model through a command-line
+        tool. To judge on this PC instead, run <Code>ollama pull gemma3:4b</Code> and set{' '}
+        <Code>judge = "local"</Code>, <Code>local_engine = "ollama"</Code> and{' '}
+        <Code>local_model = "gemma3:4b"</Code> under <Code>[igdigest]</Code>. The guide also covers
+        scheduling a daily run.
+      </Text>
+      <PageLink to="/ig-digest">Open IG Digest</PageLink>
+      <GuidePath file="ig-digest.md" />
+    </Section>
+  );
+}
+
+function QuickListsGuide() {
+  return (
+    <Section icon={ListChecks} title="Quick lists on Telegram">
+      <Text>
+        Add tasks and list items from your phone in one short message, such as{' '}
+        <Code>/add shopping: oat milk</Code>, and tick them off later.
+      </Text>
+      <Steps>
+        <li>
+          In Telegram, message <strong>@BotFather</strong>, send <Code>/newbot</Code> and keep the
+          token it gives you as private as a password.
+        </li>
+        <li>
+          Send your new bot any message, then open{' '}
+          <Code>{'https://api.telegram.org/bot<token>/getUpdates'}</Code> with your token and note
+          the number after <Code>{'"chat":{"id":'}</Code>.
+        </li>
+        <li>
+          On the Agents page, create an agent with the <Code>quick_list_*</Code> tools. In its
+          Messaging tab choose Telegram, paste the token and your chat ID, and click Connect.
+        </li>
+      </Steps>
+      <Warning>
+        Always fill in the chat ID. Without it, anyone who finds the bot can read and change your
+        lists.
+      </Warning>
+      <Text muted>
+        Send <Code>/help</Code> to the bot to check it works.
+      </Text>
+      <PageLink to="/agents">Open Agents</PageLink>
+      <GuidePath file="quick-lists-telegram.md" />
+    </Section>
+  );
+}
+
+function FeatureGuides() {
   return (
     <>
-      <div className="text-center mb-14">
-        <div
-          className="w-16 h-16 rounded-2xl flex items-center justify-center mx-auto mb-5"
-          style={{ background: 'var(--color-accent-subtle)', color: 'var(--color-accent)' }}
-        >
-          <Sparkles size={32} />
-        </div>
-        <h1 className="text-3xl font-bold mb-2" style={{ color: 'var(--color-text)' }}>
-          OpenJarvis Desktop
-        </h1>
-        <p
-          className="text-sm mb-4 leading-relaxed max-w-md mx-auto"
-          style={{ color: 'var(--color-text-secondary)' }}
-        >
-          Your local AI is ready. Everything runs on your device &mdash; no
-          data leaves your machine.
-        </p>
-        <span
-          className="inline-block text-[11px] font-mono px-2.5 py-1 rounded-full"
-          style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-tertiary)' }}
-        >
-          v2.8
-        </span>
-      </div>
-
-      <div
-        className="rounded-xl p-6 mb-8 text-center"
-        style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}
-      >
-        <div className="flex items-center justify-center gap-2 mb-2" style={{ color: 'var(--color-accent)' }}>
-          <CheckCircle2 size={18} />
-          <span className="text-sm font-medium">All systems running</span>
-        </div>
-        <p className="text-xs mb-5" style={{ color: 'var(--color-text-tertiary)' }}>
-          Ollama inference engine, API server, and AI model are active.
-        </p>
-        <button
-          onClick={() => navigate('/')}
-          className="inline-flex items-center gap-2.5 px-6 py-3 rounded-xl text-sm font-medium transition-opacity cursor-pointer"
-          style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)' }}
-          onMouseEnter={(e) => (e.currentTarget.style.opacity = '0.9')}
-          onMouseLeave={(e) => (e.currentTarget.style.opacity = '1')}
-        >
-          <MessageSquare size={18} />
-          Start Chatting
-          <ArrowRight size={16} />
-        </button>
-      </div>
-
-      <div className="flex flex-col gap-3 mb-8">
-        <Section icon={Cpu} title="Keyboard Shortcuts" defaultOpen>
-          <div className="grid grid-cols-2 gap-2 text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-            <div><kbd className="font-mono px-1.5 py-0.5 rounded" style={{ background: 'var(--color-bg-tertiary)' }}>Cmd+K</kbd> Model picker</div>
-            <div><kbd className="font-mono px-1.5 py-0.5 rounded" style={{ background: 'var(--color-bg-tertiary)' }}>Cmd+I</kbd> System panel</div>
-            <div><kbd className="font-mono px-1.5 py-0.5 rounded" style={{ background: 'var(--color-bg-tertiary)' }}>Cmd+N</kbd> New chat</div>
-          </div>
-        </Section>
-      </div>
+      <DesktopBuddyGuide />
+      <VoiceClipGuide />
+      <IgDigestGuide />
+      <QuickListsGuide />
     </>
   );
 }
 
 // ---------------------------------------------------------------------------
-// Self-hosted view: running on localhost (manual setup)
+// Hosted view: visitor on a deployed website
+// ---------------------------------------------------------------------------
+function HostedView() {
+  const healthy = useServerHealth();
+
+  return (
+    <>
+      <Hero title="Koi-Jarvis" />
+      <StatusCard healthy={healthy} showStartCommand={false} />
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Self-hosted view: running on localhost from a source checkout
 // ---------------------------------------------------------------------------
 function SelfHostedView() {
-  const detectedId = useMemo(() => detectPlatform(), []);
-  const primary = PLATFORMS.find((p) => p.id === detectedId) || PLATFORMS[0];
-  const others = PLATFORMS.filter((p) => p.id !== primary.id);
+  const healthy = useServerHealth();
 
   return (
     <>
-      {/* Hero */}
-      <div className="text-center mb-14">
-        <div
-          className="w-16 h-16 rounded-2xl flex items-center justify-center mx-auto mb-5"
-          style={{ background: 'var(--color-accent-subtle)', color: 'var(--color-accent)' }}
-        >
-          <Sparkles size={32} />
-        </div>
-        <h1 className="text-3xl font-bold mb-2" style={{ color: 'var(--color-text)' }}>
-          OpenJarvis
-        </h1>
-        <p
-          className="text-sm mb-4 leading-relaxed max-w-md mx-auto"
-          style={{ color: 'var(--color-text-secondary)' }}
-        >
-          Private AI that runs on your hardware. Chat, tools, agents, and
-          energy profiling &mdash; no cloud required.
-        </p>
-        <span
-          className="inline-block text-[11px] font-mono px-2.5 py-1 rounded-full"
-          style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-tertiary)' }}
-        >
-          v2.8
-        </span>
-      </div>
-
-      {/* Desktop Download */}
-      <div className="mb-10">
-        <div
-          className="rounded-xl p-8 text-center"
-          style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}
-        >
-          <div className="flex items-center justify-center gap-2 mb-1">
-            <Monitor size={18} style={{ color: 'var(--color-text-secondary)' }} />
-            <h2 className="text-base font-semibold" style={{ color: 'var(--color-text)' }}>
-              Desktop App
-            </h2>
-          </div>
-          <p className="text-xs mb-6" style={{ color: 'var(--color-text-tertiary)' }}>
-            One-click install. Bundles Ollama and the server &mdash; no setup required.
-          </p>
-
-          <a
-            href={`${GITHUB_BASE}/${primary.file}`}
-            className="inline-flex items-center gap-2.5 px-6 py-3 rounded-xl text-sm font-medium transition-opacity cursor-pointer"
-            style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)' }}
-            onMouseEnter={(e) => (e.currentTarget.style.opacity = '0.9')}
-            onMouseLeave={(e) => (e.currentTarget.style.opacity = '1')}
-          >
-            <Download size={18} />
-            Download for {primary.label}
-          </a>
-
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
-            <span className="text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>
-              Or
-            </span>
-            {others.map((p) => (
-              <a
-                key={p.id}
-                href={`${GITHUB_BASE}/${p.file}`}
-                className="text-[11px] underline underline-offset-2 transition-colors"
-                style={{ color: 'var(--color-text-secondary)' }}
-                onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--color-accent)')}
-                onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--color-text-secondary)')}
-              >
-                {p.shortLabel}
-              </a>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* CLI + Browser sections */}
-      <div className="flex flex-col gap-3 mb-10">
-        <Section icon={Terminal} title="Command Line (macOS / Linux)" defaultOpen>
-          <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-            Clone and install (Python 3.10+ required):
-          </p>
-          <CodeBlock code={"git clone https://github.com/open-jarvis/OpenJarvis.git\ncd OpenJarvis\nuv sync"} />
-          <p className="text-xs mt-1" style={{ color: 'var(--color-text-secondary)' }}>
-            Then get started:
-          </p>
-          <CodeBlock code={"jarvis init\njarvis doctor\njarvis chat"} />
-        </Section>
-
-        <Section icon={Globe} title="Browser App (Self-Hosted)">
-          <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-            Launch the API server to get the full UI in your browser:
-          </p>
-          <CodeBlock code={"git clone https://github.com/open-jarvis/OpenJarvis.git\ncd OpenJarvis\nuv sync --extra desktop\njarvis serve --port 8000"} />
-          <p className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
-            The chat, dashboard, energy profiling, and cost comparison all run
-            locally on your machine.
-          </p>
-        </Section>
-
-        <Section icon={Globe} title="Docker (Cloud / VPS Deploy)">
-          <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-            Deploy with Docker Compose for a zero-setup hosted instance:
-          </p>
-          <CodeBlock code={"git clone https://github.com/open-jarvis/OpenJarvis.git\ncd OpenJarvis\ndocker compose -f deploy/docker/docker-compose.yml up -d"} />
-          <p className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
-            This starts both the API server and Ollama. The web UI is bundled and
-            served automatically at port 8000.
-          </p>
-        </Section>
-      </div>
-
-      {/* System Requirements */}
-      <div
-        className="rounded-xl px-6 py-5"
-        style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
-      >
-        <div className="flex items-center gap-2 mb-3">
-          <Cpu size={14} style={{ color: 'var(--color-text-tertiary)' }} />
-          <h3 className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--color-text-tertiary)' }}>
-            System Requirements
-          </h3>
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-          <div>
-            <div className="font-medium mb-0.5" style={{ color: 'var(--color-text)' }}>Desktop App</div>
-            No prerequisites &mdash; everything is bundled
-          </div>
-          <div>
-            <div className="font-medium mb-0.5" style={{ color: 'var(--color-text)' }}>CLI / Self-Hosted</div>
-            Python 3.10+ and an inference engine (Ollama recommended)
-          </div>
-          <div>
-            <div className="font-medium mb-0.5" style={{ color: 'var(--color-text)' }}>Memory</div>
-            8 GB+ RAM recommended
-          </div>
-        </div>
+      <Hero title="Koi-Jarvis" />
+      <StatusCard healthy={healthy} showStartCommand />
+      <div className="flex flex-col gap-3">
+        <EverydayUse />
+        <InstallOnWindows />
+        <FeatureGuides />
       </div>
     </>
   );
 }
 
 // ---------------------------------------------------------------------------
-// Main page — delegates to the context-appropriate view
+// Main page: picks the view for where the app is running
 // ---------------------------------------------------------------------------
 
 export function GetStartedPage() {
@@ -477,7 +558,6 @@ export function GetStartedPage() {
     <div className="flex-1 overflow-y-auto">
       <div className="max-w-2xl mx-auto px-6 py-16">
         {context === 'hosted' && <HostedView />}
-        {context === 'desktop' && <DesktopView />}
         {context === 'selfhosted' && <SelfHostedView />}
       </div>
     </div>

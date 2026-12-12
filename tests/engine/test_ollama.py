@@ -506,3 +506,55 @@ class TestOllamaStreamHttpErrorMapping:
         # First request had tools (400), second retried without them (200).
         assert calls == [True, False]
         assert any(c.content == "recovered" for c in chunks)
+
+
+@requires_respx
+class TestOllamaKeepAlive:
+    def test_chat_sends_keep_alive_when_set(self) -> None:
+        engine = OllamaEngine(host="http://testhost:11434", keep_alive="2h")
+        with respx.mock:
+            route = respx.post("http://testhost:11434/api/chat").mock(
+                return_value=httpx.Response(
+                    200, json={"message": {"content": "ok"}, "model": "m"}
+                )
+            )
+            engine.generate([Message(role=Role.USER, content="Hi")], model="m")
+        assert json.loads(route.calls[0].request.content)["keep_alive"] == "2h"
+
+    def test_chat_leaves_keep_alive_to_ollama_by_default(
+        self, engine: OllamaEngine
+    ) -> None:
+        with respx.mock:
+            route = respx.post("http://testhost:11434/api/chat").mock(
+                return_value=httpx.Response(
+                    200, json={"message": {"content": "ok"}, "model": "m"}
+                )
+            )
+            engine.generate([Message(role=Role.USER, content="Hi")], model="m")
+        assert "keep_alive" not in json.loads(route.calls[0].request.content)
+
+    def test_prepare_loads_the_model_with_the_chat_context_size(
+        self, monkeypatch
+    ) -> None:
+        monkeypatch.setenv("JARVIS_NUM_CTX", "8192")
+        engine = OllamaEngine(host="http://testhost:11434", keep_alive=-1)
+        with respx.mock:
+            route = respx.post("http://testhost:11434/api/generate").mock(
+                return_value=httpx.Response(200, json={"done": True})
+            )
+            engine.prepare("qwen3:8b")
+        body = json.loads(route.calls[0].request.content)
+        assert body == {
+            "model": "qwen3:8b",
+            "options": {"num_ctx": 8192},
+            "keep_alive": -1,
+        }
+        assert "prompt" not in body
+
+    def test_prepare_reports_an_unreachable_ollama(self, engine: OllamaEngine) -> None:
+        with respx.mock:
+            respx.post("http://testhost:11434/api/generate").mock(
+                side_effect=httpx.ConnectError("refused")
+            )
+            with pytest.raises(EngineConnectionError):
+                engine.prepare("qwen3:8b")

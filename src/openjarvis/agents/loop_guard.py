@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import threading
 from collections import deque
 from dataclasses import dataclass
 from typing import Optional
@@ -53,6 +54,7 @@ class LoopGuard:
         self._per_tool_counts: dict[str, int] = {}
         # Track cycle keys that have already been warned (for warn-before-block)
         self._warned_cycles: set[str] = set()
+        self._lock = threading.Lock()
 
         try:
             from openjarvis._rust_bridge import get_rust_module
@@ -69,7 +71,15 @@ class LoopGuard:
             self._rust_impl = None
 
     def check_call(self, tool_name: str, arguments: str) -> LoopVerdict:
-        """Check whether a tool call should proceed or be blocked."""
+        """Check whether a tool call should proceed or be blocked.
+
+        Safe to call from several threads at once, as the orchestrator does
+        for the parallel tool calls of one turn.
+        """
+        with self._lock:
+            return self._check_call(tool_name, arguments)
+
+    def _check_call(self, tool_name: str, arguments: str) -> LoopVerdict:
         if self._rust_impl is not None:
             rust_result = self._rust_impl.check(tool_name, arguments)
             # Support both raw Rust return (str | None) and LoopVerdict
@@ -211,12 +221,13 @@ class LoopGuard:
 
     def reset(self) -> None:
         """Reset all tracking state — always via Rust backend."""
-        self._call_counts.clear()
-        self._tool_sequence.clear()
-        self._per_tool_counts.clear()
-        self._warned_cycles.clear()
-        if self._rust_impl is not None:
-            self._rust_impl.reset()
+        with self._lock:
+            self._call_counts.clear()
+            self._tool_sequence.clear()
+            self._per_tool_counts.clear()
+            self._warned_cycles.clear()
+            if self._rust_impl is not None:
+                self._rust_impl.reset()
 
     def _detect_ping_pong(self) -> bool:
         """Detect repeating patterns in tool call sequence."""

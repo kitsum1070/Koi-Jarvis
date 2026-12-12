@@ -1,9 +1,9 @@
-site_name: OpenJarvis
-site_url: https://open-jarvis.github.io/OpenJarvis/
+site_name: Koi-Jarvis
+site_url: https://sum1070.github.io/Koi-Jarvis/
 site_description: Personal AI, On Personal Devices
 site_author: OpenJarvis Contributors
-repo_url: https://github.com/open-jarvis/OpenJarvis
-repo_name: open-jarvis/OpenJarvis
+repo_url: https://github.com/sum1070/Koi-Jarvis
+repo_name: sum1070/Koi-Jarvis
 edit_uri: edit/main/docs/
 
 copyright: Copyright &copy; 2026 OpenJarvis Contributors
@@ -183,16 +183,23 @@ nav:
       - Pearl Mining on Apple Silicon: user-guide/mining-apple-silicon.md
       - Python SDK: user-guide/python-sdk.md
       - Morning Digest: user-guide/morning-digest.md
+      - IG Digest: user-guide/ig-digest.md
       - Deep Research: user-guide/deep-research.md
       - Code Assistant: user-guide/code-assistant.md
       - Scheduled Monitor: user-guide/scheduled-monitor.md
       - Simple Chat: user-guide/chat-simple.md
+      - Voice Clip: user-guide/voice-clip.md
+      - Desktop Buddy: user-guide/desktop-buddy.md
+      - PC Control: user-guide/pc-control.md
+      - Keyboard use: user-guide/keyboard.md
       - Agents: user-guide/agents.md
       - Channels & Connectors: user-guide/channels-and-connectors.md
+      - Quick Lists on Telegram: user-guide/quick-lists-telegram.md
       - Tools: user-guide/tools.md
       - Memory: user-guide/memory.md
       - External MCP Servers: user-guide/mcp-external-servers.md
       - Scheduler: user-guide/scheduler.md
+      - Operators: user-guide/operators.md
       - Telemetry: user-guide/telemetry.md
       - Evaluations: user-guide/evaluations.md
       - Benchmarks: user-guide/benchmarks.md
@@ -203,5 +210,7 @@ nav:
   - Leaderboard: leaderboard.md
   - Roadmap: development/roadmap.md
   - Development:
+      - Project Map: development/project-map.md
       - Mining: development/mining.md
       - Pearl Model Enablement: development/pearl-model-enablement.md
+      - Upstream Sync: development/upstream-sync.md

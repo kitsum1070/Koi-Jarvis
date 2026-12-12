@@ -3,6 +3,9 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { toast } from 'sonner';
 import { useAppStore } from '../lib/store';
+import { useModalDialog } from '../hooks/useModalDialog';
+import { usePopover } from '../hooks/usePopover';
+import { handleTabListKeys, LIST_ITEM_ATTR } from '../lib/keyboard-nav';
 import {
   fetchManagedAgents,
   fetchAgentTasks,
@@ -62,7 +65,7 @@ import {
   Pencil,
   Loader2,
 } from 'lucide-react';
-import { SOURCE_CATALOG } from '../types/connectors';
+import { CONNECTOR_DESCRIPTIONS, SOURCE_CATALOG } from '../types/connectors';
 import type { ConnectRequest } from '../types/connectors';
 import { listConnectors, connectSource } from '../lib/connectors-api';
 import type { ToolCallInfo } from '../types';
@@ -122,7 +125,7 @@ function StatusDot({ status }: { status: string }) {
 }
 
 function formatCost(cost?: number): string {
-  if (cost === undefined || cost === null) return '—';
+  if (cost === undefined || cost === null) return '-';
   return `$${cost.toFixed(4)}`;
 }
 
@@ -286,12 +289,31 @@ const TEMPLATE_INSTRUCTIONS: Record<string, string> = {
   'code_reviewer': 'Review the latest commits in [repo]. Check for bugs, security issues, and style violations. Summarize findings with file paths and line numbers.',
   'meeting-prep': 'Before my next meeting, pull context from my emails, messages, and past meetings with the attendees. Summarize key topics and suggest talking points.',
   'meeting_prep': 'Before my next meeting, pull context from my emails, messages, and past meetings with the attendees. Summarize key topics and suggest talking points.',
-  'personal_deep_research': 'Search across all my personal data — messages, emails, meetings, documents, and notes — to answer [my question]. Cite your sources.',
+  'personal_deep_research': 'Search across all my personal data (messages, emails, meetings, documents, and notes) to answer [my question]. Cite your sources.',
   'inbox_triager': 'Check my recent emails and messages. Categorize them by priority (urgent, important, FYI, spam). Summarize the top items I should act on.',
 };
 
+/** A "(?)" hint that opens on hover and on keyboard focus. */
 function Tooltip({ text }: { text: string }) {
-  return <span className="inline-block ml-1 cursor-help" style={{ color: 'var(--color-text-tertiary)', fontSize: 10 }} title={text}>(?)</span>;
+  return (
+    <span className="group relative inline-block ml-1">
+      <button
+        type="button"
+        className="cursor-help rounded"
+        style={{ color: 'var(--color-text-tertiary)', fontSize: 10 }}
+        aria-label={text}
+      >
+        (?)
+      </button>
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute left-0 top-full mt-1 z-10 w-56 rounded-md px-2 py-1 text-[11px] opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
+        style={{ background: 'var(--color-text)', color: 'var(--color-bg)' }}
+      >
+        {text}
+      </span>
+    </span>
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -457,8 +479,7 @@ function ToolsPicker({
         className="text-[10.5px] mb-2"
         style={{ color: 'var(--color-text-tertiary)' }}
       >
-        What the agent is allowed to call. An empty selection makes a
-        chat-only agent.
+        None selected means a chat-only agent.
       </p>
       {tools.length === 0 ? (
         <div
@@ -621,7 +642,7 @@ function ToolsPicker({
                 lineHeight: 1.4,
               }}
             >
-              {hovered ? `— ${hint}` : hint}
+              {hint}
             </span>
           </div>
         </div>
@@ -689,6 +710,9 @@ function LaunchWizard({
       setAvailableTools(tools);
     }).catch(() => {});
   }, []);
+
+  const panelRef = useRef<HTMLDivElement>(null);
+  useModalDialog(panelRef, onClose, wizard.step);
 
   function selectTemplate(tpl: AgentTemplate | null) {
     if (tpl) {
@@ -761,7 +785,7 @@ function LaunchWizard({
       toast.success(`Agent "${wizard.name}" created`);
       onLaunched();
     } catch (err: any) {
-      toast.error(err.message || 'Failed to create agent');
+      toast.error(err.message || 'Could not create the agent');
     } finally {
       setLaunching(false);
     }
@@ -783,10 +807,10 @@ function LaunchWizard({
   if (wizard.step === 1) {
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center" style={{ background: 'rgba(0,0,0,0.6)' }}>
-        <div className="rounded-xl p-6 w-full max-w-lg" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)' }}>
+        <div ref={panelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="New agent" className="rounded-xl p-6 w-full max-w-lg outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)' }}>
           <div className="flex justify-between items-center mb-4">
-            <h2 className="text-lg font-semibold" style={{ color: 'var(--color-text)' }}>New Agent — Choose Template</h2>
-            <button onClick={onClose} className="p-1 rounded hover:bg-opacity-10" style={{ color: 'var(--color-text-tertiary)' }}><X size={18} /></button>
+            <h2 className="text-lg font-semibold" style={{ color: 'var(--color-text)' }}>New Agent: Choose Template</h2>
+            <button onClick={onClose} aria-label="Close" className="p-1 rounded hover:bg-opacity-10" style={{ color: 'var(--color-text-tertiary)' }}><X size={18} /></button>
           </div>
           <div className="grid grid-cols-2 gap-3">
             {templates.map((tpl) => (
@@ -826,7 +850,7 @@ function LaunchWizard({
                 <span className="text-lg">⚙️</span>
                 <span className="font-semibold text-sm" style={{ color: 'var(--color-text)' }}>Custom Agent</span>
               </div>
-              <div className="text-xs mt-1" style={{ color: 'var(--color-text-tertiary)', textAlign: 'left' }}>Start from scratch. Pick your own tools, schedule, and behavior.</div>
+              <div className="text-xs mt-1" style={{ color: 'var(--color-text-tertiary)', textAlign: 'left' }}>Choose the tools and schedule yourself.</div>
             </button>
           </div>
         </div>
@@ -837,15 +861,15 @@ function LaunchWizard({
   // ── Step 2: Configuration ──
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center" style={{ background: 'rgba(0,0,0,0.6)' }}>
-      <div className="rounded-xl p-6 w-full max-w-lg max-h-[85vh] overflow-y-auto" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)' }}>
+      <div ref={panelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="New agent" className="rounded-xl p-6 w-full max-w-lg max-h-[85vh] overflow-y-auto outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)' }}>
         <div className="flex justify-between items-center mb-4">
           <div className="flex items-center gap-2">
-            <button onClick={() => setWizard((w) => ({ ...w, step: 1 }))} className="p-1 rounded" style={{ color: 'var(--color-text-tertiary)' }}><ChevronLeft size={18} /></button>
+            <button onClick={() => setWizard((w) => ({ ...w, step: 1 }))} aria-label="Back to templates" className="p-1 rounded" style={{ color: 'var(--color-text-tertiary)' }}><ChevronLeft size={18} /></button>
             <h2 className="text-lg font-semibold" style={{ color: 'var(--color-text)' }}>
               {wizard.templateData ? `New ${wizard.templateData.name}` : 'New Custom Agent'}
             </h2>
           </div>
-          <button onClick={onClose} className="p-1 rounded" style={{ color: 'var(--color-text-tertiary)' }}><X size={18} /></button>
+          <button onClick={onClose} aria-label="Close" className="p-1 rounded" style={{ color: 'var(--color-text-tertiary)' }}><X size={18} /></button>
         </div>
 
         <div className="space-y-4">
@@ -891,7 +915,7 @@ function LaunchWizard({
           {/* Model + Schedule row */}
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-sm font-medium mb-1" style={{ color: 'var(--color-text-secondary)' }}>Intelligence</label>
+              <label className="block text-sm font-medium mb-1" style={{ color: 'var(--color-text-secondary)' }}>Model</label>
               <select
                 value={wizard.model}
                 onChange={(e) => setWizard((w) => ({ ...w, model: e.target.value }))}
@@ -1011,7 +1035,7 @@ function LaunchWizard({
           {wizard.selectedTools.length > 0 && (
             <div>
               <label className="block text-sm font-medium mb-1" style={{ color: 'var(--color-text-secondary)' }}>
-                Tools <span style={{ color: 'var(--color-text-tertiary)', fontWeight: 400 }}>(from template)</span>
+                Selected tools
               </label>
               <div className="flex flex-wrap gap-1.5">
                 {wizard.selectedTools.map((t) => (
@@ -1024,7 +1048,7 @@ function LaunchWizard({
           {/* Advanced Settings */}
           <details className="rounded-lg" style={{ border: '1px solid var(--color-border)' }}>
             <summary className="px-3 py-2 cursor-pointer text-sm font-medium" style={{ color: 'var(--color-text-tertiary)' }}>
-              Advanced Settings <span className="text-xs font-normal">(optional)</span>
+              Advanced settings
             </summary>
             <div className="px-3 pb-3 pt-1 space-y-3" style={{ borderTop: '1px solid var(--color-border)' }}>
               <div className="grid grid-cols-2 gap-3 text-sm">
@@ -1039,7 +1063,7 @@ function LaunchWizard({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs mb-1" style={{ color: 'var(--color-text-tertiary)' }}>Observation Compression<Tooltip text="How the agent summarizes long tool outputs" /></label>
+                  <label className="block text-xs mb-1" style={{ color: 'var(--color-text-tertiary)' }}>Observation Compression<Tooltip text="How the agent summarises long tool outputs" /></label>
                   <select value={wizard.observationCompression} onChange={(e) => setWizard((w) => ({ ...w, observationCompression: e.target.value }))}
                     className="w-full px-2 py-1 rounded text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}>
                     <option value="summarize">Summarize</option>
@@ -1131,18 +1155,18 @@ function OverflowMenu({
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
-
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const firstItemRef = useRef<HTMLButtonElement>(null);
+  const close = useCallback(() => setOpen(false), []);
+  usePopover(ref, triggerRef, open, close);
   useEffect(() => {
-    function handler(e: MouseEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    }
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
-  }, []);
+    if (open) firstItemRef.current?.focus();
+  }, [open]);
 
   return (
     <div ref={ref} className="relative">
       <button
+        ref={triggerRef}
         onClick={(e) => {
           e.stopPropagation();
           setOpen((v) => !v);
@@ -1150,6 +1174,8 @@ function OverflowMenu({
         className="p-1 rounded cursor-pointer"
         style={{ color: 'var(--color-text-tertiary)' }}
         title="More actions"
+        aria-label="More actions"
+        aria-expanded={open}
       >
         <MoreHorizontal size={14} />
       </button>
@@ -1159,6 +1185,7 @@ function OverflowMenu({
           style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', boxShadow: '0 4px 12px rgba(0,0,0,0.15)' }}
         >
           <button
+            ref={firstItemRef}
             onClick={(e) => {
               e.stopPropagation();
               onDelete(agentId);
@@ -1215,10 +1242,17 @@ function AgentCard({
       {/* Row 1: Name + status dot */}
       <div className="flex items-center justify-between mb-2">
         <div className="flex items-center gap-2 min-w-0">
-          <Bot size={16} style={{ color: 'var(--color-accent)', flexShrink: 0 }} />
-          <span className="font-medium text-sm truncate" style={{ color: 'var(--color-text)' }}>
+          <Bot size={16} aria-hidden="true" style={{ color: 'var(--color-accent)', flexShrink: 0 }} />
+          <button
+            type="button"
+            {...{ [LIST_ITEM_ATTR]: '' }}
+            onClick={(e) => { e.stopPropagation(); onClick(); }}
+            className="font-medium text-sm truncate text-left cursor-pointer rounded"
+            style={{ color: 'var(--color-text)' }}
+            title={`Open ${agent.name}`}
+          >
             {agent.name}
-          </span>
+          </button>
         </div>
         <StatusDot status={agent.status} />
       </div>
@@ -1269,12 +1303,14 @@ function AgentCard({
       )}
 
       {/* Row 4: Actions */}
-      <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+      {/* Clicks between the buttons stay on the row instead of opening the agent. */}
+      <div role="group" aria-label={`${agent.name} actions`} className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
         <button
           onClick={(e) => { e.stopPropagation(); onChat(agent.id); }}
           className="p-1.5 rounded cursor-pointer transition-colors"
           style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-secondary)' }}
           title="Chat with agent"
+          aria-label="Chat with agent"
         >
           <MessageSquare size={13} />
         </button>
@@ -1283,6 +1319,7 @@ function AgentCard({
           className="p-1.5 rounded cursor-pointer transition-colors"
           style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-secondary)' }}
           title="Edit agent"
+          aria-label="Edit agent"
         >
           <Pencil size={13} />
         </button>
@@ -1300,6 +1337,7 @@ function AgentCard({
             className="p-1 rounded cursor-pointer"
             style={{ color: 'var(--color-text-secondary)' }}
             title="Pause"
+            aria-label="Pause"
           >
             <Pause size={13} />
           </button>
@@ -1310,6 +1348,7 @@ function AgentCard({
             className="p-1 rounded cursor-pointer"
             style={{ color: 'var(--color-success)' }}
             title="Resume"
+            aria-label="Resume"
           >
             <Play size={13} />
           </button>
@@ -1384,7 +1423,7 @@ function AgentInstructionSection({ agent, onAgentUpdated }: { agent: ManagedAgen
         </div>
       ) : (
         <p className="text-sm" style={{ color: currentInstruction ? 'var(--color-text)' : 'var(--color-text-tertiary)' }}>
-          {currentInstruction || '(No instruction set — click Edit to add one)'}
+          {currentInstruction || 'No instruction set.'}
         </p>
       )}
     </div>
@@ -1463,7 +1502,7 @@ function AgentConfigGrid({ agent, onAgentUpdated }: { agent: ManagedAgent; onAge
       : 'var(--color-text-tertiary)';
 
   const rows: [string, React.ReactNode][] = [
-    ['Intelligence', editingModel ? (
+    ['Model', editingModel ? (
       changingModel ? (
         <span className="text-sm" style={{ color: 'var(--color-text-tertiary)' }}>Switching model...</span>
       ) : (
@@ -1911,7 +1950,7 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
                   className="text-sm text-center py-8"
                   style={{ color: 'var(--color-text-tertiary)' }}
                 >
-                  No runs yet. Ask a question below to run the agent.
+                  No runs yet.
                 </div>
               )
             )}
@@ -1943,7 +1982,7 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
         />
         <div className="flex items-center justify-between mt-2">
           <span className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
-            Sends your question as an ad-hoc run — results appear in the trace above.
+            Runs the agent once with this question.
           </span>
           <button
             onClick={handleAsk}
@@ -2038,12 +2077,6 @@ function ChannelsTab({ agentId }: { agentId: string }) {
 
   return (
     <div style={{ padding: 16 }}>
-      <div style={{
-        color: 'var(--color-text-secondary)',
-        fontSize: 12, marginBottom: 12,
-      }}>
-        Data sources your agent can search across
-      </div>
 
       {/* Connected sources grid */}
       {connected.length > 0 && (
@@ -2079,7 +2112,7 @@ function ChannelsTab({ agentId }: { agentId: string }) {
                   <div style={{ fontSize: 12, color: c.chunks > 0 ? 'var(--color-success)' : 'var(--color-warning)' }}>
                     {c.chunks > 0
                       ? `${c.chunks.toLocaleString()} ${unit}`
-                      : 'Connected — no data synced yet'}
+                      : 'Connected, no data synced yet'}
                   </div>
                 </div>
                 <button
@@ -2177,11 +2210,14 @@ function ChannelsTab({ agentId }: { agentId: string }) {
                   gridColumn: isExpanded ? '1 / -1' : undefined,
                 }}
               >
-                <div
+                <button
+                  type="button"
+                  aria-expanded={isExpanded}
                   style={{
                     padding: '12px 14px', display: 'flex',
                     alignItems: 'center', gap: 8,
                     cursor: 'pointer',
+                    width: '100%', textAlign: 'left', background: 'transparent', border: 'none', color: 'inherit', font: 'inherit',
                   }}
                   onClick={() =>
                     setExpandedId(isExpanded ? null : c.connector_id)
@@ -2195,7 +2231,7 @@ function ChannelsTab({ agentId }: { agentId: string }) {
                     </div>
                     <div style={{ fontSize: 12,
                       color: 'var(--color-text-secondary)' }}>
-                      Not connected
+                      {meta?.description ?? CONNECTOR_DESCRIPTIONS[c.connector_id] ?? ''}
                     </div>
                   </div>
                   <span style={{
@@ -2203,7 +2239,7 @@ function ChannelsTab({ agentId }: { agentId: string }) {
                   }}>
                     {isExpanded ? '\u2715 Close' : '+ Add'}
                   </span>
-                </div>
+                </button>
 
                 {/* Inline setup panel */}
                 {isExpanded && meta?.steps && (
@@ -2370,23 +2406,41 @@ const MESSAGING_CHANNELS: MessagingChannelConfig[] = [
     type: 'slack',
     name: 'Slack',
     icon: '#',
-    description: 'DM your agent in any Slack workspace',
+    description: 'DM the agent in Slack',
     setupSteps: [
-      '1. Go to api.slack.com/apps → click "Create New App" → choose "From an app manifest"',
-      '2. Select your workspace. When asked for the manifest format, choose JSON. Then paste the manifest below (click "Copy" to copy it):',
-      'COPYABLE:{"display_information":{"name":"OpenJarvis"},"features":{"app_home":{"home_tab_enabled":true,"messages_tab_enabled":true,"messages_tab_read_only_enabled":false},"bot_user":{"display_name":"OpenJarvis","always_online":true}},"oauth_config":{"scopes":{"bot":["chat:write","im:write","im:read","im:history","mpim:read","mpim:history","users:read","channels:read","channels:history","channels:join","groups:read","groups:history","app_mentions:read"]}},"settings":{"event_subscriptions":{"bot_events":["message.im"]},"socket_mode_enabled":true}}',
-      '3. Click "Next" → review the summary → click "Create". Then go to "Install App" in the left sidebar → click "Install to Workspace" → click "Allow"',
-      '4. In the left sidebar, click "OAuth & Permissions". Copy the "Bot User OAuth Token" (starts with xoxb-...)',
-      '5. In the left sidebar, click "Basic Information" → scroll to "App-Level Tokens" → click "Generate Token and Scopes" → name it "socket" → click "Add Scope" → select "connections:write" → click "Generate" → copy the token (starts with xapp-...)',
-      '6. (Optional) Still in "Basic Information", scroll to "Display Information" → upload the OpenJarvis icon as the app icon',
-      '7. Paste both tokens below and click Connect',
+      '1. At api.slack.com/apps, click "Create New App" → "From an app manifest".',
+      '2. Pick your workspace, choose JSON and paste this manifest:',
+      'COPYABLE:{"display_information":{"name":"Koi-Jarvis"},"features":{"app_home":{"home_tab_enabled":true,"messages_tab_enabled":true,"messages_tab_read_only_enabled":false},"bot_user":{"display_name":"Koi-Jarvis","always_online":true}},"oauth_config":{"scopes":{"bot":["chat:write","im:write","im:read","im:history","mpim:read","mpim:history","users:read","channels:read","channels:history","channels:join","groups:read","groups:history","app_mentions:read"]}},"settings":{"event_subscriptions":{"bot_events":["message.im"]},"socket_mode_enabled":true}}',
+      '3. Click "Next" → "Create". Then "Install App" → "Install to Workspace" → "Allow".',
+      '4. In "OAuth & Permissions", copy the "Bot User OAuth Token" (starts with xoxb-).',
+      '5. In "Basic Information" → "App-Level Tokens", click "Generate Token and Scopes", name it "socket", add the "connections:write" scope, click "Generate" and copy the token (starts with xapp-).',
+      '6. Optional: under "Display Information", upload the OpenJarvis icon.',
+      '7. Paste both tokens below.',
     ],
     fields: [
       { key: 'bot_token', label: 'Bot Token', placeholder: 'xoxb-...', type: 'password', required: true },
       { key: 'app_token', label: 'App Token', placeholder: 'xapp-...', type: 'password', required: true },
     ],
     activeLabel: () => 'Connected to Slack',
-    howToUse: () => 'Open Slack and DM @OpenJarvis to talk to your agent.',
+    howToUse: () => 'DM @Koi-Jarvis in Slack.',
+  },
+  {
+    type: 'telegram',
+    name: 'Telegram',
+    icon: '✈',
+    description: 'Chat and keep quick lists in Telegram',
+    setupSteps: [
+      '1. In Telegram, send /newbot to @BotFather and copy the token it gives you (123456789:AA...).',
+      '2. Message the new bot, then open https://api.telegram.org/bot<your token>/getUpdates and copy the number after "chat":{"id": (your user ID in a private chat).',
+      '3. Paste the token and chat ID below. Only these chat IDs can use the bot; separate several with commas.',
+      '4. Send /help to the bot for the quick-list commands.',
+    ],
+    fields: [
+      { key: 'bot_token', label: 'Bot Token', placeholder: '123456789:AA...', type: 'password', required: true },
+      { key: 'allowed_chat_ids', label: 'Allowed Chat IDs', placeholder: '123456789', required: true },
+    ],
+    activeLabel: () => 'Connected to Telegram',
+    howToUse: () => 'Send /help to the bot, or write something like "add oat milk to shopping".',
   },
 ];
 
@@ -2430,7 +2484,7 @@ function SendBlueWebhookStep({
       <div style={{ marginTop: 12 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
           <span style={{ background: 'var(--color-accent-purple)', color: 'var(--color-on-accent)', borderRadius: '50%', width: 20, height: 20, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, fontWeight: 700, flexShrink: 0 }}>4</span>
-          <span style={{ fontSize: 12, fontWeight: 600 }}>Set up webhook to receive texts</span>
+          <span style={{ fontSize: 12, fontWeight: 600 }}>Webhook for incoming texts</span>
         </div>
         <div style={{
           fontSize: 11, lineHeight: 1.6,
@@ -2440,7 +2494,7 @@ function SendBlueWebhookStep({
           borderRadius: 6,
           borderLeft: '3px solid var(--color-accent, var(--color-accent-purple))',
         }}>
-          <div><strong>1.</strong> Open a terminal and run: <code style={{ color: 'var(--color-accent)', background: 'var(--color-bg)', padding: '1px 4px', borderRadius: 3 }}>ngrok http 8000</code></div>
+          <div><strong>1.</strong> Run <code style={{ color: 'var(--color-accent)', background: 'var(--color-bg)', padding: '1px 4px', borderRadius: 3 }}>ngrok http 8000</code></div>
           <div style={{ marginTop: 4 }}><strong>2.</strong> Copy the <code style={{ color: 'var(--color-accent)', background: 'var(--color-bg)', padding: '1px 4px', borderRadius: 3 }}>https://</code> forwarding URL</div>
           <div style={{ marginTop: 4 }}><strong>3.</strong> Paste it below and click "Register Webhook"</div>
         </div>
@@ -2467,23 +2521,18 @@ function SendBlueWebhookStep({
             }}
           >
             {webhookStatus === 'registering' ? 'Registering...'
-              : webhookStatus === 'done' ? 'Registered!'
+              : webhookStatus === 'done' ? 'Registered'
               : webhookStatus === 'error' ? 'Retry'
               : 'Register Webhook'}
           </button>
         </div>
-        {webhookStatus === 'done' && (
-          <div style={{ fontSize: 11, color: 'var(--color-success)', marginTop: 6 }}>
-            Webhook registered! Incoming texts will be forwarded to your agent.
-          </div>
-        )}
         {webhookStatus === 'error' && (
           <div style={{ fontSize: 11, color: 'var(--color-error)', marginTop: 6 }}>
-            Failed to register. Check your ngrok URL and try again.
+            Could not register. Check the ngrok URL.
           </div>
         )}
         <div style={{ fontSize: 10, color: 'var(--color-text-tertiary)', marginTop: 8 }}>
-          Don't have ngrok? <a href="https://ngrok.com/download" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-accent)', textDecoration: 'underline' }}>Download it free</a>
+          <a href="https://ngrok.com/download" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-accent)', textDecoration: 'underline' }}>Get ngrok</a>
         </div>
       </div>
     </div>
@@ -2639,7 +2688,7 @@ function SendBlueWizard({
           <div style={{ flex: 1 }}>
             <div style={{ fontWeight: 600, fontSize: 13 }}>iMessage / SMS</div>
             <div style={{ fontSize: 11, color: healthy ? 'var(--color-success)' : 'var(--color-warning)' }}>
-              {healthy ? `Active on ${activeNumber}` : `Disconnected — ${activeNumber}`}
+              {healthy ? `Active on ${activeNumber}` : `Disconnected (${activeNumber})`}
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -2683,8 +2732,7 @@ function SendBlueWizard({
         </div>
         <div style={{ borderTop: '1px solid var(--color-border)', padding: 14, background: 'var(--color-bg)' }}>
           <div style={{ fontSize: 12, marginBottom: 10, lineHeight: 1.6 }}>
-            {'\u2192'} Text <strong>{activeNumber}</strong> from any phone to talk to your agent.
-            Responses arrive as iMessage (blue bubbles) when possible, SMS otherwise.
+            Text <strong>{activeNumber}</strong> from any phone. Replies come as iMessage when possible, otherwise SMS.
           </div>
 
           <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', marginBottom: 8, fontWeight: 600 }}>
@@ -2723,7 +2771,7 @@ function SendBlueWizard({
         <div style={{ flex: 1 }}>
           <div style={{ fontWeight: 600, fontSize: 13 }}>iMessage / SMS</div>
           <div style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>
-            Your agent gets its own phone number — text it via iMessage or SMS
+            Text the agent by iMessage or SMS
           </div>
         </div>
         <button
@@ -2753,11 +2801,11 @@ function SendBlueWizard({
             <span style={{ fontSize: 12, fontWeight: 600 }}>Paste your API credentials</span>
           </div>
           <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', marginBottom: 8 }}>
-            Go to your{' '}
+            Copy them from{' '}
             <a href="https://dashboard.sendblue.co/api-credentials" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-accent)', textDecoration: 'underline' }}>
-              SendBlue API Credentials page
-            </a>{' '}
-            and copy the API Key and API Secret.
+              SendBlue API Credentials
+            </a>
+            .
           </div>
 
           <div style={{ marginBottom: 8 }}>
@@ -2820,7 +2868,6 @@ function SendBlueWizard({
               <span style={{ fontSize: 20 }}>{'\uD83D\uDCF1'}</span>
               <div>
                 <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--color-success)' }}>{selectedNumber}</div>
-                <div style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>This will be your agent's phone number</div>
               </div>
             </div>
           ) : (
@@ -2831,8 +2878,7 @@ function SendBlueWizard({
                 padding: '8px 10px', background: 'var(--color-bg-secondary)',
                 borderRadius: 6, borderLeft: '3px solid var(--color-accent-purple)',
               }}>
-                Copy the phone number shown under <strong>"Send from"</strong> in your SendBlue dashboard
-                and paste it below. On the free tier this is a shared number.
+                Copy the number under <strong>"Send from"</strong> in the SendBlue dashboard. Free accounts share one number.
               </div>
               <label style={{ display: 'block', fontSize: 11, color: 'var(--color-text-secondary)', marginBottom: 3, fontWeight: 500 }}>
                 SendBlue phone number *
@@ -2924,12 +2970,6 @@ function MessagingTab({ agentId }: { agentId: string }) {
 
   return (
     <div style={{ padding: 16 }}>
-      <div style={{
-        color: 'var(--color-text-secondary)',
-        fontSize: 12, marginBottom: 14,
-      }}>
-        Connect a messaging channel so you can talk to your agent from your phone or other devices.
-      </div>
 
       {/* SendBlue wizard — primary option */}
       <SendBlueWizard
@@ -3192,7 +3232,7 @@ function LearningTab({ agentId, learningEnabled }: { agentId: string; learningEn
       </div>
       {logs.length === 0 ? (
         <div className="text-sm text-center py-8" style={{ color: 'var(--color-text-tertiary)' }}>
-          No learning events yet. Run the agent or trigger learning manually.
+          No learning events yet.
         </div>
       ) : (
         <div className="space-y-2">
@@ -3302,7 +3342,7 @@ function LogsTab({ agentId }: { agentId: string }) {
       </div>
       {timeline.length === 0 ? (
         <div className="text-sm text-center py-8" style={{ color: 'var(--color-text-tertiary)' }}>
-          No activity yet. Send a message or run the agent to generate logs.
+          No activity yet.
         </div>
       ) : (
         <div className="space-y-2">
@@ -3371,8 +3411,15 @@ function LogsTab({ agentId }: { agentId: string }) {
                       Trace
                     </span>
                     {errorDetail && (
-                      <span
-                        className="text-[10px] px-1.5 py-0.5 rounded font-medium"
+                      <button
+                        type="button"
+                        aria-expanded={isExpanded}
+                        aria-label={`${errorDetail.error_type} error details`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setExpandedTrace(isExpanded ? null : t.id);
+                        }}
+                        className="text-[10px] px-1.5 py-0.5 rounded font-medium cursor-pointer"
                         style={{
                           background: errorDetail.error_type === 'fatal' ? 'var(--color-error)20' :
                             errorDetail.error_type === 'escalate' ? 'var(--color-warning)20' : 'var(--color-accent)20',
@@ -3381,7 +3428,7 @@ function LogsTab({ agentId }: { agentId: string }) {
                         }}
                       >
                         {errorDetail.error_type}
-                      </span>
+                      </button>
                     )}
                   </div>
                   <span className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
@@ -3480,7 +3527,7 @@ export function AgentsPage() {
     try {
       await runManagedAgent(id);
     } catch (err: any) {
-      toast.error('Failed to start agent', {
+      toast.error('Could not start the agent', {
         description: err.message || 'Unknown error',
       });
       await refresh();
@@ -3510,7 +3557,7 @@ export function AgentsPage() {
       if (result.checkpoint) {
         toast.success('Agent recovered from checkpoint');
       } else {
-        toast.success('Agent reset to idle (no checkpoint available)');
+        toast.success('Agent reset to idle (no checkpoint)');
       }
       setDetailTab('overview');
     } catch (err: any) {
@@ -3562,7 +3609,7 @@ export function AgentsPage() {
         : null;
 
     const DETAIL_TABS = [
-      { id: 'interact', label: 'Interact', icon: MessageSquare },
+      { id: 'interact', label: 'Chat', icon: MessageSquare },
       { id: 'overview', label: 'Overview', icon: Activity },
       { id: 'channels', label: 'Data Sources', icon: Database },
       { id: 'messaging', label: 'Messaging Channels', icon: Wifi },
@@ -3602,14 +3649,7 @@ export function AgentsPage() {
           </div>
           {/* Header actions */}
           <div className="flex items-center gap-2">
-            {detailTab === 'interact' ? (
-              <span
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs"
-                style={{ background: 'var(--color-success)20', color: 'var(--color-success)', border: '1px solid var(--color-success)40' }}
-              >
-                <MessageSquare size={13} /> Chat ready — just type below
-              </span>
-            ) : (
+            {detailTab === 'interact' ? null : (
               <button
                 onClick={() => handleRun(selectedAgent.id)}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm cursor-pointer font-medium"
@@ -3663,10 +3703,19 @@ export function AgentsPage() {
         </div>
 
         {/* Tabs */}
-        <div className="flex gap-1 mb-6 p-1 rounded-lg overflow-x-auto" style={{ background: 'var(--color-bg-secondary)' }}>
+        <div
+          role="tablist"
+          aria-label="Agent details"
+          className="flex gap-1 mb-6 p-1 rounded-lg overflow-x-auto"
+          style={{ background: 'var(--color-bg-secondary)' }}
+          onKeyDown={handleTabListKeys}
+        >
           {DETAIL_TABS.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
+              role="tab"
+              aria-selected={detailTab === id}
+              tabIndex={detailTab === id ? 0 : -1}
               onClick={() => setDetailTab(id)}
               className="px-3 py-2 rounded-md text-xs flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
               style={{
@@ -3714,19 +3763,18 @@ export function AgentsPage() {
               >
                 <Database size={16} style={{ color: 'var(--color-accent)', flexShrink: 0, marginTop: 2 }} />
                 <div style={{ color: 'var(--color-text-secondary)' }}>
-                  <strong>Tip:</strong> Connect your personal data in the{' '}
+                  Add sources in the{' '}
                   <button
                     onClick={() => setDetailTab('channels')}
                     className="cursor-pointer underline"
                     style={{ color: 'var(--color-accent)', background: 'none', border: 'none', padding: 0, font: 'inherit' }}
                   >Data Sources</button>{' '}
-                  tab, then set up{' '}
+                  tab and a phone channel in{' '}
                   <button
                     onClick={() => setDetailTab('messaging')}
                     className="cursor-pointer underline"
                     style={{ color: 'var(--color-accent)', background: 'none', border: 'none', padding: 0, font: 'inherit' }}
-                  >Messaging Channels</button>{' '}
-                  to talk to this agent from your phone.
+                  >Messaging Channels</button>.
                 </div>
               </div>
             )}
@@ -3774,7 +3822,7 @@ export function AgentsPage() {
                       <div style={{ width: 1, background: 'var(--color-border)' }} />
                       {/* Local Utilization */}
                       <div className="px-5">
-                        <p style={sectionTitle}>Local Utilization</p>
+                        <p style={sectionTitle}>On this PC</p>
                         <div className="flex gap-5">
                           <div>
                             <p className="text-xl font-bold leading-none" style={{ color: 'var(--color-success)' }}>{fmtFlops}</p>
@@ -3789,7 +3837,7 @@ export function AgentsPage() {
                       <div style={{ width: 1, background: 'var(--color-border)' }} />
                       {/* Dollars Saved */}
                       <div className="pl-5">
-                        <p style={sectionTitle}>Dollars Saved vs.</p>
+                        <p style={sectionTitle}>Saved compared with</p>
                         <div className="flex gap-5">
                           {providers.map((p) => {
                             const cost = (inTok / 1e6) * p.inPer1M + (outTok / 1e6) * p.outPer1M;
@@ -3935,9 +3983,6 @@ export function AgentsPage() {
             <Plus size={15} /> New Agent
           </button>
         </div>
-        <p className="text-sm mt-2 max-w-2xl" style={{ color: 'var(--color-text-secondary)' }}>
-          Long-running autonomous agents that can monitor sources, run tasks on a schedule, and message you through connected channels.
-        </p>
       </header>
 
       {agentManagerAvailable === false && (
@@ -3987,7 +4032,6 @@ export function AgentsPage() {
           <p className="mb-2 font-medium" style={{ color: 'var(--color-text-secondary)' }}>
             No agents yet
           </p>
-          <p className="text-sm mb-6">Create your first agent to get started with autonomous task management.</p>
           <button
             onClick={() => agentManagerAvailable && setShowWizard(true)}
             disabled={agentManagerAvailable === false}
@@ -3997,7 +4041,7 @@ export function AgentsPage() {
               color: agentManagerAvailable === false ? 'var(--color-text-tertiary)' : 'var(--color-on-accent)',
             }}
           >
-            <Plus size={15} /> Launch your first agent
+            <Plus size={15} /> New Agent
           </button>
         </div>
       )}

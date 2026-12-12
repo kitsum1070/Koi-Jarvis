@@ -24,3 +24,17 @@ def test_default_num_ctx_when_omitted(monkeypatch) -> None:  # noqa: ANN001
     )
     assert opts["num_ctx"] == 24576
     assert "num_gpu" not in opts
+
+
+def test_keep_alive_values() -> None:
+    from openjarvis.engine.ollama import _keep_alive_value
+
+    assert _keep_alive_value(None) is None
+    assert _keep_alive_value("") is None
+    assert _keep_alive_value("  ") is None
+    # A bare number in a string would be rejected by Ollama as a duration
+    # without a unit, so it is sent as a number.
+    assert _keep_alive_value("-1") == -1
+    assert _keep_alive_value(-1) == -1
+    assert _keep_alive_value(0) == 0
+    assert _keep_alive_value("30m") == "30m"

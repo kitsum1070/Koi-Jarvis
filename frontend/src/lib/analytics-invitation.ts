@@ -3,17 +3,15 @@ import { fetchAnalyticsIdentity } from './analytics';
 const ANALYTICS_SEEN_KEY = 'openjarvis-analytics-choice-seen';
 
 interface AnalyticsInvitation {
-  ready: boolean;
   sharingModalSeen: boolean;
   open: () => void;
   markSharingModalSeen: () => void;
 }
 
-/** Offer the sharing dialog only after the app can actually display it. */
+/** Offer the sharing dialog to a new user, or to an existing user who never chose. */
 export function offerAnalyticsChoice({
-  ready, sharingModalSeen, open, markSharingModalSeen,
+  sharingModalSeen, open, markSharingModalSeen,
 }: AnalyticsInvitation): (() => void) | undefined {
-  if (!ready) return;
   if (!sharingModalSeen) {
     open();
     markSharingModalSeen();

@@ -59,7 +59,7 @@ sources = ["weather", "hackernews", "news_rss"]
 ```bash
 # Google (one flow covers Gmail, Calendar, Tasks, Contacts, Drive)
 jarvis connect gdrive
-# Paste: <client_id>:<client_secret> — browser opens automatically
+# Paste: <client_id>:<client_secret>, then the browser opens
 
 # Oura Ring (personal access token)
 jarvis connect oura
@@ -72,16 +72,16 @@ jarvis connect spotify
 jarvis connect strava
 ```
 
-For Weather, GitHub, and News — save credential files directly:
+For Weather, GitHub and News, save credential files directly:
 
 ```bash
-# Weather (OpenWeatherMap — free at https://openweathermap.org/api)
+# Weather (OpenWeatherMap, free at https://openweathermap.org/api)
 echo '{"api_key": "YOUR_KEY", "location": "San Francisco,CA,US"}' > ~/.openjarvis/connectors/weather.json
 
 # GitHub notifications (token from https://github.com/settings/tokens)
 echo '{"token": "ghp_YOUR_TOKEN"}' > ~/.openjarvis/connectors/github.json
 
-# News RSS (no auth needed — configure your feeds)
+# News RSS (no auth needed; list your feeds)
 cat > ~/.openjarvis/connectors/news_rss.json << 'EOF'
 {"feeds": [
   {"name": "Arxiv CS.AI", "url": "https://rss.arxiv.org/rss/cs.AI"},
@@ -130,7 +130,7 @@ jarvis digest --schedule       # Show current schedule
 
 ## Saying "Good morning"
 
-When chatting with Jarvis (via CLI, desktop, or browser), saying "Good morning" or "morning digest" automatically triggers the digest — no need to use the `digest` command explicitly.
+When chatting with Jarvis (CLI, desktop or browser), saying "Good morning" or "morning digest" starts the digest without the `digest` command.
 
 ## Configuration Reference
 
@@ -148,7 +148,7 @@ The `sections` list controls what the digest covers, in order of priority:
 
 ### TTS Voices
 
-**Cartesia** (recommended — natural, expressive):
+**Cartesia** (recommended, natural and expressive):
 | Voice | ID | Description |
 |-------|----|-------------|
 | Alistair | `c8f7835e-28a3-4f0c-80d7-c1302ac62aae` | Sophisticated British male |
@@ -193,26 +193,26 @@ The digest is also available via the FastAPI server:
 ```bash
 jarvis serve  # Start the server
 
-# GET  /api/digest           — Get today's digest text
-# GET  /api/digest/audio     — Stream the digest audio (MP3)
-# POST /api/digest/generate  — Force re-generation
-# GET  /api/digest/history   — Past digests
-# GET  /api/digest/schedule  — Current schedule config
-# POST /api/digest/schedule  — Update schedule {"enabled": true, "cron": "0 6 * * *"}
+# GET  /api/digest           Get today's digest text
+# GET  /api/digest/audio     Stream the digest audio (MP3)
+# POST /api/digest/generate  Force re-generation
+# GET  /api/digest/history   Past digests
+# GET  /api/digest/schedule  Current schedule config
+# POST /api/digest/schedule  Update schedule {"enabled": true, "cron": "0 6 * * *"}
 ```
 
 ## Frontend
 
-The desktop and browser apps show an inline audio player when a digest is generated. The "Connect" buttons in the setup wizard handle OAuth flows automatically — click to connect, authorize in the browser popup, done.
+The desktop and browser apps show an inline audio player when a digest is generated. The **Connect** buttons in the setup wizard open the sign-in in a browser popup.
 
 ## Troubleshooting
 
-**"No digest for today"** — Run `jarvis digest --fresh` to generate one.
+**"No digest for today"**: run `jarvis digest --fresh` to generate one.
 
-**Empty sections** — Check connector status with `jarvis connect --list`. Ensure tokens haven't expired (Google/Spotify tokens expire after 1 hour and are auto-refreshed on next use).
+**Empty sections**: check connector status with `jarvis connect --list`. Ensure tokens haven't expired (Google/Spotify tokens expire after 1 hour and are auto-refreshed on next use).
 
-**Weather not working** — OpenWeatherMap API keys can take up to 2 hours to activate after creation. Use the format `City,State,Country` (e.g., `Palo Alto,CA,US`).
+**Weather not working**: OpenWeatherMap API keys can take up to 2 hours to activate after creation. Use the format `City,State,Country` (e.g., `Palo Alto,CA,US`).
 
-**GitHub 403** — Your personal access token needs the `notifications` permission under Account permissions (not Repository permissions).
+**GitHub 403**: your personal access token needs the `notifications` permission under Account permissions (not Repository permissions).
 
-**Audio not playing** — Ensure `CARTESIA_API_KEY` or `OPENAI_API_KEY` is set. Check credits at https://play.cartesia.ai or https://platform.openai.com.
+**Audio not playing**: ensure `CARTESIA_API_KEY` or `OPENAI_API_KEY` is set. Check credits at https://play.cartesia.ai or https://platform.openai.com.

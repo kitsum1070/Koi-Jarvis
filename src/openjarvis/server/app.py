@@ -24,6 +24,7 @@ from openjarvis.server.comparison import comparison_router
 from openjarvis.server.connectors_router import create_connectors_router
 from openjarvis.server.dashboard import dashboard_router
 from openjarvis.server.digest_routes import create_digest_router
+from openjarvis.server.origin_guard import LocalRequestGuard, hosts_from_env
 from openjarvis.server.research_router import router as research_router
 from openjarvis.server.routes import router
 from openjarvis.server.upload_router import router as upload_router
@@ -31,102 +32,6 @@ from openjarvis.server.upload_router import router as upload_router
 logger = logging.getLogger(__name__)
 _MANAGED_SHUTDOWN_GRACE_SECONDS = 0.25
 _MANAGED_SHUTDOWN_DRAIN_SECONDS = 10.0
-
-
-def _restore_sendblue_bindings(app: FastAPI) -> None:
-    """Restore SendBlue channel bindings from the database on startup.
-
-    If a SendBlue binding was created via the Messaging tab and the server
-    restarts, this ensures the ChannelBridge + DeepResearchAgent are wired
-    up so incoming webhooks continue to work.
-    """
-    try:
-        mgr = getattr(app.state, "agent_manager", None)
-        if mgr is None:
-            return
-
-        # Check all agents for sendblue bindings
-        for agent in mgr.list_agents():
-            agent_id = agent.get("id", agent.get("agent_id", ""))
-            bindings = mgr.list_channel_bindings(agent_id)
-            for b in bindings:
-                if b.get("channel_type") != "sendblue":
-                    continue
-                config = b.get("config", {})
-                api_key_id = config.get("api_key_id", "")
-                api_secret_key = config.get("api_secret_key", "")
-                from_number = config.get("from_number", "")
-                if not api_key_id or not api_secret_key:
-                    continue
-
-                from openjarvis.channels.sendblue import SendBlueChannel
-
-                sb = SendBlueChannel(
-                    api_key_id=api_key_id,
-                    api_secret_key=api_secret_key,
-                    from_number=from_number,
-                )
-                sb.connect()
-                app.state.sendblue_channel = sb
-
-                # Create ChannelBridge if none exists
-                bridge = getattr(app.state, "channel_bridge", None)
-                if bridge and hasattr(bridge, "_channels"):
-                    bridge._channels["sendblue"] = sb
-                else:
-                    from openjarvis.server.channel_bridge import ChannelBridge
-                    from openjarvis.server.session_store import SessionStore
-
-                    session_store = SessionStore()
-                    engine = getattr(app.state, "engine", None)
-                    dr_agent = None
-                    if engine:
-                        from openjarvis.server.agent_manager_routes import (
-                            _build_deep_research_tools,
-                        )
-
-                        tools = _build_deep_research_tools(engine=engine, model="")
-                        if tools:
-                            from openjarvis.agents.deep_research import (
-                                DeepResearchAgent,
-                            )
-
-                            model_name = getattr(app.state, "model", "") or getattr(
-                                engine, "_model", ""
-                            )
-                            dr_agent = DeepResearchAgent(
-                                engine=engine,
-                                model=model_name,
-                                tools=tools,
-                                bus=getattr(app.state, "bus", None),
-                                capability_policy=getattr(
-                                    app.state, "capability_policy", None
-                                ),
-                                rate_limiter=getattr(app.state, "rate_limiter", None),
-                                agent_id=agent_id,
-                            )
-
-                    bus = getattr(app.state, "bus", None)
-                    if bus is None:
-                        from openjarvis.core.events import EventBus
-
-                        bus = EventBus()
-
-                    app.state.channel_bridge = ChannelBridge(
-                        channels={"sendblue": sb},
-                        session_store=session_store,
-                        bus=bus,
-                        agent_manager=mgr,
-                        deep_research_agent=dr_agent,
-                    )
-
-                logger.info(
-                    "Restored SendBlue channel binding: %s",
-                    from_number,
-                )
-                return  # Only need one SendBlue binding
-    except Exception as exc:
-        logger.debug("SendBlue binding restore skipped: %s", exc)
 
 
 # No-cache headers applied to static file responses
@@ -156,6 +61,15 @@ class _NoCacheStaticFiles(StaticFiles):
         await super().__call__(scope, receive, _send_with_headers)
 
 
+def _str_list(value: object) -> list[str]:
+    """Read a config list that may also be written as a comma-separated string."""
+    if isinstance(value, str):
+        value = value.split(",")
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+
+
 def create_app(
     engine,
     model: str,
@@ -180,6 +94,7 @@ def create_app(
     api_key: str = "",
     webhook_config: dict | None = None,
     cors_origins: list[str] | None = None,
+    bind_host: str = "",
 ) -> FastAPI:
     """Create and configure the FastAPI application.
 
@@ -197,6 +112,9 @@ def create_app(
         Optional channel bridge for multi-platform messaging.
     config:
         Optional JarvisConfig for other settings.
+    bind_host:
+        Address the server listens on. When it is a host name, requests
+        naming it in their Host header are accepted (see ``origin_guard``).
     """
     original_engine = engine
     security_enabled = config is not None and getattr(
@@ -270,17 +188,18 @@ def create_app(
             "http://127.0.0.1:5173",
             "http://localhost:5174",
             "http://127.0.0.1:5174",
-            # Tauri 2 production webview origins:
-            #   macOS / Linux / iOS  -> tauri://localhost
-            #   Windows / Android    -> http://tauri.localhost (default),
-            #                           https://tauri.localhost when
-            #                           windows.useHttpsScheme is enabled
-            "tauri://localhost",
-            "http://tauri.localhost",
-            "https://tauri.localhost",
         ]
-    # Defense in depth: a literal "*" with credentials is unsafe. Refuse it.
-    _origins = [o for o in _origins if o != "*"]
+    server_cfg = getattr(config, "server", None)
+    _origins = [*_origins, *_str_list(getattr(server_cfg, "extra_origins", None))]
+    # Defence in depth: a literal "*" with credentials is unsafe, and "null"
+    # is the origin of any sandboxed iframe or file:// page. Refuse both.
+    _origins = list(dict.fromkeys(o for o in _origins if o not in ("*", "null")))
+    # Host names accepted besides localhost and IP addresses (origin_guard).
+    _hosts = [
+        *_str_list([bind_host, getattr(server_cfg, "host", None)]),
+        *_str_list(getattr(server_cfg, "allowed_hosts", None)),
+        *hosts_from_env(),
+    ]
     # Store dependencies in app state
     app.state.engine = engine
     app.state.model = model
@@ -484,8 +403,49 @@ def create_app(
     app.include_router(analytics_router)
     include_all_routes(app)
 
-    # Restore SendBlue channel bindings from database on startup
-    _restore_sendblue_bindings(app)
+    # Word lookup and reply translation for the dashboard and the buddy.
+    try:
+        from openjarvis.server.translate_routes import router as translate_router
+
+        app.include_router(translate_router)
+    except Exception:
+        logger.debug("Translation routes not available", exc_info=True)
+
+    # Desktop buddy: music, Voice Clip and start page actions without a chat turn.
+    try:
+        from openjarvis.server.buddy_routes import router as buddy_router
+
+        app.include_router(buddy_router)
+    except Exception:
+        logger.debug("Desktop buddy routes not available", exc_info=True)
+
+    # Synced lyrics for whatever plays on this PC (streamed to the desktop buddy).
+    # The service starts its reader only while a client wants lyrics.
+    try:
+        from openjarvis.server.lyrics_routes import router as lyrics_router
+
+        app.include_router(lyrics_router)
+
+        @app.on_event("shutdown")
+        async def _shutdown_lyrics() -> None:
+            from openjarvis.lyrics.service import shutdown_service
+
+            shutdown_service()
+    except Exception:
+        logger.debug("Lyrics routes not available", exc_info=True)
+
+    # IG Digest reel collection.
+    try:
+        from openjarvis.server.igdigest_routes import create_igdigest_router
+
+        app.include_router(create_igdigest_router())
+    except Exception:
+        logger.debug("IG Digest routes not available", exc_info=True)
+
+    # Restore every saved channel binding on start-up, in the background
+    from openjarvis.server.channel_restore import install_channel_runtime
+
+    install_channel_runtime(app)
 
     # Add security headers middleware
     try:
@@ -506,7 +466,7 @@ def create_app(
         except Exception as exc:
             logger.debug("Auth middleware init skipped: %s", exc)
 
-    # Register CORS last so it is the outermost middleware. In addition to
+    # Register CORS outside the auth and header layers. In addition to
     # handling preflights, this ensures browser clients can read 401 responses
     # produced directly by AuthMiddleware instead of seeing an opaque CORS
     # network error.
@@ -516,6 +476,12 @@ def create_app(
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+    )
+    # Outermost: refuse DNS-rebinding Host headers, and WebSockets or writes
+    # sent by pages outside the allowed origins, before anything else runs.
+    # CORS alone only hides the reply; the handler would still run.
+    app.add_middleware(
+        LocalRequestGuard, allowed_origins=_origins, allowed_hosts=_hosts
     )
 
     # Mount webhook routes (always — SendBlue may be configured dynamically)

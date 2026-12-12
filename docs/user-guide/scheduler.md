@@ -2,8 +2,13 @@
 
 The task scheduler lets you run agent queries automatically on a schedule -- once at a future time, on a recurring interval, or via a cron expression. Scheduled tasks are persisted in SQLite so they survive process restarts, and execution is handled by a background daemon thread that polls for due tasks every 60 seconds.
 
-!!! note "Optional component"
-    The scheduler is a standalone module (`openjarvis.scheduler`). It is not wired into the default `Jarvis` / `JarvisSystem` startup. You enable it explicitly via `SystemBuilder` or by starting the CLI daemon with `jarvis scheduler start`.
+!!! note "Tasks run only while a scheduler process is up"
+    Creating a task stores it in the scheduler database (`~/.openjarvis/scheduler.db`). Tasks are executed by whichever of these is running:
+
+    - `jarvis serve`, when `[scheduler] enabled = true` is set in `config.toml`. Use this if you already keep the server running.
+    - `jarvis scheduler start`, a foreground process for machines that do not run the server.
+
+    Running both at once is safe: a lease in the database lets only one of them execute tasks, and the other takes over within about 90 seconds if the first one stops.
 
 ---
 
@@ -30,7 +35,16 @@ The `jarvis scheduler` subcommand group manages tasks and the daemon from the te
 jarvis scheduler start
 ```
 
-Starts the background polling daemon. The daemon runs in the foreground until interrupted (++ctrl+c++). In production, run it under systemd or launchd (see [Deployment](../deployment/systemd.md)).
+Runs scheduled tasks and operator ticks in the foreground until you press ++ctrl+c++. It builds the full system (engine, tools, memory), so tasks really run rather than being logged as dry runs. `--poll-interval` overrides `[scheduler] poll_interval`. On Linux you can run it as a service (see [Deployment](../deployment/systemd.md)).
+
+To run tasks from `jarvis serve` instead, add this to `config.toml`:
+
+```toml
+[scheduler]
+enabled = true
+```
+
+Tasks and activated operators are stored in the database, so they resume after a restart. A task whose run time passed while no scheduler was running runs once when a scheduler starts again, not once for every missed occurrence, and its next run is calculated from that moment.
 
 ### Create a task
 

@@ -1,27 +1,8 @@
 import { useState, useEffect, useCallback } from 'react';
 import { GitBranch, Clock, ChevronRight, ChevronDown } from 'lucide-react';
-
-interface TraceStepData {
-  model?: string;
-  tokens?: number;
-  tool?: string;
-  input?: string;
-  output?: string;
-  [key: string]: unknown;
-}
-
-interface TraceStep {
-  step_type: string;
-  duration_ms: number;
-  data: TraceStepData;
-}
-
-interface TraceSummary {
-  id: string;
-  query: string;
-  steps: TraceStep[];
-  created_at: string;
-}
+import { handleListArrows, LIST_ITEM_ATTR } from '../../lib/keyboard-nav';
+import { formatMs, stepEntries, stepMs, traceMs, type TraceStep, type TraceSummary } from '../../lib/trace-format';
+import { apiFetch } from '../../lib/api';
 
 const STEP_COLORS: Record<string, string> = {
   route: 'var(--color-accent)',
@@ -45,11 +26,13 @@ function StepBadge({ type }: { type: string }) {
 }
 
 function TraceCard({ trace, isActive, onClick }: { trace: TraceSummary; isActive: boolean; onClick: () => void }) {
-  const totalMs = trace.steps.reduce((sum, s) => sum + s.duration_ms, 0);
+  const totalMs = traceMs(trace);
 
   return (
     <button
       onClick={onClick}
+      aria-pressed={isActive}
+      {...{ [LIST_ITEM_ATTR]: '' }}
       className="w-full text-left p-3 rounded-lg transition-colors cursor-pointer"
       style={{
         background: isActive ? 'var(--color-bg-tertiary)' : 'transparent',
@@ -64,7 +47,7 @@ function TraceCard({ trace, isActive, onClick }: { trace: TraceSummary; isActive
       <div className="flex items-center gap-2 text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>
         <span>{trace.steps.length} steps</span>
         <span>&middot;</span>
-        <span>{totalMs.toFixed(0)}ms</span>
+        <span>{formatMs(totalMs)}</span>
         <span>&middot;</span>
         <span>{new Date(trace.created_at).toLocaleTimeString()}</span>
       </div>
@@ -74,7 +57,7 @@ function TraceCard({ trace, isActive, onClick }: { trace: TraceSummary; isActive
 
 function StepDetail({ step, index }: { step: TraceStep; index: number }) {
   const [expanded, setExpanded] = useState(false);
-  const dataEntries = Object.entries(step.data).filter(([_, v]) => v != null);
+  const dataEntries = stepEntries(step);
 
   return (
     <div
@@ -83,6 +66,7 @@ function StepDetail({ step, index }: { step: TraceStep; index: number }) {
     >
       <button
         onClick={() => setExpanded(!expanded)}
+        aria-expanded={expanded}
         className="flex items-center gap-2 w-full px-3 py-2 text-sm transition-colors cursor-pointer"
         style={{ background: 'var(--color-bg-secondary)' }}
         onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--color-bg-tertiary)')}
@@ -96,7 +80,7 @@ function StepDetail({ step, index }: { step: TraceStep; index: number }) {
         <span className="flex-1" />
         <span className="text-xs font-mono flex items-center gap-1" style={{ color: 'var(--color-text-tertiary)' }}>
           <Clock size={10} />
-          {step.duration_ms.toFixed(0)}ms
+          {formatMs(stepMs(step))}
         </span>
       </button>
       {expanded && dataEntries.length > 0 && (
@@ -124,8 +108,7 @@ export function TraceDebugger() {
 
   const fetchTraces = useCallback(async () => {
     try {
-      const base = import.meta.env.VITE_API_URL || '';
-      const res = await fetch(`${base}/v1/traces?limit=50`);
+      const res = await apiFetch('/v1/traces?limit=50');
       if (!res.ok) throw new Error();
       const data = await res.json();
       setTraces(data.traces || []);
@@ -146,7 +129,7 @@ export function TraceDebugger() {
       <div className="hud-panel p-6">
         <h3 className="hud-label flex items-center gap-2 mb-4">
           <GitBranch size={12} style={{ color: 'var(--color-accent)' }} />
-          Trace Debugger
+          Traces
         </h3>
         <div className="h-48 flex items-center justify-center text-sm" style={{ color: 'var(--color-text-tertiary)' }}>
           <span className="hud-mono">{error}</span>
@@ -159,17 +142,21 @@ export function TraceDebugger() {
     <div className="hud-panel p-6">
       <h3 className="hud-label flex items-center gap-2 mb-4">
         <GitBranch size={12} style={{ color: 'var(--color-accent)' }} />
-        Trace Debugger
+        Traces
       </h3>
 
       {traces.length === 0 ? (
         <div className="h-48 flex items-center justify-center text-sm" style={{ color: 'var(--color-text-tertiary)' }}>
-          No traces yet. Start making queries to see them here.
+          No traces yet.
         </div>
       ) : (
         <div className="flex gap-4 h-80">
           {/* Trace list */}
-          <div className="w-1/3 overflow-y-auto flex flex-col gap-1 pr-2" style={{ borderRight: '1px solid var(--color-border)' }}>
+          <div
+            className="w-1/3 overflow-y-auto flex flex-col gap-1 pr-2"
+            style={{ borderRight: '1px solid var(--color-border)' }}
+            onKeyDown={(e) => handleListArrows(e, `[${LIST_ITEM_ATTR}]`)}
+          >
             {traces.map((trace) => (
               <TraceCard
                 key={trace.id}

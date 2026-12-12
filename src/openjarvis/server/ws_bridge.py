@@ -28,6 +28,8 @@ _AGENT_EVENTS = {
     EventType.TOOL_CALL_END,
     EventType.INFERENCE_START,
     EventType.INFERENCE_END,
+    # A reminder came due; the desktop buddy shows it in a speech bubble.
+    EventType.REMINDER_DUE,
 }
 
 

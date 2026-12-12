@@ -71,7 +71,7 @@ function StarterCard({
       </div>
       <ArrowRight
         size={14}
-        className="shrink-0 opacity-0 group-hover:opacity-100 transition-opacity"
+        className="shrink-0 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity"
         style={{ color: 'var(--color-text-tertiary)' }}
       />
     </button>
@@ -112,9 +112,8 @@ export function ReadyScreen({
         </h2>
         <p className="text-sm max-w-sm" style={{ color: 'var(--color-text-secondary)' }}>
           {connectedCards.length > 0
-            ? `Connected ${connectedCards.length} source${connectedCards.length !== 1 ? 's' : ''}: ${connectedCards.map((c) => c!.display_name).join(', ')}.`
-            : 'Your personal AI is ready to help.'}
-          {' '}Ask anything about your work and life.
+            ? `Connected ${connectedCards.length} source${connectedCards.length !== 1 ? 's' : ''}: ${connectedCards.map((c) => c!.display_name).join(', ')}. Ask anything about your work and life.`
+            : 'No sources connected yet. You can add them later in Data Sources.'}
         </p>
       </div>
 

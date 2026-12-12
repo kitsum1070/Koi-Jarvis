@@ -4,7 +4,6 @@ import {
   Activity,
   Thermometer,
   DollarSign,
-  TrendingDown,
   Cloud,
   HardDrive,
   Hash,
@@ -13,7 +12,7 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { useAppStore } from '../../lib/store';
-import { getBase } from '../../lib/api';
+import { apiFetch } from '../../lib/api';
 
 interface EnergyData {
   total_energy_j?: number;
@@ -45,10 +44,9 @@ export function SystemPanel() {
 
   const fetchData = useCallback(async () => {
     try {
-      const base = getBase();
       const [energyRes, telRes] = await Promise.allSettled([
-        fetch(`${base}/v1/telemetry/energy`).then((r) => (r.ok ? r.json() : null)),
-        fetch(`${base}/v1/telemetry/stats`).then((r) => (r.ok ? r.json() : null)),
+        apiFetch('/v1/telemetry/energy').then((r) => (r.ok ? r.json() : null)),
+        apiFetch('/v1/telemetry/stats').then((r) => (r.ok ? r.json() : null)),
       ]);
       if (energyRes.status === 'fulfilled' && energyRes.value) {
         setEnergy(energyRes.value as EnergyData);
@@ -85,9 +83,9 @@ export function SystemPanel() {
         borderLeft: '1px solid var(--color-border)',
       }}
     >
-      {/* Header */}
+      {/* Header. pr-14 keeps the close button clear of the fixed approvals bell. */}
       <div
-        className="flex items-center justify-between px-4 py-3 shrink-0"
+        className="flex items-center justify-between pl-4 pr-14 py-3 shrink-0"
         style={{ borderBottom: '1px solid var(--color-border)' }}
       >
         <span className="text-xs font-semibold tracking-wide uppercase" style={{ color: 'var(--color-text-secondary)' }}>
@@ -145,10 +143,10 @@ export function SystemPanel() {
         </section>
 
 
-        {/* Cost Comparison */}
+        {/* Savings compared with cloud models */}
         <section>
           <h4 className="text-[11px] font-medium uppercase tracking-wide mb-2" style={{ color: 'var(--color-text-tertiary)' }}>
-            Cost Comparison
+            Savings this session
           </h4>
 
           {/* Local */}
@@ -158,7 +156,7 @@ export function SystemPanel() {
           >
             <HardDrive size={14} style={{ color: 'var(--color-accent)' }} />
             <div className="flex-1 min-w-0">
-              <div className="text-xs font-medium truncate" style={{ color: 'var(--color-text)' }}>Local</div>
+              <div className="text-xs font-medium truncate" style={{ color: 'var(--color-text)' }}>Your cost on this PC</div>
             </div>
             <div className="text-sm font-semibold" style={{ color: 'var(--color-success)' }}>
               ${(savings?.local_cost ?? 0).toFixed(4)}
@@ -169,7 +167,7 @@ export function SystemPanel() {
           <div className="flex flex-col gap-1.5">
             {CLOUD_PRICING.map((provider) => {
               const cost = (promptK * provider.input) / 1000 + (completionK * provider.output) / 1000;
-              const saved = cost - (savings?.local_cost ?? 0);
+              const saved = Math.max(cost - (savings?.local_cost ?? 0), 0);
               return (
                 <div
                   key={provider.name}
@@ -191,22 +189,17 @@ export function SystemPanel() {
                       {provider.name}
                     </div>
                   </div>
-                  <div className="text-right shrink-0">
-                    <div className="text-xs font-mono" style={{ color: 'var(--color-text)' }}>
-                      ${cost.toFixed(4)}
-                    </div>
-                    {saved > 0.0001 && (
-                      <div className="text-[9px] flex items-center gap-0.5 justify-end" style={{ color: 'var(--color-success)' }}>
-                        <TrendingDown size={8} />
-                        ${saved.toFixed(4)}
-                      </div>
-                    )}
+                  <div className="text-right shrink-0 text-xs" style={{ color: 'var(--color-success)' }}>
+                    <span className="font-mono">${saved.toFixed(4)}</span> saved
                   </div>
                 </div>
               );
             })}
           </div>
 
+          <p className="text-[10px] leading-snug mt-2 px-1" style={{ color: 'var(--color-text-tertiary)' }}>
+            Based on each model's list price for this session's tokens. Electricity isn't counted.
+          </p>
 
         </section>
 

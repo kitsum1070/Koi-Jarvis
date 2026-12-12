@@ -12,6 +12,7 @@ import { ResearchTimeline } from './ResearchTimeline';
 import { rehypeCitations } from '../../lib/rehype-citations';
 import { XRayFooter } from './XRayFooter';
 import { SpeakMessageButton } from './SpeakMessageButton';
+import { MessageTranslation, TranslateMessageButton, useMessageTranslation } from './MessageTranslation';
 import type { ChatMessage } from '../../types';
 import { stripThinkTags } from '../../lib/message-text';
 
@@ -87,9 +88,10 @@ function CopyMessageButton({ content }: { content: string }) {
   return (
     <button
       onClick={handleCopy}
-      className="p-1 rounded opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+      className="p-1 rounded opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
       style={{ color: 'var(--color-text-tertiary)' }}
       title="Copy message"
+      aria-label={copied ? 'Copied' : 'Copy message'}
     >
       {copied ? <Check size={14} /> : <Copy size={14} />}
     </button>
@@ -116,6 +118,10 @@ export function MessageBubble({ message, isLive = false }: Props) {
     if (sourcesMap.size > 0) base.push([rehypeCitations, { sources: sourcesMap }]);
     return base;
   }, [sourcesMap]);
+
+  const [translationOpen, setTranslationOpen] = useState(false);
+  const translation = useMessageTranslation(isUser || isLive ? '' : cleanContent, translationOpen);
+  const translationId = `translation-${message.id}`;
 
   if (isUser) {
     return (
@@ -174,11 +180,35 @@ export function MessageBubble({ message, isLive = false }: Props) {
         </div>
       )}
 
-      {/* Footer: copy + read aloud + x-ray */}
+      {translationOpen && translation && (
+        <MessageTranslation
+          id={translationId}
+          state={translation}
+          onClose={() => setTranslationOpen(false)}
+          render={(markdown) => (
+            <ReactMarkdown
+              remarkPlugins={[remarkGfm, remarkMath]}
+              rehypePlugins={[[rehypeHighlight, { detect: true }], rehypeKatex]}
+              components={{ pre: CodeBlockPre }}
+            >
+              {markdown}
+            </ReactMarkdown>
+          )}
+        />
+      )}
+
+      {/* Footer: copy + read aloud + translate + x-ray */}
       <div className="flex items-center gap-2 mt-1.5">
         <CopyMessageButton content={cleanContent} />
         {!isUser && !isLive && (
           <SpeakMessageButton messageId={message.id} content={cleanContent} />
+        )}
+        {!isUser && !isLive && cleanContent && (
+          <TranslateMessageButton
+            open={translationOpen}
+            onToggle={() => setTranslationOpen((v) => !v)}
+            controls={translationId}
+          />
         )}
       </div>
       <XRayFooter

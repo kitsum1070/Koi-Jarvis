@@ -5,13 +5,15 @@ version = "0.1.0"
 description = "Monitors topics, gathers information, maintains knowledge base."
 author = "openjarvis"
 metrics = ["articles_found", "summaries_generated"]
+# Allow-list of capabilities this operator's tool calls may use.
+required_capabilities = ["network:fetch", "memory:read", "memory:write"]
 
 [operator.schedule]
 type = "interval"
 value = "1800"
 
 [operator.agent]
-tools = ["web_search", "memory_store", "memory_retrieve", "memory_search", "think"]
+tools = ["web_search", "memory_store", "memory_retrieve", "memory_search", "think", "record_metric"]
 max_turns = 20
 temperature = 0.3
 system_prompt = """
@@ -40,4 +42,9 @@ new findings stored, and topics still needing attention.
 
 Store your updated state with memory_store using key "operator:researcher:state"
 as a JSON object with: last_run, articles_processed, topics_status.
+
+### Metrics
+Before finishing, call record_metric with name "articles_found" and the number
+of new articles found this tick, and with name "summaries_generated" and the
+number of summaries you wrote.
 """

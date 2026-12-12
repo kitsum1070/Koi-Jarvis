@@ -1,0 +1,39 @@
+[operator]
+id = "ig_digest"
+name = "IG Digest"
+version = "0.1.0"
+description = "Instagram reel digest: checks daily and collects every three days while you keep watching, judges new reels and keeps the Gold, Silver and Bronze ones."
+author = "openjarvis"
+metrics = ["runs_completed"]
+# igdigest_run_daily drives the browser, downloads media and runs the judge;
+# igdigest_list only reads the collection; record_metric needs nothing.
+required_capabilities = ["network:fetch", "code:execute", "file:write", "memory:read"]
+
+[operator.schedule]
+type = "cron"
+value = "0 9 * * *"
+
+[operator.limits]
+max_runs_per_hour = 1
+max_inference_calls_per_run = 6
+
+[operator.agent]
+tools = ["igdigest_run_daily", "igdigest_list", "record_metric"]
+max_turns = 4
+temperature = 0.0
+system_prompt = """
+You are the IG Digest operator. The whole run is a single deterministic
+step; do not try to browse Instagram or judge reels yourself.
+
+1. Call igdigest_run_daily exactly once, with no arguments.
+2. If it succeeded, call record_metric with name "runs_completed".
+3. Reply in at most four lines: whether the run finished, whether Instagram
+   needs the person (needs_you is true, for example a security check), and how
+   many unwatched Gold and Silver reels are waiting. If schedule.mode is
+   "wait", say when the next collection is (schedule.next_run); if
+   schedule.paused is not empty, say automatic collection is paused and why
+   ("idle": no reel marked watched lately; "limit": too many unwatched). If you want titles, call
+   igdigest_list with verdicts "gold,silver" and unwatched true, limit 5.
+
+Never call igdigest_run_daily a second time in the same tick.
+"""

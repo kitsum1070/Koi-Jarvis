@@ -994,6 +994,11 @@ speech_router = APIRouter(prefix="/v1/speech", tags=["speech"])
 async def transcribe_speech(request: Request):
     """Transcribe uploaded audio to text."""
     backend = getattr(request.app.state, "speech_backend", None)
+    if backend is None and getattr(request.app.state, "speech_loading", False):
+        raise HTTPException(
+            status_code=503,
+            detail="Speech recognition is still loading. Try again in a moment.",
+        )
     if backend is None:
         raise HTTPException(status_code=501, detail="Speech backend not configured")
 
@@ -1035,6 +1040,14 @@ async def transcribe_speech(request: Request):
 async def speech_health(request: Request):
     """Check if a speech backend is available."""
     backend = getattr(request.app.state, "speech_backend", None)
+    if backend is None and getattr(request.app.state, "speech_loading", False):
+        # The server loads speech recognition after it starts (see
+        # ``jarvis serve``); clients should ask again shortly.
+        return {
+            "available": False,
+            "loading": True,
+            "reason": "Speech recognition is still loading",
+        }
     if backend is None:
         return {"available": False, "reason": "No speech backend configured"}
     try:

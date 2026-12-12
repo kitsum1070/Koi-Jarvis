@@ -59,6 +59,23 @@ export function AudioPlayer({ src }: AudioPlayerProps) {
     el.currentTime = pct * duration;
   };
 
+  // The bar is a slider: arrows step 5 seconds, Page Up and Down 30, Home and End jump.
+  const seekByKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const el = audioRef.current;
+    if (!el || !duration) return;
+    const steps: Record<string, number> = {
+      ArrowRight: 5, ArrowUp: 5, ArrowLeft: -5, ArrowDown: -5, PageUp: 30, PageDown: -30,
+    };
+    let next: number | null = null;
+    if (e.key in steps) next = el.currentTime + steps[e.key];
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = duration;
+    if (next === null) return;
+    e.preventDefault();
+    el.currentTime = Math.min(duration, Math.max(0, next));
+    setCurrentTime(el.currentTime);
+  };
+
   return (
     <div
       className="flex items-center gap-3 px-4 py-3 rounded-xl mb-3"
@@ -71,6 +88,7 @@ export function AudioPlayer({ src }: AudioPlayerProps) {
 
       <button
         onClick={toggle}
+        aria-label={playing ? 'Pause' : 'Play'}
         className="flex items-center justify-center w-9 h-9 rounded-full transition-colors shrink-0"
         style={{
           background: 'var(--color-accent)',
@@ -93,9 +111,17 @@ export function AudioPlayer({ src }: AudioPlayerProps) {
         </div>
 
         <div
+          role="slider"
+          tabIndex={0}
+          aria-label="Playback position"
+          aria-valuemin={0}
+          aria-valuemax={Math.round(duration) || 0}
+          aria-valuenow={Math.round(currentTime)}
+          aria-valuetext={`${formatTime(currentTime)} of ${duration > 0 ? formatTime(duration) : 'unknown length'}`}
           className="h-1.5 rounded-full cursor-pointer"
           style={{ background: 'var(--color-bg-tertiary)' }}
           onClick={seek}
+          onKeyDown={seekByKey}
         >
           <div
             className="h-full rounded-full transition-all"

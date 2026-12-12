@@ -350,6 +350,61 @@ class TestCheckpoints:
         assert manager.get_agent(agent["id"])["status"] == "idle"
 
 
+@pytest.fixture
+def frozen_clock(monkeypatch):
+    """Give every manager write the same created_at.
+
+    Windows clocks tick every ~16 ms, so rows written back to back often
+    share a timestamp; freezing the clock makes that case deterministic.
+    """
+    from types import SimpleNamespace
+
+    import openjarvis.agents.manager as manager_module
+
+    monkeypatch.setattr(manager_module, "time", SimpleNamespace(time=lambda: 1000.0))
+
+
+class TestSameTimestampOrder:
+    def test_latest_checkpoint_is_the_last_saved(self, manager, frozen_clock):
+        agent = manager.create_agent(name="test", agent_type="simple")
+        for i in range(4):
+            manager.save_checkpoint(agent["id"], f"tick-{i:03d}", {"v": i}, {})
+
+        latest = manager.get_latest_checkpoint(agent["id"])
+        assert latest["tick_id"] == "tick-003"
+        assert manager.recover_agent(agent["id"])["tick_id"] == "tick-003"
+
+    def test_retention_keeps_the_newest_checkpoints(self, manager, frozen_clock):
+        agent = manager.create_agent(name="test", agent_type="simple")
+        for i in range(8):
+            manager.save_checkpoint(agent["id"], f"tick-{i:03d}", {"v": i}, {})
+
+        ticks = [c["tick_id"] for c in manager.list_checkpoints(agent["id"])]
+        assert ticks == ["tick-007", "tick-006", "tick-005", "tick-004", "tick-003"]
+
+    def test_pending_messages_keep_send_order(self, manager, frozen_clock):
+        agent = manager.create_agent(name="test", agent_type="simple")
+        for text in ["first", "second", "third", "fourth", "fifth"]:
+            manager.send_message(agent["id"], text, mode="queued")
+
+        pending = manager.get_pending_messages(agent["id"])
+        assert [m["content"] for m in pending] == [
+            "first",
+            "second",
+            "third",
+            "fourth",
+            "fifth",
+        ]
+        newest_first = manager.list_messages(agent["id"])
+        assert [m["content"] for m in newest_first] == [
+            "fifth",
+            "fourth",
+            "third",
+            "second",
+            "first",
+        ]
+
+
 class TestMessageQueue:
     def test_send_queued_message(self, manager):
         agent = manager.create_agent(name="test", agent_type="simple")

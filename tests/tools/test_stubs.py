@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
@@ -247,6 +248,16 @@ class TestToolExecutor:
         result = executor.execute(call)
         assert result.success is True
         assert result.content == "hi"
+        assert result.latency_seconds > 0
+
+    def test_latency_of_a_fast_tool_is_measured(self, monkeypatch):
+        # On Windows time.time() moves in 15.6 ms steps, so a fast tool timed
+        # with it shows 0.0. A frozen wall clock makes that case certain.
+        monkeypatch.setattr(time, "time", lambda: 1_700_000_000.0)
+        executor = ToolExecutor([_EchoTool()])
+        call = ToolCall(id="1", name="echo", arguments='{"text":"hi"}')
+        result = executor.execute(call)
+        assert result.success is True
         assert result.latency_seconds > 0
 
     def test_execute_unknown_tool(self):

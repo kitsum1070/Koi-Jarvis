@@ -135,5 +135,8 @@ class MultiEngine(InferenceEngine):
         for _key, engine in self._engines:
             engine.close()
 
+    def prepare(self, model: str) -> None:
+        self._engine_for(model).prepare(model)
+
 
 __all__ = ["MultiEngine"]

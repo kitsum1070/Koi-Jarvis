@@ -121,6 +121,7 @@ host = "http://localhost:30000"
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `host` | string | `http://localhost:11434` | Base URL for the Ollama API server. |
+| `keep_alive` | string or integer | Ollama's default (`5m`) | How long Ollama keeps a model loaded after a request, sent with every request: a duration such as `"30m"` or `"8h"`, seconds as a number, or `-1` to keep it until Ollama quits. Reloading a model can take 15 seconds or more. |
 
 **`[engine.vllm]`:**
 
@@ -456,6 +457,11 @@ workers = 1
 | `agent` | string | `"orchestrator"` | Agent to use for chat completion requests. |
 | `model` | string | `""` | Default model for the server. When empty, uses `intelligence.default_model` or the first available model. |
 | `workers` | int | `1` | Number of uvicorn worker processes. |
+| `cors_origins` | list | dashboard on ports 5173 and 5174 | Browser origins allowed to call the API. `OPENJARVIS_CORS_ORIGINS` (comma-separated) replaces it. |
+| `extra_origins` | list | `[]` | Origins added to `cors_origins` without restating its defaults. |
+| `allowed_hosts` | list | `[]` | Host names the server answers to besides `localhost`, IP addresses and `host`. `OPENJARVIS_ALLOWED_HOSTS` (comma-separated) adds more. |
+
+The server refuses, with `403`, any request whose `Host` header is a name it does not know (this stops DNS rebinding), and any WebSocket or `POST`/`PUT`/`PATCH`/`DELETE` request that a browser sent from a page outside `cors_origins` and `extra_origins`. Programs such as the CLI, the desktop buddy and Voice Clip send no `Origin` header and are not affected. If you reach the server through a LAN name or a reverse proxy, add that name to `allowed_hosts`.
 
 CLI options override config values:
 

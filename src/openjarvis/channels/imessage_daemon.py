@@ -109,11 +109,22 @@ def run_daemon(
     handler: Any = None,
     poll_interval: float = _POLL_INTERVAL,
     max_iterations: int = 0,
+    stop_event: Any = None,
 ) -> None:
-    """Run the iMessage polling daemon."""
+    """Run the iMessage polling daemon.
+
+    Run in the main thread of its own process, it writes a PID file and stops
+    on SIGTERM.  Run in a server thread, pass *stop_event* instead: signal
+    handlers can only be installed from the main thread, and a PID file would
+    name the server process itself.
+    """
+    import threading
+
+    in_main_thread = threading.current_thread() is threading.main_thread()
     pid_path = Path(_PID_FILE)
-    pid_path.parent.mkdir(parents=True, exist_ok=True)
-    pid_path.write_text(str(os.getpid()))
+    if in_main_thread:
+        pid_path.parent.mkdir(parents=True, exist_ok=True)
+        pid_path.write_text(str(os.getpid()))
 
     last_rowid = _get_max_rowid(db_path)
     logger.info(
@@ -128,11 +139,12 @@ def run_daemon(
         nonlocal running
         running = False
 
-    signal.signal(signal.SIGTERM, _stop)
-    signal.signal(signal.SIGINT, _stop)
+    if in_main_thread:
+        signal.signal(signal.SIGTERM, _stop)
+        signal.signal(signal.SIGINT, _stop)
 
     iterations = 0
-    while running:
+    while running and not (stop_event is not None and stop_event.is_set()):
         messages = poll_new_messages(
             db_path=db_path,
             last_rowid=last_rowid,
@@ -158,9 +170,12 @@ def run_daemon(
         iterations += 1
         if max_iterations and iterations >= max_iterations:
             break
-        time.sleep(poll_interval)
+        if stop_event is not None:
+            stop_event.wait(poll_interval)
+        else:
+            time.sleep(poll_interval)
 
-    if pid_path.exists():
+    if in_main_thread and pid_path.exists():
         pid_path.unlink()
     logger.info("iMessage daemon stopped")
 

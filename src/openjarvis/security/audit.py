@@ -313,13 +313,16 @@ class AuditLogger:
         else:
             # CAPABILITY_DENIED or RATE_LIMITED — both represent a blocked
             # tool call and share the same TOOL_BLOCKED category.
+            preview = f"tool={data.get('tool', '')} agent={data.get('agent_id', '')}"
+            if data.get("operator_id"):
+                preview += f" operator={data['operator_id']}"
+            if data.get("capability"):
+                preview += f" capability={data['capability']}"
             sec_event = SecurityEvent(
                 event_type=SecurityEventType.TOOL_BLOCKED,
                 timestamp=event.timestamp,
                 findings=[],
-                content_preview=(
-                    f"tool={data.get('tool', '')} agent={data.get('agent_id', '')}"
-                ),
+                content_preview=preview,
                 action_taken=event.event_type.value,
             )
         self.log(sec_event)

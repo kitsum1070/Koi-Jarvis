@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Bell, CheckCircle, ChevronDown, ChevronUp, Clock, XCircle } from 'lucide-react';
 import { approveAction, denyAction, fetchPendingApprovals } from '../lib/api';
 import type { PendingApproval } from '../lib/api';
+import { usePopover } from '../hooks/usePopover';
 
 const TIER_STYLES: Record<string, { label: string; color: string; bg: string }> = {
   trivial: { label: 'Trivial', color: 'var(--color-text-secondary)', bg: 'color-mix(in srgb, var(--color-text-secondary) 10%, transparent)' },
@@ -26,6 +27,10 @@ export function ApprovalBell() {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [processing, setProcessing] = useState<Record<string, boolean>>({});
   const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelId = useId();
+  const closePanel = useCallback(() => setOpen(false), []);
+  usePopover(containerRef, triggerRef, open, closePanel);
 
   const load = useCallback(async () => {
     try {
@@ -40,17 +45,6 @@ export function ApprovalBell() {
     const id = setInterval(load, 10000);
     return () => clearInterval(id);
   }, [load]);
-
-  useEffect(() => {
-    if (!open) return;
-    const handler = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
-  }, [open]);
 
   const handleApprove = async (id: string) => {
     setProcessing(p => ({ ...p, [id]: true }));
@@ -78,9 +72,13 @@ export function ApprovalBell() {
     <div ref={containerRef} className="fixed top-2 right-3 z-40">
       {/* Bell trigger */}
       <button
+        ref={triggerRef}
         onClick={() => setOpen(o => !o)}
         className="relative p-2 rounded-lg transition-colors cursor-pointer"
         title="Agent approvals"
+        aria-label={count > 0 ? `Agent approvals, ${count} pending` : 'Agent approvals'}
+        aria-expanded={open}
+        aria-controls={open ? panelId : undefined}
         style={{
           color: count > 0 ? 'var(--color-text)' : 'var(--color-text-secondary)',
           background: open
@@ -104,6 +102,9 @@ export function ApprovalBell() {
       {/* Dropdown */}
       {open && (
         <div
+          id={panelId}
+          role="region"
+          aria-label="Agent approvals"
           className="absolute right-0 top-full mt-1 rounded-xl shadow-2xl overflow-hidden flex flex-col"
           style={{
             width: '340px',
@@ -120,7 +121,7 @@ export function ApprovalBell() {
             <div className="flex items-center gap-2">
               <Bell size={13} style={{ color: 'var(--color-accent)' }} />
               <span className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>
-                Agent Approvals
+                Agent approvals
               </span>
             </div>
             {count > 0 && (

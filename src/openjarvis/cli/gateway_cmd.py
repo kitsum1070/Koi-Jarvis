@@ -10,7 +10,7 @@ import click
 
 @click.group()
 def gateway() -> None:
-    """Manage the OpenJarvis multi-channel gateway."""
+    """Manage the Koi-Jarvis multi-channel gateway."""
 
 
 @gateway.command()
@@ -54,7 +54,7 @@ def start(install: bool) -> None:
                 check=False,
             )
     else:
-        click.echo("Starting OpenJarvis gateway (foreground)...")
+        click.echo("Starting Koi-Jarvis gateway (foreground)...")
         click.echo("Gateway started. Press Ctrl+C to stop.")
 
 

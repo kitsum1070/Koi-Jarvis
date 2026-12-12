@@ -369,6 +369,10 @@ class OllamaEngineConfig:
     """Per-engine config for Ollama."""
 
     host: str = ""
+    # How long Ollama keeps a model loaded after a request, sent with every
+    # request: a duration such as "30m" or "2h", seconds as a number, or -1
+    # to keep it until Ollama quits. Empty uses Ollama's own default (5m).
+    keep_alive: str | int = ""
 
 
 @dataclass(slots=True)
@@ -1118,6 +1122,14 @@ class WeatherToolConfig:
 
 
 @dataclass(slots=True)
+class QuickListsToolConfig:
+    """Quick lists settings (tasks and named lists such as shopping)."""
+
+    timezone: str = "Europe/London"  # display only; times are stored in UTC
+    db_path: str = ""  # empty: quick_lists.db under the OpenJarvis data dir
+
+
+@dataclass(slots=True)
 class ToolsConfig:
     """Tools primitive settings — wraps storage and MCP configuration."""
 
@@ -1125,6 +1137,7 @@ class ToolsConfig:
     mcp: MCPConfig = field(default_factory=MCPConfig)
     browser: BrowserConfig = field(default_factory=BrowserConfig)
     weather: WeatherToolConfig = field(default_factory=WeatherToolConfig)
+    quick_lists: QuickListsToolConfig = field(default_factory=QuickListsToolConfig)
     enabled: str = ""  # comma-separated default tools
 
 
@@ -1140,10 +1153,10 @@ class AgentConfig:
     system_prompt_path: str = ""  # path to system prompt file (.txt, .md)
     context_from_memory: bool = True  # inject relevant memory context into prompts
     default_system_prompt: str = (
-        "You are OpenJarvis, a helpful AI assistant running locally on the "
+        "You are Koi-Jarvis, a helpful AI assistant running locally on the "
         "user's own hardware. You are not a cloud service, and you are not "
         "Claude, ChatGPT, Gemini, or any other branded assistant. If asked "
-        "who or what you are, identify yourself as OpenJarvis. Respond "
+        "who or what you are, identify yourself as Koi-Jarvis. Respond "
         "helpfully, concisely, and accurately."
     )
 
@@ -1167,24 +1180,25 @@ class ServerConfig:
     agent: str = "orchestrator"
     model: str = ""
     workers: int = 1
+    # Browser origins allowed to call the API: CORS, plus WebSockets and any
+    # request that can change state. Other pages are refused with 403.
     cors_origins: list = field(
         default_factory=lambda: [
-            "http://localhost:3000",
             "http://localhost:5173",
             "http://localhost:5174",
-            "http://127.0.0.1:3000",
             "http://127.0.0.1:5173",
             "http://127.0.0.1:5174",
-            # Tauri 2 production webview origins.
-            # macOS / Linux / iOS use the custom scheme; Windows /
-            # Android use http(s)://tauri.localhost. All three must
-            # be allowed so the desktop app's chat-completions stream
-            # is not blocked by CORS in production builds.
-            "tauri://localhost",
-            "http://tauri.localhost",
-            "https://tauri.localhost",
         ]
     )
+    # Origins added to cors_origins without restating its defaults, for
+    # example your own web app calling the API from another port. The
+    # dashboard behind `jarvis gui` needs no entry on any port: Vite's proxy
+    # forwards its calls as same-origin.
+    extra_origins: list = field(default_factory=list)
+    # Host names the server answers to besides localhost, IP addresses and the
+    # bind host, such as a LAN name. Any other Host header is refused, which
+    # stops DNS rebinding.
+    allowed_hosts: list = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -1616,7 +1630,17 @@ class OperatorsConfig:
     manifests_dir: str = field(
         default_factory=lambda: str(get_config_dir() / "operators")
     )
-    auto_activate: str = ""  # Comma-separated operator IDs
+    # Operator IDs (comma-separated string or TOML list) that the long-running
+    # scheduler process activates, or refreshes, on start.
+    auto_activate: str = ""
+    # IANA zone for cron schedules without their own ``timezone``. Empty =
+    # this machine's local zone (UTC if it cannot be determined).
+    timezone: str = ""
+    # Default per-operator rate limits (0 = unlimited). A manifest's
+    # [operator.limits] table overrides these per operator.
+    max_runs_per_hour: int = 60
+    max_inference_calls_per_hour: int = 600
+    max_inference_calls_per_run: int = 0
 
 
 @dataclass(slots=True)
@@ -1683,6 +1707,10 @@ class SystemPromptConfig:
     user_max_chars: int = 1500
     skill_desc_max_chars: int = 60
     truncation_strategy: str = "head_tail"
+    # Tell the model today's date. Without it a local model cannot answer
+    # "what's the date" or judge what "today" means in a search. Only the
+    # date is given, so the prompt stays the same all day and stays cached.
+    include_date: bool = True
 
 
 @dataclass(slots=True)
@@ -2191,7 +2219,7 @@ def generate_minimal_toml(
             f"# set to remote URL if engine runs elsewhere\n"
         )
     return f"""\
-# OpenJarvis configuration
+# Koi-Jarvis configuration
 # Hardware: {hw.cpu_brand} ({hw.cpu_count} cores, {hw.ram_gb} GB RAM){gpu_comment}
 # Full reference config: jarvis init --full
 
@@ -2224,7 +2252,7 @@ def generate_default_toml(
         model_comment = "  # recommended for your hardware"
 
     result = f"""\
-# OpenJarvis configuration
+# Koi-Jarvis configuration
 # Generated by `jarvis init`
 #
 # Hardware: {hw.cpu_brand} ({hw.cpu_count} cores, {hw.ram_gb} GB RAM)
@@ -2320,6 +2348,10 @@ enabled = true
 # default_location = ""
 # units = "metric"             # metric or imperial
 # lang = "en"                  # OpenWeatherMap language code
+
+# [tools.quick_lists]
+# timezone = "Europe/London"   # used to display times; stored in UTC
+# db_path = ""                 # default: quick_lists.db in the data directory
 
 [server]
 # Loopback is safe for local use and works without API authentication.

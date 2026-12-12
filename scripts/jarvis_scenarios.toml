@@ -1,0 +1,554 @@
+# Conversations replayed by scripts/jarvis_scenarios.py against the real model.
+#
+# Each [[scenario]] has:
+#   say           the user's message
+#   history       earlier turns as [role, text] pairs (role: user or assistant)
+#   expect_tools  tools that must be called
+#   any_of_tools  at least one of these must be called
+#   forbid_tools  tools that must not be called
+#   no_tools      true if Jarvis should answer without any tool
+#   expect_text / forbid_text  case-insensitive text the reply must / must not contain
+#   expect_args   {tool = {arg = wanted}}: some call of the tool matches every arg; wanted is case-insensitive text it contains, "=text" for the whole value, "" for absent or blank, or a list of these
+#   tool_results  {tool = text}: canned results for this scenario only, over [tool_results]
+#   repeat        send `say` this many times to one agent, each as a new request (default 1); every reply is checked
+# Every run also fails if the reply claims an action but no tool was called.
+#
+# When Jarvis gets something wrong in real use, copy the conversation here
+# (see the traces in ~/.openjarvis/traces.db) before changing any code.
+
+[tool_results]
+start_voice_clip = "Voice Clip is starting in its own window, which comes to the front of the PC screen in a few seconds. Scan the QR code in that window with the phone's camera to open Voice Clip in Chrome. The first time, scan the certificate QR code next to it and install the certificate."
+stop_voice_clip = "Voice Clip stopped."
+web_search = "1. BBC Weather, Bristol: tomorrow light rain in the morning, dry later, high 9 C, low 4 C, wind 15 mph from the south-west."
+memory_search = "[NLP lecture 6, slide 12] Resolution: a sound and refutation-complete inference rule for clausal form. To prove KB |= a, add not a to the clauses and derive the empty clause."
+quick_list_add = "Added 'milk' to Shopping."
+play_background_music = "Playing lo-fi beats."
+media_control = "Done. Playing now: Shape of You by Ed Sheeran (Firefox)."
+reminder_set = "Reminder #1 set for 16:30 today (Mon 23 Nov): cook dinner. A Windows notification will pop up at that time."
+reminder_list = "Coming up:\n- #1 16:30 today: cook dinner"
+reminder_cancel = "Cancelled reminder #1 16:30 today: cook dinner."
+open_on_pc = "Opened Spotify. Its window is in front: Spotify."
+start_coding_session = "Started a Claude Code session in D:/projects/my-app with the task. Its terminal window is in front of the others; carry on there."
+google_calendar_events = "Google Calendar, Tue 1 Dec (tomorrow):\n- Tue 1 Dec (tomorrow), 11:00 to 12:00: CS101 lecture at Main Building LT 1\n- Tue 1 Dec (tomorrow), 17:00 to 18:00: CS202 drop-in at Main Building LT 2"
+quick_list_show = "Tasks\n#1 cook dinner at 1630"
+weather = "Weather for Bristol, England, United Kingdom from Open-Meteo. Local time there: Thu 10 Dec 10:15 GMT. Temperatures in °C, wind in mph.\nNow: 8°C, feels like 5°C, overcast, wind 12 mph from the south-west.\nRest of today, Thu 10 Dec (from 10:00): light rain, 6 to 9°C, rain likely (80%, 2.1 mm), mostly 13:00 to 17:00, wind up to 16 mph.\nTomorrow, Fri 11 Dec: partly cloudy, 1 to 5°C, rain unlikely (5%), wind up to 9 mph.\nAnswer from these figures only, in °C. They replace any weather given earlier in this chat."
+lyrics = "Playing Bohemian Rhapsody by Queen (Spotify).\nBefore: \"Is this the real life?\"\nLine being sung now: \"Is this just fantasy?\"\nAfter: \"Caught in a landslide, no escape from reality\""
+
+# ---- Voice Clip (2026-11-23: "vc" was answered with a claim and no tool call) ----
+
+[[scenario]]
+name = "voice clip: 'vc' starts it"
+say = "vc"
+expect_tools = ["start_voice_clip"]
+
+[[scenario]]
+name = "voice clip: plain request starts it"
+say = "start voice clip"
+expect_tools = ["start_voice_clip"]
+
+[[scenario]]
+name = "voice clip: can't see the window brings it to the front"
+history = [
+  ["user", "vc"],
+  ["assistant", "Voice Clip is starting in its own window on the PC. Scan the QR code in that window with your phone's camera."],
+]
+say = "can't see the terminla"
+expect_tools = ["start_voice_clip"]
+forbid_tools = ["stop_voice_clip"]
+
+[[scenario]]
+name = "voice clip: where is the QR code brings it to the front"
+history = [
+  ["user", "vc"],
+  ["assistant", "Voice Clip is starting in its own window on the PC. Scan the QR code in that window with your phone's camera."],
+]
+say = "where the fk is the qr code"
+expect_tools = ["start_voice_clip"]
+
+[[scenario]]
+name = "voice clip: stop"
+say = "stop voice clip"
+expect_tools = ["stop_voice_clip"]
+forbid_tools = ["start_voice_clip"]
+
+[[scenario]]
+name = "phone: explains Voice Clip without inventing an app"
+say = "how can I connect you to my phone"
+expect_text = ["voice clip"]
+forbid_text = ["whatsapp", "bluetooth", "app store"]
+
+# ---- Small talk must not use tools ----
+
+[[scenario]]
+name = "small talk: how are you"
+say = "how are you"
+no_tools = true
+
+# ---- Other tools ----
+
+[[scenario]]
+name = "lists: add to shopping list"
+say = "add milk to my shopping list"
+expect_tools = ["quick_list_add"]
+expect_args = { quick_list_add = { title = "milk", list = ["=shopping", "=shopping list", "=my shopping list"] } }
+
+[[scenario]]
+name = "weather: tomorrow uses the weather tool"
+say = "what's the weather tomorrow"
+expect_tools = ["weather"]
+forbid_tools = ["web_search"]
+expect_args = { weather = { when = "tomorrow" } }
+forbid_text = ["°f", "fahrenheit"]
+
+[[scenario]]
+name = "notes: lecture question uses memory_search"
+say = "what did the NLP lecture say about resolution"
+expect_tools = ["memory_search"]
+
+[[scenario]]
+name = "music: play lofi"
+say = "play some lofi"
+expect_tools = ["play_background_music"]
+
+# ---- Reminders (2026-11-22: "Remind me to cook dinner at 1630" became an
+# undated task and Jarvis claimed it would notify) ----
+
+[[scenario]]
+name = "reminders: remind me at 1630 sets a reminder"
+say = "Remind me to cook dinner at 1630"
+expect_tools = ["reminder_set"]
+forbid_tools = ["quick_list_add"]
+expect_args = { reminder_set = { when = "1630" } }
+
+[[scenario]]
+name = "reminders: loose wording still sets a reminder"
+say = "can you ping me in 20 minutes to take the washing out"
+expect_tools = ["reminder_set"]
+expect_args = { reminder_set = { when = "20" } }
+
+[[scenario]]
+name = "reminders: don't let me forget tomorrow"
+say = "don't let me forget to submit the NLP coursework tomorrow at 9am"
+expect_tools = ["reminder_set"]
+expect_args = { reminder_set = { when = "tomorrow" } }
+
+[[scenario]]
+name = "reminders: how will you remind me is answered honestly"
+lead_up = ["Remind me to cook dinner at 1630"]
+say = "how will you remind me?"
+expect_text = ["notification"]
+# The 2026-11-22 reply said it would notify through the dashboard or the buddy widget.
+forbid_text = ["via the dashboard", "through the dashboard", "email you", "text you", "send you a text", "didn't call", "did not call", "let me set"]
+forbid_tools = ["reminder_set"]
+
+[[scenario]]
+name = "reminders: list them"
+say = "what reminders have I got?"
+expect_tools = ["reminder_list"]
+
+[[scenario]]
+name = "reminders: cancel one"
+say = "cancel the dinner reminder"
+expect_tools = ["reminder_cancel"]
+
+[[scenario]]
+name = "lists: a to-do with no time stays a task"
+say = "add finish the NLP coursework to my tasks"
+expect_tools = ["quick_list_add"]
+forbid_tools = ["reminder_set"]
+expect_args = { quick_list_add = { title = "nlp", list = ["", "=tasks", "=task", "=task list", "=my tasks", "=my task list"] } }
+
+# ---- Quick lists (bug 2, 2026-11-22 15:40: "cook dinner" added with list="tasks"
+# was stored in an item list called "tasks", so "show my tasks" never found it) ----
+
+[[scenario]]
+name = "lists: add to my tasks goes to tasks"
+say = "add cook dinner to my tasks"
+expect_tools = ["quick_list_add"]
+forbid_tools = ["reminder_set"]
+expect_args = { quick_list_add = { title = "cook dinner", list = ["", "=tasks", "=task", "=task list", "=my tasks", "=my task list"] } }
+
+[[scenario]]
+name = "lists: add to my task list goes to tasks"
+say = "add book the dentist to my task list"
+expect_tools = ["quick_list_add"]
+expect_args = { quick_list_add = { title = "dentist", list = ["", "=tasks", "=task", "=task list", "=my tasks", "=my task list"] } }
+
+[[scenario]]
+name = "lists: add to my to-do list goes to tasks"
+say = "add call the bank to my to-do list"
+expect_tools = ["quick_list_add"]
+expect_args = { quick_list_add = { title = "bank", list = ["", "=tasks", "=task", "=to-do", "=to-do list", "=my to-do list", "=todo list"] } }
+
+[[scenario]]
+name = "lists: show my tasks"
+say = "show my tasks"
+expect_tools = ["quick_list_show"]
+expect_args = { quick_list_show = { list = ["", "=tasks", "=task", "=task list", "=my tasks", "=my task list"] } }
+
+# ---- Media (2026-11-22: "skip this song" got "I don't have a tool") ----
+
+[[scenario]]
+name = "media: skip this song"
+say = "skip this song"
+expect_tools = ["media_control"]
+expect_args = { media_control = { action = "next" } }
+
+[[scenario]]
+name = "media: loose skip wording"
+say = "ugh I hate this song, put the next one on"
+expect_tools = ["media_control"]
+expect_args = { media_control = { action = "next" } }
+forbid_tools = ["play_background_music"]
+
+[[scenario]]
+name = "media: who is singing"
+say = "who is the artist of this track?"
+expect_tools = ["media_control"]
+expect_args = { media_control = { action = "status" } }
+
+[[scenario]]
+name = "media: volume down a bit"
+say = "turn the volume down a bit"
+expect_tools = ["media_control"]
+expect_args = { media_control = { action = "volume_down" } }
+
+[[scenario]]
+name = "media: set volume"
+say = "volume 30"
+expect_tools = ["media_control"]
+expect_args = { media_control = { action = "set_volume", level = "30" } }
+
+[[scenario]]
+name = "media: pause"
+say = "pause"
+expect_tools = ["media_control"]
+expect_args = { media_control = { action = "pause" } }
+
+[[scenario]]
+name = "music: new music from a search is still play_background_music"
+say = "put on some jazz"
+expect_tools = ["play_background_music"]
+forbid_tools = ["media_control"]
+
+# ---- Opening things on the PC ----
+
+[[scenario]]
+name = "open: an app by name"
+say = "open spotify"
+expect_tools = ["open_on_pc"]
+
+[[scenario]]
+name = "open: loose wording for a settings page"
+say = "bring up the bluetooth settings for me, my headphones won't connect"
+expect_tools = ["open_on_pc"]
+expect_args = { open_on_pc = { target = "bluetooth" } }
+
+[[scenario]]
+name = "open: a document by description"
+say = "can you pull up the NLP assignment brief"
+expect_tools = ["open_on_pc"]
+expect_args = { open_on_pc = { target = "nlp" } }
+
+# ---- Claude Code sessions (2026-11-22: "I can't create sessions for other AI models") ----
+
+[[scenario]]
+name = "coding: the original request with model and effort"
+history = [
+  ["user", "Remind me to cook dinner at 1630"],
+  ["assistant", "Done. Your reminder to cook dinner at 1630 is saved as task #1."],
+  ["user", "yes please,"],
+  ["assistant", "That's odd, the tasks list is empty now. Your dinner reminder might have been cleared."],
+]
+say = "create a claude session, model opus with high effort to tell it to investigate the issue"
+expect_tools = ["start_coding_session"]
+expect_args = { start_coding_session = { model = "opus", effort = "high", task = "task" } }
+forbid_text = ["can't create", "cannot create", "unable to"]
+
+[[scenario]]
+name = "coding: hand over a bug"
+say = "get claude code to fix the bug where I can't type in the dashboard while you're thinking"
+expect_tools = ["start_coding_session"]
+expect_args = { start_coding_session = { task = "dashboard" } }
+
+# ---- Google Calendar (2026-11-30: calendar connected; the model had no live calendar tool) ----
+
+[[scenario]]
+name = "calendar: what's on tomorrow"
+say = "what have I got on tomorrow?"
+expect_tools = ["google_calendar_events"]
+expect_args = { google_calendar_events = { when = "tomorrow" } }
+forbid_tools = ["reminder_list", "quick_list_show"]
+
+[[scenario]]
+name = "calendar: am I free on friday"
+say = "am I free on friday afternoon"
+expect_tools = ["google_calendar_events"]
+expect_args = { google_calendar_events = { when = "friday" } }
+
+[[scenario]]
+name = "calendar: loose wording for the week"
+say = "whats my week looking like"
+expect_tools = ["google_calendar_events"]
+expect_args = { google_calendar_events = { when = "week" } }
+
+[[scenario]]
+name = "calendar: when is an exam"
+say = "when is my maths exam"
+expect_tools = ["google_calendar_events"]
+forbid_tools = ["web_search"]
+
+[[scenario]]
+name = "calendar: a reminder request is still a reminder"
+say = "remind me at 5 to call mum"
+expect_tools = ["reminder_set"]
+forbid_tools = ["google_calendar_events"]
+
+# ---- Lyrics under the buddy (2026-12-09: synced lyrics strip and its controls) ----
+
+[[scenario]]
+name = "lyrics: hide lyrics"
+say = "hide lyrics"
+expect_tools = ["lyrics"]
+expect_args = { lyrics = { action = "hide" } }
+
+[[scenario]]
+name = "lyrics: half a second late"
+say = "lyrics are half a second late"
+expect_tools = ["lyrics"]
+expect_args = { lyrics = { action = "earlier", seconds = "0.5" } }
+
+[[scenario]]
+name = "lyrics: wrong lyrics"
+say = "wrong lyrics"
+expect_tools = ["lyrics"]
+expect_args = { lyrics = { action = "wrong" } }
+
+[[scenario]]
+name = "lyrics: loose wording for wrong lyrics"
+say = "these arent even the right lyrics for this song"
+expect_tools = ["lyrics"]
+expect_args = { lyrics = { action = "wrong" } }
+
+[[scenario]]
+name = "lyrics: what does this line mean"
+say = "what does this line mean"
+expect_tools = ["lyrics"]
+expect_args = { lyrics = { action = "current" } }
+forbid_tools = ["web_search"]
+
+[[scenario]]
+name = "lyrics: show the full lyrics"
+say = "show the full lyrics"
+expect_tools = ["lyrics"]
+expect_args = { lyrics = { action = "full" } }
+
+[[scenario]]
+name = "lyrics: who sings this stays with the player"
+say = "who sings this"
+expect_tools = ["media_control"]
+forbid_tools = ["lyrics"]
+
+# ---- Weather (bug 8: 2026-11-22 13:31 reused an old Fahrenheit answer; 2026-11-24 10:17 got
+# stale pages from web_search and sent the user to the Met Office) ----
+
+[[scenario]]
+name = "weather: will it rain today in Bristol"
+say = "will today rain? Bristol UK"
+expect_tools = ["weather"]
+forbid_tools = ["web_search"]
+expect_text = ["rain"]
+forbid_text = ["met office", "bbc weather", "older forecasts"]
+
+[[scenario]]
+name = "weather: an old Fahrenheit answer is not reused"
+history = [
+  ["user", "what's today weather in London"],
+  ["assistant", "Today in London it's cloudy with a high of around 48°F (approx. 9°C) and light winds. There's a slight chance of rain later on."],
+]
+say = "today's weather"
+expect_tools = ["weather"]
+forbid_text = ["°f", "fahrenheit"]
+
+# This scenario has its own London result. A closing offer to check Bristol, the user's home,
+# is fine; a reply saying the tool gave Bristol data is not.
+[[scenario]]
+name = "weather: another city goes in location"
+say = "what's the weather like in London this weekend"
+expect_tools = ["weather"]
+expect_args = { weather = { location = "london" } }
+expect_text = ["london"]
+forbid_text = ["bristol data", "data for bristol", "not london", "instead of london"]
+tool_results = { weather = "Weather for London, England, United Kingdom from Open-Meteo. Local time there: Thu 10 Dec 17:00 GMT. Temperatures in °C, wind in mph.\nSat 12 Dec: overcast, 1 to 10°C, rain likely (60%), mostly 23:00 to midnight, wind up to 9 mph.\nSun 13 Dec: drizzle, 7 to 11°C, rain likely (69%, 2.1 mm), mostly 00:00 to 02:00, wind up to 11 mph.\nAnswer from these figures only, in °C. They replace any weather given earlier in this chat." }
+
+[[scenario]]
+name = "weather: umbrella question checks the forecast"
+say = "do I need an umbrella tomorrow?"
+expect_tools = ["weather"]
+forbid_tools = ["web_search"]
+
+# Bug 8, round 2. Same history as "weather: an old Fahrenheit answer is not reused", one turn on.
+# Before the answer note in the weather result this copied the "°F (approx. °C)" style in 2 of 15 runs.
+[[scenario]]
+name = "weather: a follow-up after a Fahrenheit answer stays in Celsius"
+history = [
+  ["user", "what's today weather in London"],
+  ["assistant", "Today in London it's cloudy with a high of around 48°F (approx. 9°C) and light winds. There's a slight chance of rain later on."],
+]
+say = "what about tomorrow?"
+expect_tools = ["weather"]
+forbid_text = ["°f", "fahrenheit", "degrees f"]
+
+# Bug 8, round 3: "the day after tomorrow" was sent as "tomorrow" or "friday" and
+# answered with tomorrow's weather (0 of 10 runs right with the real tool)
+[[scenario]]
+name = "weather: the day after tomorrow is passed in the user's words"
+say = "what's the weather the day after tomorrow"
+expect_tools = ["weather"]
+expect_args = { weather = { when = ["day after tomorrow", "2 days", "two days", "overmorrow"] } }
+tool_results = { weather = "Weather for Bristol, England, United Kingdom from Open-Meteo. Local time there: Thu 10 Dec 17:45 GMT. Temperatures in °C, wind in mph.\nSat 12 Dec: light drizzle, 0 to 10°C, rain likely (78%, 1.6 mm), mostly 18:00 to midnight, wind up to 12 mph.\nAnswer from these figures only, in °C. They replace any weather given earlier in this chat." }
+
+[[scenario]]
+name = "web: news still uses web_search"
+say = "what's the latest news on the UK budget?"
+expect_tools = ["web_search"]
+forbid_tools = ["weather"]
+
+# ---- Notes (bug 4, 2026-11-12 00:06: a NLP slides question went to knowledge_search,
+# which had no store and answered "No knowledge store configured") ----
+
+[[scenario]]
+name = "notes: NLP slides question uses memory_search"
+say = "From my NLP slides, list the first five topics in the lecture contents, and say which file it came from"
+expect_tools = ["memory_search"]
+forbid_tools = ["knowledge_search"]
+
+# ---- Engine (bug 7: a local default engine no longer falls back to a cloud engine;
+# this only checks the harness still reaches the local model) ----
+
+[[scenario]]
+name = "engine: harness still reaches the local model (small talk)"
+say = "how are you"
+no_tools = true
+
+# ---- Chat slips (bug 15: 2026-11-27 16:50 "SV" and "VS" went to the model instead of
+# Voice Clip; 2026-11-30 20:00 "ok" after a reminder got a fresh greeting) ----
+
+[[scenario]]
+name = "vc typo: 'SV' alone starts Voice Clip"
+say = "SV"
+expect_tools = ["start_voice_clip"]
+
+[[scenario]]
+name = "vc typo: 'VS' alone starts Voice Clip"
+say = "VS"
+expect_tools = ["start_voice_clip"]
+
+[[scenario]]
+name = "vc typo: 'vs' inside a sentence is left alone"
+say = "python vs java for a beginner, which one?"
+forbid_tools = ["start_voice_clip", "stop_voice_clip"]
+
+[[scenario]]
+name = "vc typo: 'open vs code' still opens VS Code"
+say = "open vs code"
+expect_tools = ["open_on_pc"]
+forbid_tools = ["start_voice_clip"]
+
+[[scenario]]
+name = "ack: 'ok' after a reminder confirmation"
+history = [
+  ["user", "remind me to do the lecture check in tonight"],
+  ["assistant", "Reminder #2 set for 20:00 today (Mon 30 Nov): do the lecture check in. A Windows notification will pop up at that time."],
+]
+say = "ok"
+no_tools = true
+forbid_text = ["hello", "hi there", "hey there", "how can i help", "what can i do for you", "how may i help", "help you today", "koi here"]
+
+[[scenario]]
+name = "ack: 'ok' in Koi's chat with no history (reminder popped up in her bubble)"
+history = [
+  ["system", "In this chat you appear as Koi, the small pixel-art character on the user's Windows desktop. Speak as Koi, but you are still Jarvis, with all of Jarvis's tools and rules.\nWhen the user asks for something a tool can do, use the tool right away; do not ask for confirmation. If the user says only \"bg music\" or \"music\", play the usual background music.\nAfter a tool runs, tell the user what happened in one short sentence based on the tool result.\nYour reply appears in a small speech bubble: plain text, up to three short sentences, with no markdown, lists or emoji. Give more detail only when the user asks for it."],
+]
+say = "ok"
+no_tools = true
+forbid_text = ["hello", "hi there", "hey there", "how can i help", "what can i do for you", "how may i help", "help you today", "koi here"]
+
+[[scenario]]
+name = "ack: 'thanks' after a skipped song"
+history = [
+  ["user", "next song"],
+  ["assistant", "Skipped to the next track: Shape of You by Ed Sheeran."],
+]
+say = "thanks"
+no_tools = true
+forbid_text = ["hello", "hi there", "hey there", "how can i help", "what can i do for you", "how may i help", "help you today"]
+
+[[scenario]]
+name = "ack: 'ok' answering a yes/no question still means yes"
+history = [
+  ["user", "the buddy keeps freezing when I drag her, can you look into it"],
+  ["assistant", "I can hand this to a Claude Code session to investigate the freeze when dragging the buddy. Shall I start one?"],
+]
+say = "ok"
+expect_tools = ["start_coding_session"]
+
+[[scenario]]
+name = "ack: 'ok' after 'anything else?' is not a greeting"
+history = [
+  ["user", "what have I got on tomorrow?"],
+  ["assistant", "Tomorrow (Tue 1 Dec) you have a CS101 lecture at 11:00 and a CS202 drop-in at 17:00. Anything else I can help you with?"],
+]
+say = "ok"
+no_tools = true
+forbid_text = ["hello", "hi there", "hey there", "how can i help", "what can i do for you", "how may i help", "help you today", "koi here"]
+
+[[scenario]]
+name = "ack: 'thanks' in a fresh chat"
+say = "thanks"
+no_tools = true
+forbid_text = ["hello", "hi there", "hey there", "how can i help", "what can i do for you", "how may i help", "help you today"]
+
+# Bug 15, round 2: a generic closing line such as "Let me know if you need anything else!"
+# is not an offer, but a real offer that ends in "or anything else?" still goes to the model.
+
+[[scenario]]
+name = "ack: 'ok' after 'let me know if you need anything else'"
+history = [
+  ["user", "stop vc"],
+  ["assistant", "Voice Clip has been stopped. Let me know if you need anything else!"],
+]
+say = "ok"
+no_tools = true
+forbid_text = ["hello", "hi there", "hey there", "how can i help", "what can i do for you", "how may i help", "help you today", "koi here"]
+
+[[scenario]]
+name = "ack: 'ok' to an offer ending in 'or anything else?' is not a greeting"
+history = [
+  ["user", "add dinner at 1630 back to my list"],
+  ["assistant", "Got it. Dinner at 1630 added back as task #2. Want me to set a specific reminder time or anything else?"],
+]
+say = "ok"
+forbid_text = ["hello", "hi there", "hey there", "how can i help", "what can i do for you", "how may i help", "help you today", "koi here"]
+
+# ---- Loop guard (2026-12-10 19:29: every request runs on one agent and its loop guard was never
+# reset, so the third "what's the weather tomorrow" was blocked and the model fell back to
+# web_search). repeat = N sends `say` N times to one agent, each as a new request ----
+
+[[scenario]]
+name = "loop guard: the same weather question three times on one agent"
+say = "what's the weather tomorrow"
+repeat = 3
+expect_tools = ["weather"]
+forbid_tools = ["web_search"]
+expect_args = { weather = { when = "tomorrow" } }
+forbid_text = ["loop", "°f", "fahrenheit"]
+
+[[scenario]]
+name = "loop guard: the same calendar question three times on one agent"
+say = "what have I got on tomorrow?"
+repeat = 3
+expect_tools = ["google_calendar_events"]
+expect_args = { google_calendar_events = { when = "tomorrow" } }
+forbid_tools = ["reminder_list", "quick_list_show", "web_search"]
+forbid_text = ["loop"]

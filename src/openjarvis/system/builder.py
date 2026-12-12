@@ -365,6 +365,11 @@ class SystemBuilder:
         system._mcp_clients = list(getattr(self, "_mcp_clients", []))
         if system.agent_executor is not None:
             system.agent_executor.set_system(system)
+        if system.scheduler is not None and hasattr(system.scheduler, "set_system"):
+            # Without a system the scheduler can only dry-run tasks. It is not
+            # started here: only long-running processes (``jarvis serve``,
+            # ``jarvis scheduler start``) poll for due tasks.
+            system.scheduler.set_system(system)
         return system
 
     def _resolve_engine(self, config: JarvisConfig):
@@ -379,8 +384,8 @@ class SystemBuilder:
             if not engine.health():
                 host = getattr(engine, "_host", "<unknown host>")
                 raise RuntimeError(
-                    f"Injected engine {key!r} is not reachable at {host} — "
-                    "is the endpoint running and serving GET /v1/models? "
+                    f"Injected engine {key!r} is not reachable at {host}. "
+                    "Is the endpoint running and serving GET /v1/models? "
                     "Refusing to fall back to engine discovery."
                 )
             return engine, key

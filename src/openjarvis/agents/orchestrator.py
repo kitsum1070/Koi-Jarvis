@@ -18,6 +18,7 @@ import logging
 import re
 from typing import Any, Callable, List, Optional
 
+from openjarvis.agents import reply_evidence
 from openjarvis.agents._stubs import AgentContext, AgentResult, ToolUsingAgent
 from openjarvis.core.events import EventBus
 from openjarvis.core.registry import AgentRegistry
@@ -26,6 +27,59 @@ from openjarvis.engine._stubs import InferenceEngine
 from openjarvis.tools._stubs import BaseTool
 
 logger = logging.getLogger(__name__)
+
+# A reply that says an action happened or is about to happen ("I'll start
+# Voice Clip", "Music is now playing"). Small local models sometimes write this
+# without calling the tool, so nothing happens, and the next turn reads the
+# claim from the history and repeats it.
+_ACTION_VERBS = (
+    "start|stop|open|close|launch|restart|bring|play|pause|add|remove|delete|"
+    "mark|rate|rename|complete|reopen|set|turn|run|create|search|look up|check|"
+    "save|undo"
+)
+_ACTION_PAST = (
+    "started|stopped|opened|closed|launched|restarted|brought|played|paused|"
+    "added|removed|deleted|marked|rated|renamed|completed|reopened|set|turned|"
+    "ran|created|searched|looked up|checked|saved|undone"
+)
+# "running" is left out: "I'm running on your PC" describes Jarvis itself.
+_ACTION_ING = (
+    "starting|stopping|opening|closing|launching|restarting|bringing|playing|"
+    "pausing|adding|removing|deleting|marking|rating|renaming|completing|"
+    "reopening|setting|turning|creating|searching|looking up|checking|saving"
+)
+_APOS = "['’]"
+_ACTION_CLAIM_RE = re.compile(
+    rf"\b(?:i{_APOS}?ll|i will|i{_APOS}?m going to|i am going to|let me)\s+"
+    r"(?:now\s+|just\s+|go ahead and\s+|quickly\s+)?"
+    rf"(?:{_ACTION_VERBS})\b"
+    rf"|\b(?:i{_APOS}?m|i am)\s+(?:now\s+)?(?:{_ACTION_ING})\b"
+    rf"|\b(?:i{_APOS}?ve|i have|i)\s+(?:now\s+|just\s+|already\s+)?"
+    rf"(?:{_ACTION_PAST})\b"
+    r"|\b(?:is|are)\s+now\s+(?:running|playing|started|stopped|open|on|active|"
+    r"live|added|removed|saved)\b"
+    r"|\b(?:has|have)\s+(?:now\s+|just\s+)?(?:been\s+)?"
+    r"(?:started|stopped|opened|launched|added|removed|"
+    r"saved|marked|set|turned|brought)\b"
+    r"|\bshould\s+(?:now\s+)?be\s+(?:running|playing|visible|at the front|"
+    r"in front|on your screen|popping up|appearing)\b"
+    r"|\bshould\s+(?:now\s+)?(?:have\s+)?(?:appear|appeared|pop up|popped up|"
+    r"show up|shown up)\b",
+    re.IGNORECASE,
+)
+
+_UNBACKED_CLAIM_NUDGE = (
+    "Your last reply says something was done or is being done, but you called "
+    "no tool, so nothing happened. If the user asked for an action or for "
+    "information you have a tool for, call that tool now. Otherwise reply "
+    "again without saying that anything was started, changed, searched or is "
+    "running."
+)
+
+
+def claims_unbacked_action(text: str) -> bool:
+    """Whether *text* says an action was taken (see ``_ACTION_CLAIM_RE``)."""
+    return bool(text) and _ACTION_CLAIM_RE.search(text) is not None
 
 
 @AgentRegistry.register("orchestrator")
@@ -69,6 +123,7 @@ class OrchestratorAgent(ToolUsingAgent):
         agent_id: Optional[str] = None,
         rate_limiter: Optional[Any] = None,
         before_tool_call: Optional[Callable[[str, dict[str, Any]], bool]] = None,
+        quick_commands: bool = True,
     ) -> None:
         super().__init__(
             engine,
@@ -89,6 +144,7 @@ class OrchestratorAgent(ToolUsingAgent):
         self._system_prompt = system_prompt
         self._parallel_tools = parallel_tools
         self._before_tool_call = before_tool_call
+        self._quick_commands = quick_commands
 
     def run(
         self,
@@ -96,9 +152,133 @@ class OrchestratorAgent(ToolUsingAgent):
         context: Optional[AgentContext] = None,
         **kwargs: Any,
     ) -> AgentResult:
+        quick = self._run_quick_command(input)
+        if quick is None:
+            quick = self._acknowledge(input, context)
+        if quick is not None:
+            return quick
         if self._mode == "structured":
             return self._run_structured(input, context, **kwargs)
-        return self._run_function_calling(input, context, **kwargs)
+        return self._run_function_calling(
+            input, context, prefetched=self._prefetch(input), **kwargs
+        )
+
+    # ------------------------------------------------------------------
+    # Quick commands ("pause", "next song", "remind me to X at 5")
+    # ------------------------------------------------------------------
+
+    def _run_quick_command(self, input: str) -> Optional[AgentResult]:
+        """Run a one-meaning command's tool directly, without the model.
+
+        Returns None (ask the model as usual) when the message is not such a
+        command, its tool is not enabled for this agent, or governance
+        refuses the call.
+        """
+        if not self._quick_commands or not self._tools:
+            return None
+        from openjarvis.agents.quick_commands import match_quick_command
+
+        try:
+            command = match_quick_command(input)
+        except Exception:  # noqa: BLE001 - never block a normal reply
+            logger.debug("Quick command matching failed", exc_info=True)
+            return None
+        if command is None:
+            return None
+        if command.tool not in {spec.name for spec in self._executor.available_tools()}:
+            return None
+        call = ToolCall(
+            id="quick_0", name=command.tool, arguments=json.dumps(command.arguments)
+        )
+        if self._check_tool_allowed(call) is not None:
+            return None
+        logger.info("Quick command: %s %s", command.tool, command.arguments)
+        self._emit_turn_start(input)
+        result = self._executor.execute(call)
+        content = result.content.strip() or (
+            "Done." if result.success else "That did not work."
+        )
+        self._emit_turn_end(turns=0, content_length=len(content), quick_command=True)
+        reply_evidence.record(
+            content, [reply_evidence.Step(call.name, call.arguments, result.content)]
+        )
+        return AgentResult(
+            content=content,
+            tool_results=[result],
+            turns=0,
+            metadata={
+                "quick_command": command.tool,
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "total_tokens": 0,
+            },
+        )
+
+    def _acknowledge(
+        self, input: str, context: Optional[AgentContext]
+    ) -> Optional[AgentResult]:
+        """Answer a bare "ok" or "thanks" in a few words, without the model.
+
+        Returns None (ask the model) for anything else, and for an "ok" that
+        answers a question or offer in Jarvis's previous message.
+        """
+        if not self._quick_commands:
+            return None
+        from openjarvis.agents.quick_commands import match_acknowledgement
+
+        last_reply = ""
+        if context is not None:
+            for message in reversed(context.conversation.messages):
+                if message.role == Role.ASSISTANT and message.text.strip():
+                    last_reply = message.text
+                    break
+        try:
+            content = match_acknowledgement(input, last_reply)
+        except Exception:  # noqa: BLE001 - never block a normal reply
+            logger.debug("Acknowledgement matching failed", exc_info=True)
+            return None
+        if content is None:
+            return None
+        self._emit_turn_start(input)
+        self._emit_turn_end(turns=0, content_length=len(content), quick_command=True)
+        return AgentResult(
+            content=content,
+            turns=0,
+            metadata={
+                "quick_command": "acknowledgement",
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "total_tokens": 0,
+            },
+        )
+
+    def _prefetch(self, input: str) -> Optional[tuple[ToolCall, ToolResult]]:
+        """Run the tool a question plainly depends on before the model answers.
+
+        Only for questions about the lyrics being sung (see
+        ``match_lyrics_question``); the model then answers with the result in
+        front of it, as if it had called the tool itself.
+        """
+        if not self._quick_commands or not self._tools:
+            return None
+        from openjarvis.agents.quick_commands import match_lyrics_question
+
+        try:
+            command = match_lyrics_question(input)
+        except Exception:  # noqa: BLE001 - never block a normal reply
+            logger.debug("Lyrics question matching failed", exc_info=True)
+            return None
+        if command is None:
+            return None
+        if command.tool not in {spec.name for spec in self._executor.available_tools()}:
+            return None
+        call = ToolCall(
+            id="prefetch_0", name=command.tool, arguments=json.dumps(command.arguments)
+        )
+        if self._check_tool_allowed(call) is not None:
+            return None
+        logger.info("Fetched first: %s %s", command.tool, command.arguments)
+        return call, self._executor.execute(call)
 
     # ------------------------------------------------------------------
     # Governance hook
@@ -152,6 +332,7 @@ class OrchestratorAgent(ToolUsingAgent):
         **kwargs: Any,
     ) -> AgentResult:
         self._emit_turn_start(input)
+        loop_guard = self._new_loop_guard()
 
         # Build system prompt
         if self._system_prompt:
@@ -171,8 +352,8 @@ class OrchestratorAgent(ToolUsingAgent):
         for _turn in range(self._max_turns):
             turns += 1
 
-            if self._loop_guard:
-                messages = self._loop_guard.compress_context(messages)
+            if loop_guard:
+                messages = loop_guard.compress_context(messages)
 
             result = self._generate(messages)
             content = result.get("content", "")
@@ -346,9 +527,11 @@ class OrchestratorAgent(ToolUsingAgent):
         self,
         input: str,
         context: Optional[AgentContext] = None,
+        prefetched: Optional[tuple[ToolCall, ToolResult]] = None,
         **kwargs: Any,
     ) -> AgentResult:
         self._emit_turn_start(input)
+        loop_guard = self._new_loop_guard()
 
         # Build initial messages
         messages = self._build_messages(
@@ -356,20 +539,39 @@ class OrchestratorAgent(ToolUsingAgent):
             context,
             system_prompt=self._system_prompt,
         )
+        # Earlier replies come back from clients as plain text; restore the
+        # tool calls behind them so the model trusts (and does not redo) them.
+        messages = reply_evidence.expand_history(messages)
+        turn_start = len(messages)
 
         # Get OpenAI-format tool definitions
         openai_tools = self._executor.get_openai_tools() if self._tools else []
 
         all_tool_results: list[ToolResult] = []
+        if prefetched is not None:
+            # The tool the question depends on already ran; the model sees its
+            # call and result as its own first step.
+            call, fetched = prefetched
+            messages.append(Message(role=Role.ASSISTANT, content="", tool_calls=[call]))
+            messages.append(
+                Message(
+                    role=Role.TOOL,
+                    content=fetched.content,
+                    tool_call_id=call.id,
+                    name=call.name,
+                )
+            )
+            all_tool_results.append(fetched)
         turns = 0
         total_prompt_tokens = 0
         total_completion_tokens = 0
+        nudged = False
 
         for _turn in range(self._max_turns):
             turns += 1
 
-            if self._loop_guard:
-                messages = self._loop_guard.compress_context(messages)
+            if loop_guard:
+                messages = loop_guard.compress_context(messages)
 
             # Build generate kwargs
             gen_kwargs: dict[str, Any] = {}
@@ -390,7 +592,26 @@ class OrchestratorAgent(ToolUsingAgent):
             if not raw_tool_calls:
                 content = self._check_continuation(result, messages)
                 content = self._strip_think_tags(content)
+                if (
+                    openai_tools
+                    and not any(r.tool_name != "think" for r in all_tool_results)
+                    and not nudged
+                    and turns < self._max_turns
+                    and claims_unbacked_action(content)
+                ):
+                    # Ask once for the tool call (or an honest reply) instead
+                    # of returning a claim that nothing backs.
+                    logger.info("Reply claims an action without a tool call")
+                    nudged = True
+                    messages.append(Message(role=Role.ASSISTANT, content=content))
+                    messages.append(
+                        Message(role=Role.USER, content=_UNBACKED_CLAIM_NUDGE)
+                    )
+                    continue
                 self._emit_turn_end(turns=turns, content_length=len(content))
+                reply_evidence.record(
+                    content, reply_evidence.steps_from_messages(messages, turn_start)
+                )
                 return AgentResult(
                     content=content,
                     tool_results=all_tool_results,
@@ -436,8 +657,8 @@ class OrchestratorAgent(ToolUsingAgent):
                         results_map[id(tc)] = (tc, denial)
 
                 def _exec_tool(tc: ToolCall) -> tuple:
-                    if self._loop_guard:
-                        verdict = self._loop_guard.check_call(
+                    if loop_guard:
+                        verdict = loop_guard.check_call(
                             tc.name,
                             tc.arguments,
                         )
@@ -490,8 +711,8 @@ class OrchestratorAgent(ToolUsingAgent):
                         continue
 
                     # Loop guard check before execution
-                    if self._loop_guard:
-                        verdict = self._loop_guard.check_call(
+                    if loop_guard:
+                        verdict = loop_guard.check_call(
                             tc.name,
                             tc.arguments,
                         )

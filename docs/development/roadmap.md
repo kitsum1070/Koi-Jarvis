@@ -45,13 +45,12 @@ Operators are OpenJarvis's key differentiator — persistent, scheduled, statefu
 | Item | Maturity | Details |
 |------|----------|---------|
 | Operator health checks & heartbeat monitoring | **Ready** | Add liveness probes to OperatorManager; surface in `jarvis operators status`. Detect stalled operators beyond the existing reconciliation loop. |
-| Metrics collection for operator manifests | **Ready** | The `metrics` field exists in `OperatorManifest` but is not collected. Wire it to telemetry. **Good first issue.** |
-| Capability policy enforcement | **Ready** | `required_capabilities` field exists in manifests but is not enforced. Connect to the existing RBAC `CapabilityPolicy` system. **Good first issue.** |
-| Rate limiting per operator | **Ready** | Prevent runaway operators from hammering inference. Add configurable rate limits to OperatorManager. |
 | Operator composition / chaining | **Design Needed** | Express dependencies between operators (operator A feeds results to operator B). Requires design for data passing and scheduling semantics. |
 | Event-driven operators | **Design Needed** | Operators that trigger on EventBus events (e.g., new file indexed, channel message received) rather than only cron/interval schedules. |
 | Operator versioning & rollback | **Design Needed** | Run v2 of an operator alongside v1. Roll back automatically on repeated failures. |
 | Self-improving operators via Learning | **Research-Stage** | Operators that use trace feedback to tune their own prompts, tool selection, and routing policies through the Learning primitive. |
+
+**Recently completed:** per-operator metrics in the telemetry database (built-in run statistics plus custom counters through the `record_metric` tool, shown by `jarvis operators status` and `jarvis operators metrics`), enforcement of `required_capabilities` as a capability allow-list, and per-operator rate limits through `[operator.limits]`. See [Operators](../user-guide/operators.md).
 
 ---
 
@@ -63,6 +62,7 @@ Personal AI must be accessible from the devices people actually carry. OpenJarvi
 
 - **iMessage + SMS** via SendBlue — bidirectional, auto-detects iMessage vs SMS, thread replies, progress updates
 - **Slack** via Socket Mode (slack-bolt) — bidirectional DMs, thread replies, Slack formatting, progress updates
+- **Telegram** via the Bot API (long polling): bidirectional chat, quick-list commands, allow-listed chat IDs
 - **Desktop/Browser** — Interact tab with real-time streaming, tool progress, telemetry footer
 
 #### Where you can help
@@ -75,7 +75,7 @@ Personal AI must be accessible from the devices people actually carry. OpenJarvi
 | Unified notification system | **Design Needed** | Push notifications when operators complete tasks or need user attention. Requires per-channel notification adapters. |
 | Signal bidirectional | **Design Needed** | Currently send-only via signal-cli REST API. Add incoming message listener with background polling. |
 | Voice interface | **Research-Stage** | Speech-to-text (Whisper) → agent → text-to-speech loop over phone channels. Existing `speech/` module provides a foundation. |
-| Auto-restore channels on restart | **Ready** | Slack daemon and SendBlue auto-restore from saved bindings on server restart. Need to make this more robust for edge cases. |
+| Auto-restore channels on restart | **Done** | Every saved Telegram, Slack and SendBlue binding (and iMessage on macOS) is restored in the background on server start, retried with capped exponential backoff while the network is not ready, kept to one listener per bot token, and reported per binding at `GET /v1/channels/bindings/status`. See [Quick Lists on Telegram](../user-guide/quick-lists-telegram.md#what-happens-on-restart). |
 
 ---
 

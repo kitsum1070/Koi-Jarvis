@@ -1,4 +1,14 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import {
+  useState,
+  useEffect,
+  useCallback,
+  useRef,
+  useId,
+  useContext,
+  createContext,
+  cloneElement,
+  isValidElement,
+} from 'react';
 import {
   Palette,
   Globe,
@@ -16,28 +26,21 @@ import {
   Key,
   Search,
   Brain,
-  RefreshCw,
 } from 'lucide-react';
 import { useAppStore, type ThemeMode } from '../lib/store';
+import { TRANSLATE_LANGUAGES } from '../lib/translate';
 import {
   checkHealth,
   fetchSpeechHealth,
   fetchTtsHealth,
   getMemoryStats,
-  getInferenceSource,
-  setInferenceSource,
-  getCloudKeyStatus,
-  saveCloudKey,
   fetchToolCredentialStatus,
   saveToolCredentials,
   deleteToolCredential,
-  isTauri,
-  type InferenceSource,
   type MemoryStats,
 } from '../lib/api';
-import { isAutoUpdateDisabled, setAutoUpdateDisabled } from '../components/Desktop/UpdateChecker';
 
-const CLOUD_KEY_STATUS_CHANGED = 'openjarvis-cloud-key-status-changed';
+const CREDENTIAL_STATUS_CHANGED = 'openjarvis-credential-status-changed';
 
 function OllamaModelList() {
   const [models, setModels] = useState<Array<{ name: string; size: number }>>([]);
@@ -68,35 +71,26 @@ function ApiKeyInput({
 }: {
   keyName: string;
   placeholder: string;
-  toolName?: string;
+  toolName: string;
 }) {
   const [value, setValue] = useState('');
   const [saved, setSaved] = useState(false);
   const [hasKey, setHasKey] = useState(false);
   const [error, setError] = useState('');
-  const desktopKeyStorage = isTauri();
-  const serverToolStorage = !desktopKeyStorage && !!toolName;
-  const canManage = desktopKeyStorage || serverToolStorage;
 
   const refresh = useCallback(async () => {
-    if (!canManage) {
-      setHasKey(false);
-      return;
-    }
     try {
-      const status = desktopKeyStorage
-        ? await getCloudKeyStatus()
-        : await fetchToolCredentialStatus(toolName!);
+      const status = await fetchToolCredentialStatus(toolName);
       setHasKey(!!status[keyName]);
     } catch {
       setHasKey(false);
     }
-  }, [canManage, desktopKeyStorage, keyName, toolName]);
+  }, [keyName, toolName]);
 
   useEffect(() => {
     void refresh();
-    window.addEventListener(CLOUD_KEY_STATUS_CHANGED, refresh);
-    return () => window.removeEventListener(CLOUD_KEY_STATUS_CHANGED, refresh);
+    window.addEventListener(CREDENTIAL_STATUS_CHANGED, refresh);
+    return () => window.removeEventListener(CREDENTIAL_STATUS_CHANGED, refresh);
   }, [refresh]);
 
   const save = async (v: string) => {
@@ -104,17 +98,11 @@ function ApiKeyInput({
     if (!next) return;
     setError('');
     try {
-      if (desktopKeyStorage) {
-        await saveCloudKey(keyName, next);
-      } else if (toolName) {
-        await saveToolCredentials(toolName, { [keyName]: next });
-      } else {
-        return;
-      }
+      await saveToolCredentials(toolName, { [keyName]: next });
       setValue('');
       setHasKey(true);
       setSaved(true);
-      window.dispatchEvent(new Event(CLOUD_KEY_STATUS_CHANGED));
+      window.dispatchEvent(new Event(CREDENTIAL_STATUS_CHANGED));
       setTimeout(() => setSaved(false), 2000);
     } catch (e: any) {
       setError(e?.message || 'Failed to save API key');
@@ -124,32 +112,29 @@ function ApiKeyInput({
   const remove = async () => {
     setError('');
     try {
-      if (desktopKeyStorage) {
-        await saveCloudKey(keyName, '');
-      } else if (toolName) {
-        await deleteToolCredential(toolName, keyName);
-      } else {
-        return;
-      }
+      await deleteToolCredential(toolName, keyName);
       setValue('');
       setHasKey(false);
       setSaved(true);
-      window.dispatchEvent(new Event(CLOUD_KEY_STATUS_CHANGED));
+      window.dispatchEvent(new Event(CREDENTIAL_STATUS_CHANGED));
       setTimeout(() => setSaved(false), 2000);
     } catch (e: any) {
       setError(e?.message || 'Failed to remove API key');
     }
   };
 
+  const row = useContext(SettingRowContext);
+
   return (
     <div className="flex items-center gap-2">
       <input
         type="password"
+        aria-labelledby={row?.labelId}
+        aria-describedby={row?.descriptionId}
         value={value}
         onChange={e => setValue(e.target.value)}
         onBlur={() => { if (value.trim()) void save(value); }}
-        placeholder={hasKey ? (desktopKeyStorage ? 'Saved in secure storage' : 'Saved by local server') : placeholder}
-        disabled={!canManage}
+        placeholder={hasKey ? 'Saved by local server' : placeholder}
         className="w-48 px-2 py-1 rounded text-xs"
         style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
       {hasKey && (
@@ -167,40 +152,6 @@ function ApiKeyInput({
   );
 }
 
-function CloudProviderStatus({ label, keyName }: { label: string; keyName: string }) {
-  const [hasKey, setHasKey] = useState(false);
-  const desktopKeyStorage = isTauri();
-
-  const refresh = useCallback(async () => {
-    if (!desktopKeyStorage) {
-      setHasKey(false);
-      return;
-    }
-    try {
-      const status = await getCloudKeyStatus();
-      setHasKey(!!status[keyName]);
-    } catch {
-      setHasKey(false);
-    }
-  }, [desktopKeyStorage, keyName]);
-
-  useEffect(() => {
-    void refresh();
-    window.addEventListener(CLOUD_KEY_STATUS_CHANGED, refresh);
-    return () => window.removeEventListener(CLOUD_KEY_STATUS_CHANGED, refresh);
-  }, [refresh]);
-
-  return (
-    <span className="flex items-center gap-1 text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-      <span style={{
-        width: 6, height: 6, borderRadius: '50%', display: 'inline-block',
-        background: hasKey ? 'var(--color-success)' : 'var(--color-text-tertiary)',
-      }} />
-      {label}
-    </span>
-  );
-}
-
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div
@@ -215,16 +166,83 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
+/** Ids of the row's label and description, for the control inside it. */
+const SettingRowContext = createContext<{ labelId?: string; descriptionId?: string } | null>(null);
+
+/** An on/off switch named by the row it sits in, or by `label`. */
+export function Switch({
+  checked,
+  onToggle,
+  disabled = false,
+  label,
+}: {
+  checked: boolean;
+  onToggle: () => void;
+  disabled?: boolean;
+  label?: string;
+}) {
+  const row = useContext(SettingRowContext);
+  const on = checked && !disabled;
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label={label}
+      aria-labelledby={label ? undefined : row?.labelId}
+      aria-describedby={row?.descriptionId}
+      disabled={disabled}
+      onClick={onToggle}
+      className="relative w-11 h-6 rounded-full transition-colors cursor-pointer disabled:cursor-default disabled:opacity-40"
+      style={{ background: on ? 'var(--color-accent)' : 'var(--color-bg-tertiary)' }}
+    >
+      <span
+        className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+        style={{
+          transform: on ? 'translateX(20px)' : 'translateX(0)',
+          boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+        }}
+      />
+    </button>
+  );
+}
+
+export function PageShortcutsSwitch({ enabled, onToggle }: { enabled: boolean; onToggle: () => void }) {
+  return <Switch checked={enabled} onToggle={onToggle} label="Single-key shortcuts" />;
+}
+
+const FORM_TAGS = new Set(['input', 'select', 'textarea']);
+
+/**
+ * A labelled setting. A form field placed straight inside is named by the
+ * label and described by the description; a group of controls (such as the
+ * theme buttons) is named as a group. Switch and key inputs read the ids
+ * from context.
+ */
 function SettingRow({ label, description, children }: { label: string; description?: string; children: React.ReactNode }) {
+  const labelId = useId();
+  const descriptionId = useId();
+  const ids = { labelId: label ? labelId : undefined, descriptionId: description ? descriptionId : undefined };
+  let control = children;
+  if (label && isValidElement<Record<string, unknown>>(children) && typeof children.type === 'string') {
+    const named = children.props['aria-label'] || children.props['aria-labelledby'];
+    if (!named && FORM_TAGS.has(children.type)) {
+      control = cloneElement(children, { 'aria-labelledby': ids.labelId, 'aria-describedby': ids.descriptionId });
+    } else if (!named && children.type === 'div') {
+      control = cloneElement(children, { role: 'group', 'aria-labelledby': ids.labelId });
+    }
+  }
   return (
     <div className="flex items-center justify-between py-3" style={{ borderBottom: '1px solid var(--color-border-subtle)' }}>
       <div className="min-w-0">
-        <div className="text-sm" style={{ color: 'var(--color-text)' }}>{label}</div>
+        <div id={ids.labelId} className="text-sm" style={{ color: 'var(--color-text)' }}>{label}</div>
         {description && (
-          <div className="text-xs mt-0.5 break-words" style={{ color: 'var(--color-text-tertiary)' }}>{description}</div>
+          <div id={ids.descriptionId} className="text-xs mt-0.5 break-words" style={{ color: 'var(--color-text-secondary)' }}>{description}</div>
         )}
       </div>
-      <div>{children}</div>
+      <SettingRowContext.Provider value={ids}>
+        <div>{control}</div>
+      </SettingRowContext.Provider>
     </div>
   );
 }
@@ -244,11 +262,9 @@ export function MemoryStatusRow({
   const stats = status.kind === 'ready' ? status.stats : null;
   const description = status.kind === 'error'
     ? status.message
-    : status.kind === 'loading'
-      ? 'Checking memory backend...'
-      : stats?.backend === 'none'
-        ? 'Memory is not configured'
-        : `${stats?.backend} backend — ${stats?.entries} entries`;
+    : stats?.backend === 'none'
+      ? 'Memory is not configured'
+      : undefined;
   const label = status.kind === 'loading'
     ? 'Checking...'
     : stats?.backend === 'none'
@@ -295,27 +311,6 @@ export function SettingsPage() {
   const [ttsBackend, setTtsBackend] = useState<{ available: boolean; backend?: string; voice_id?: string } | null>(null);
   const [saved, setSaved] = useState(false);
 
-  const [autoUpdateEnabled, setAutoUpdateEnabled] = useState(() => !isAutoUpdateDisabled());
-  const [updateCheckState, setUpdateCheckState] = useState<'idle' | 'checking' | 'available' | 'latest'>('idle');
-
-  const handleAutoUpdateToggle = useCallback((enabled: boolean) => {
-    setAutoUpdateEnabled(enabled);
-    setAutoUpdateDisabled(!enabled);
-  }, []);
-
-  const handleCheckNow = useCallback(async () => {
-    if (!(window as any).__TAURI_INTERNALS__) return;
-    setUpdateCheckState('checking');
-    try {
-      const { check } = await import('@tauri-apps/plugin-updater');
-      const update = await check();
-      setUpdateCheckState(update ? 'available' : 'latest');
-      setTimeout(() => setUpdateCheckState('idle'), 4000);
-    } catch {
-      setUpdateCheckState('idle');
-    }
-  }, []);
-
   const [memoryStatus, setMemoryStatus] = useState<MemoryStatus>({ kind: 'loading' });
   const memoryRequestId = useRef(0);
   const [memoryEnabled, setMemoryEnabled] = useState(() => {
@@ -333,35 +328,6 @@ export function SettingsPage() {
   const [memoryMaxTokens, setMemoryMaxTokens] = useState(() => {
     try { return parseInt(localStorage.getItem('openjarvis-memory-max-tokens') || '2048'); } catch { return 2048; }
   });
-
-  const [srcKind, setSrcKind] = useState<InferenceSource['kind']>('ollama');
-  const [customHost, setCustomHost] = useState('http://localhost:1234/v1');
-  const [customModel, setCustomModel] = useState('');
-  const [customEngine, setCustomEngine] = useState('lmstudio');
-  const [customKey, setCustomKey] = useState('');
-  const [srcMsg, setSrcMsg] = useState('');
-
-  useEffect(() => {
-    getInferenceSource().then((s) => {
-      setSrcKind(s.kind);
-      if (s.host) setCustomHost(s.host);
-      if (s.model) setCustomModel(s.model);
-      if (s.engine) setCustomEngine(s.engine);
-    }).catch(() => {});
-  }, []);
-
-  const saveSource = useCallback(async () => {
-    try {
-      if (srcKind === 'custom') {
-        await setInferenceSource({ kind: 'custom', host: customHost, model: customModel, engine: customEngine, apiKey: customKey || undefined });
-      } else {
-        await setInferenceSource({ kind: 'ollama' });
-      }
-      setSrcMsg('Saved — restart the app to apply.');
-    } catch (e: any) {
-      setSrcMsg(e?.message ?? 'Failed to save.');
-    }
-  }, [srcKind, customHost, customModel, customEngine, customKey]);
 
   const refreshMemoryStatus = useCallback(async () => {
     const requestId = ++memoryRequestId.current;
@@ -392,13 +358,30 @@ export function SettingsPage() {
   }, [refreshMemoryStatus, settings.apiUrl]);
 
   useEffect(() => {
+    let cancelled = false;
+    let speechRetry: ReturnType<typeof setTimeout> | undefined;
+    // Speech recognition loads after the server starts: show "Checking..."
+    // and ask again while the server reports it is still loading.
+    const checkSpeech = () => {
+      fetchSpeechHealth()
+        .then((h) => {
+          if (cancelled) return;
+          setSpeechBackendAvailable(h.loading ? null : h.available);
+          if (h.loading) speechRetry = setTimeout(checkSpeech, 3000);
+        })
+        .catch(() => {
+          if (!cancelled) setSpeechBackendAvailable(false);
+        });
+    };
     checkHealth().then(setHealthy);
-    fetchSpeechHealth()
-      .then((h) => setSpeechBackendAvailable(h.available))
-      .catch(() => setSpeechBackendAvailable(false));
+    checkSpeech();
     fetchTtsHealth()
       .then((h) => setTtsBackend(h))
       .catch(() => setTtsBackend({ available: false }));
+    return () => {
+      cancelled = true;
+      clearTimeout(speechRetry);
+    };
   }, []);
 
   const showSaved = () => {
@@ -470,26 +453,24 @@ export function SettingsPage() {
               </span>
             )}
           </div>
-          <p className="text-sm mt-2 max-w-2xl" style={{ color: 'var(--color-text-secondary)' }}>
-            App preferences — appearance, model defaults, keyboard shortcuts, and data management.
-          </p>
         </header>
 
         <div className="flex flex-col gap-4">
           {/* Appearance */}
           <Section title="Appearance">
-            <SettingRow label="Theme" description="Choose how OpenJarvis looks">
+            <SettingRow label="Theme">
               <div className="flex gap-1 p-0.5 rounded-lg" style={{ background: 'var(--color-bg-secondary)' }}>
                 {themeOptions.map((opt) => {
                   const isActive = settings.theme === opt.value;
                   return (
                     <button
                       key={opt.value}
+                      aria-pressed={isActive}
                       onClick={() => { updateSettings({ theme: opt.value }); showSaved(); }}
                       className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer"
                       style={{
                         background: isActive ? 'var(--color-surface)' : 'transparent',
-                        color: isActive ? 'var(--color-text)' : 'var(--color-text-tertiary)',
+                        color: 'var(--color-text)',
                         boxShadow: isActive ? 'var(--shadow-sm)' : 'none',
                       }}
                     >
@@ -518,6 +499,60 @@ export function SettingsPage() {
             </SettingRow>
           </Section>
 
+          {/* Keyboard */}
+          <Section title="Keyboard">
+            <SettingRow
+              label="Single-key shortcuts"
+              description="Single letters open pages and run actions when you are not typing. Press ? to see them all."
+            >
+              <PageShortcutsSwitch
+                enabled={settings.pageShortcutsEnabled}
+                onToggle={() => { updateSettings({ pageShortcutsEnabled: !settings.pageShortcutsEnabled }); showSaved(); }}
+              />
+            </SettingRow>
+          </Section>
+
+          {/* Translation */}
+          <Section title="Translation">
+            <SettingRow
+              label="Translate to"
+              description="Words and replies you translate are sent to Google Translate."
+            >
+              <select
+                value={settings.translateLanguage}
+                onChange={(e) => { updateSettings({ translateLanguage: e.target.value }); showSaved(); }}
+                className="text-sm px-3 py-1.5 rounded-lg outline-none cursor-pointer"
+                style={{
+                  background: 'var(--color-bg-secondary)',
+                  color: 'var(--color-text)',
+                  border: '1px solid var(--color-border)',
+                }}
+              >
+                {TRANSLATE_LANGUAGES.map((l) => (
+                  <option key={l.code} value={l.code}>{l.name}</option>
+                ))}
+              </select>
+            </SettingRow>
+            <SettingRow
+              label="Double-click a word to translate it"
+              description="Anywhere in Jarvis except text boxes and code"
+            >
+              <Switch
+                checked={settings.translateOnDoubleClick}
+                onToggle={() => { updateSettings({ translateOnDoubleClick: !settings.translateOnDoubleClick }); showSaved(); }}
+              />
+            </SettingRow>
+            <SettingRow
+              label="Translate button on selected text"
+              description="Select a phrase, then press the button or T"
+            >
+              <Switch
+                checked={settings.translateSelectionButton}
+                onToggle={() => { updateSettings({ translateSelectionButton: !settings.translateSelectionButton }); showSaved(); }}
+              />
+            </SettingRow>
+          </Section>
+
           {/* Connection */}
           <Section title="Connection">
             <SettingRow label="Server status" description={serverInfo ? `${serverInfo.engine} / ${serverInfo.model}` : 'Not connected'}>
@@ -531,7 +566,7 @@ export function SettingsPage() {
                 </span>
               </div>
             </SettingRow>
-            <SettingRow label="API URL" description="Set if backend runs on a different port or host">
+            <SettingRow label="API URL" description="Only if the server runs on another port or host">
               <input
                 type="text"
                 value={settings.apiUrl}
@@ -545,7 +580,7 @@ export function SettingsPage() {
                 }}
               />
             </SettingRow>
-            <SettingRow label="API key" description="Required only if the server was started with an API key">
+            <SettingRow label="API key" description="Only if the server was started with one">
               <input
                 type="password"
                 value={settings.apiKey}
@@ -562,99 +597,19 @@ export function SettingsPage() {
             </SettingRow>
           </Section>
 
-          {/* Inference source */}
-          <Section title="Inference source">
-            <SettingRow label="Source" description="Where the app runs models. Applies after restart.">
-              <select
-                value={srcKind}
-                onChange={(e) => { setSrcKind(e.target.value as InferenceSource['kind']); setSrcMsg(''); }}
-                className="text-sm px-3 py-1.5 rounded-lg outline-none w-56"
-                style={{ background: 'var(--color-bg-secondary)', color: 'var(--color-text)', border: '1px solid var(--color-border)' }}
-              >
-                <option value="ollama">Bundled Ollama (default)</option>
-                <option value="custom">Custom OpenAI-compatible server</option>
-              </select>
-            </SettingRow>
-            {srcKind === 'custom' && (
-              <>
-                <SettingRow label="Server URL" description="e.g. LM Studio: http://localhost:1234/v1">
-                  <input type="text" value={customHost} onChange={(e) => { setCustomHost(e.target.value); setSrcMsg(''); }} placeholder="http://localhost:1234/v1"
-                    className="text-sm px-3 py-1.5 rounded-lg outline-none w-56"
-                    style={{ background: 'var(--color-bg-secondary)', color: 'var(--color-text)', border: '1px solid var(--color-border)' }} />
-                </SettingRow>
-                <SettingRow label="Model" description="Model id served by your endpoint">
-                  <input type="text" value={customModel} onChange={(e) => { setCustomModel(e.target.value); setSrcMsg(''); }} placeholder="qwen2.5-7b-instruct"
-                    className="text-sm px-3 py-1.5 rounded-lg outline-none w-56"
-                    style={{ background: 'var(--color-bg-secondary)', color: 'var(--color-text)', border: '1px solid var(--color-border)' }} />
-                </SettingRow>
-                <SettingRow label="Server type" description="OpenAI-compatible engine">
-                  <select value={customEngine} onChange={(e) => { setCustomEngine(e.target.value); setSrcMsg(''); }}
-                    className="text-sm px-3 py-1.5 rounded-lg outline-none w-56"
-                    style={{ background: 'var(--color-bg-secondary)', color: 'var(--color-text)', border: '1px solid var(--color-border)' }}>
-                    <option value="lmstudio">LM Studio</option>
-                    <option value="vllm">vLLM</option>
-                    <option value="sglang">SGLang</option>
-                    <option value="llamacpp">llama.cpp</option>
-                    <option value="mlx">MLX</option>
-                  </select>
-                </SettingRow>
-                <SettingRow label="API key (optional)" description="Only if your server requires one">
-                  <input type="password" value={customKey} onChange={(e) => { setCustomKey(e.target.value); setSrcMsg(''); }} placeholder="leave blank if none"
-                    className="text-sm px-3 py-1.5 rounded-lg outline-none w-56"
-                    style={{ background: 'var(--color-bg-secondary)', color: 'var(--color-text)', border: '1px solid var(--color-border)' }} />
-                </SettingRow>
-              </>
-            )}
-            <SettingRow label="" description={srcMsg}>
-              <button onClick={saveSource}
-                className="text-sm px-3 py-1.5 rounded-lg outline-none cursor-pointer"
-                style={{ background: 'var(--color-accent, var(--color-bg-tertiary))', color: 'var(--color-text)', border: '1px solid var(--color-border)' }}>
-                Save inference source
-              </button>
-            </SettingRow>
-          </Section>
-
           {/* Models */}
           <Section title="Models">
-            <SettingRow label="Local models (Ollama)" description="Models available for local inference">
+            <SettingRow label="Local models (Ollama)">
               <OllamaModelList />
             </SettingRow>
             <div className="text-xs mt-2 px-1" style={{ color: 'var(--color-text-tertiary)' }}>
-              Run <code className="px-1 py-0.5 rounded text-[11px]" style={{ background: 'var(--color-bg-tertiary)' }}>ollama pull &lt;model-name&gt;</code> in your terminal to add more models
+              Run <code className="px-1 py-0.5 rounded text-[11px]" style={{ background: 'var(--color-bg-tertiary)' }}>ollama pull &lt;model-name&gt;</code> to add more
             </div>
-            <SettingRow label="Cloud providers" description="Green dot means API key is configured">
-              <div className="flex flex-wrap gap-3">
-                <CloudProviderStatus label="OpenAI" keyName="OPENAI_API_KEY" />
-                <CloudProviderStatus label="Anthropic" keyName="ANTHROPIC_API_KEY" />
-                <CloudProviderStatus label="Google" keyName="GEMINI_API_KEY" />
-                <CloudProviderStatus label="OpenRouter" keyName="OPENROUTER_API_KEY" />
-                <CloudProviderStatus label="Atlas Cloud" keyName="ATLASCLOUD_API_KEY" />
-              </div>
-            </SettingRow>
-          </Section>
-
-          {/* API Keys */}
-          <Section title="API Keys">
-            <SettingRow label="OpenAI" description="GPT-4, GPT-3.5, etc.">
-              <ApiKeyInput keyName="OPENAI_API_KEY" placeholder="sk-..." />
-            </SettingRow>
-            <SettingRow label="Anthropic" description="Claude models">
-              <ApiKeyInput keyName="ANTHROPIC_API_KEY" placeholder="sk-ant-..." />
-            </SettingRow>
-            <SettingRow label="Google" description="Gemini models">
-              <ApiKeyInput keyName="GEMINI_API_KEY" placeholder="AI..." />
-            </SettingRow>
-            <SettingRow label="OpenRouter" description="Multi-provider routing">
-              <ApiKeyInput keyName="OPENROUTER_API_KEY" placeholder="sk-or-..." />
-            </SettingRow>
-            <SettingRow label="Atlas Cloud" description="Models routed through Atlas Cloud">
-              <ApiKeyInput keyName="ATLASCLOUD_API_KEY" placeholder="Atlas Cloud API key" />
-            </SettingRow>
           </Section>
 
           {/* Tools */}
           <Section title="Tools">
-            <SettingRow label="Web Search" description="Tavily key for web search tool">
+            <SettingRow label="Web Search" description="Tavily API key">
               <ApiKeyInput keyName="TAVILY_API_KEY" placeholder="tvly-..." toolName="web_search" />
             </SettingRow>
           </Section>
@@ -662,29 +617,18 @@ export function SettingsPage() {
           {/* Memory */}
           <Section title="Memory">
             <MemoryStatusRow status={memoryStatus} onRetry={() => { void refreshMemoryStatus(); }} />
-            <SettingRow label="Use memory context" description="Automatically inject relevant memories into conversations">
-              <button
-                onClick={() => {
+            <SettingRow label="Use memory context" description="Add relevant memories to each message">
+              <Switch
+                checked={memoryEnabled}
+                onToggle={() => {
                   const next = !memoryEnabled;
                   setMemoryEnabled(next);
                   try { localStorage.setItem('openjarvis-memory-enabled', String(next)); } catch {}
                   showSaved();
                 }}
-                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
-                style={{
-                  background: memoryEnabled ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
-                }}
-              >
-                <span
-                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
-                  style={{
-                    transform: memoryEnabled ? 'translateX(20px)' : 'translateX(0)',
-                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
-                  }}
-                />
-              </button>
+              />
             </SettingRow>
-            <SettingRow label="Memory backend" description="Which retrieval engine to use">
+            <SettingRow label="Memory backend">
               <select
                 value={memoryBackend}
                 onChange={(e) => {
@@ -784,61 +728,26 @@ export function SettingsPage() {
 
           {/* Speech */}
           <Section title="Speech">
-            <SettingRow label="Speech-to-Text" description="Enable microphone input for voice dictation">
-              <button
-                onClick={() => { updateSettings({ speechEnabled: !settings.speechEnabled }); showSaved(); }}
-                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
-                style={{
-                  background: settings.speechEnabled ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
-                }}
-              >
-                <span
-                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
-                  style={{
-                    transform: settings.speechEnabled ? 'translateX(20px)' : 'translateX(0)',
-                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
-                  }}
-                />
-              </button>
+            <SettingRow label="Speech-to-Text" description="Dictate with the mic button in the message box">
+              <Switch
+                checked={settings.speechEnabled}
+                onToggle={() => { updateSettings({ speechEnabled: !settings.speechEnabled }); showSaved(); }}
+              />
             </SettingRow>
             <SettingRow label="Text-to-Speech" description="Show a read-aloud button on assistant replies">
-              <button
-                onClick={() => { updateSettings({ voiceOutputEnabled: !settings.voiceOutputEnabled }); showSaved(); }}
-                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
-                style={{
-                  background: settings.voiceOutputEnabled ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
-                }}
-              >
-                <span
-                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
-                  style={{
-                    transform: settings.voiceOutputEnabled ? 'translateX(20px)' : 'translateX(0)',
-                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
-                  }}
-                />
-              </button>
+              <Switch
+                checked={settings.voiceOutputEnabled}
+                onToggle={() => { updateSettings({ voiceOutputEnabled: !settings.voiceOutputEnabled }); showSaved(); }}
+              />
             </SettingRow>
-            <SettingRow label="Speak replies automatically" description="Read every assistant reply aloud as soon as it finishes">
-              <button
-                onClick={() => { updateSettings({ voiceAutoplay: !settings.voiceAutoplay }); showSaved(); }}
+            <SettingRow label="Speak replies automatically">
+              <Switch
+                checked={settings.voiceAutoplay}
                 disabled={!settings.voiceOutputEnabled}
-                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
-                style={{
-                  background: settings.voiceAutoplay && settings.voiceOutputEnabled ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
-                  opacity: settings.voiceOutputEnabled ? 1 : 0.4,
-                  cursor: settings.voiceOutputEnabled ? 'pointer' : 'default',
-                }}
-              >
-                <span
-                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
-                  style={{
-                    transform: settings.voiceAutoplay && settings.voiceOutputEnabled ? 'translateX(20px)' : 'translateX(0)',
-                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
-                  }}
-                />
-              </button>
+                onToggle={() => { updateSettings({ voiceAutoplay: !settings.voiceAutoplay }); showSaved(); }}
+              />
             </SettingRow>
-            <SettingRow label="Voice" description="Backend and voice used for spoken replies">
+            <SettingRow label="Voice">
               <div className="flex items-center gap-2">
                 <span
                   className="w-2 h-2 rounded-full"
@@ -853,7 +762,7 @@ export function SettingsPage() {
                 </span>
               </div>
             </SettingRow>
-            <SettingRow label="Backend status" description="Requires Whisper, Deepgram, or another speech backend">
+            <SettingRow label="Speech recognition">
               <div className="flex items-center gap-2">
                 <span
                   className="w-2 h-2 rounded-full"
@@ -872,8 +781,8 @@ export function SettingsPage() {
             </SettingRow>
             {!speechBackendAvailable && speechBackendAvailable !== null && (
               <div className="text-xs mt-2 px-1" style={{ color: 'var(--color-text-tertiary)' }}>
-                Set up a speech backend to use voice input.
-                See the <a href="https://open-jarvis.github.io/OpenJarvis/user-guide/tools/" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-accent)' }}>documentation</a> for details.
+                Voice input needs a speech backend such as faster-whisper. See the{' '}
+                <a href="https://open-jarvis.github.io/OpenJarvis/user-guide/tools/" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-accent)' }}>documentation</a>.
               </div>
             )}
           </Section>
@@ -919,56 +828,18 @@ export function SettingsPage() {
             </SettingRow>
           </Section>
 
-          {/* Updates */}
-          <Section title="Updates">
-            <SettingRow label="Auto-update" description="Check for new desktop builds automatically every 30 minutes">
-              <button
-                onClick={() => handleAutoUpdateToggle(!autoUpdateEnabled)}
-                className="relative inline-flex h-5 w-9 items-center rounded-full transition-colors"
-                style={{ background: autoUpdateEnabled ? 'var(--color-accent)' : 'var(--color-bg-tertiary)', border: '1px solid var(--color-border)' }}
-              >
-                <span
-                  className="inline-block h-3.5 w-3.5 rounded-full transition-transform"
-                  style={{
-                    background: 'white',
-                    transform: autoUpdateEnabled ? 'translateX(18px)' : 'translateX(2px)',
-                  }}
-                />
-              </button>
-            </SettingRow>
-            <SettingRow label="Check for updates" description="Manually check for a new version right now">
-              <button
-                onClick={handleCheckNow}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors"
-                style={{ background: 'var(--color-bg-tertiary)', border: '1px solid var(--color-border)', color: 'var(--color-text)', cursor: 'pointer' }}
-                disabled={updateCheckState === 'checking'}
-              >
-                <RefreshCw size={12} className={updateCheckState === 'checking' ? 'animate-spin' : ''} />
-                {updateCheckState === 'checking' && 'Checking...'}
-                {updateCheckState === 'available' && 'Update available — see banner above'}
-                {updateCheckState === 'latest' && 'Already up to date'}
-                {updateCheckState === 'idle' && 'Check now'}
-              </button>
-            </SettingRow>
-          </Section>
-
           {/* About */}
           <Section title="About">
             <div className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>
-              <p className="mb-2">
-                <span className="font-semibold" style={{ color: 'var(--color-text)' }}>OpenJarvis</span> — Programming abstractions for on-device AI.
-              </p>
-              <p className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
-                Part of Intelligence Per Watt, a research initiative at Stanford SAIL.
-              </p>
-              <div className="flex gap-3 mt-3 text-xs">
+              <p className="font-semibold" style={{ color: 'var(--color-text)' }}>Koi-Jarvis</p>
+              <div className="flex gap-3 mt-2 text-xs">
                 <a
                   href="https://openjarvis.stanford.edu/"
                   target="_blank"
                   rel="noopener noreferrer"
                   style={{ color: 'var(--color-accent)' }}
                 >
-                  Project site
+                  OpenJarvis project site
                 </a>
                 <a
                   href="https://open-jarvis.github.io/OpenJarvis/"
@@ -976,7 +847,7 @@ export function SettingsPage() {
                   rel="noopener noreferrer"
                   style={{ color: 'var(--color-accent)' }}
                 >
-                  Documentation
+                  OpenJarvis documentation
                 </a>
               </div>
             </div>

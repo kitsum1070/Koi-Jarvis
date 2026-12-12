@@ -83,6 +83,31 @@ def _default_num_ctx() -> int:
         return 16384
 
 
+def _keep_alive_value(value: str | int | float | None) -> str | int | float | None:
+    """Normalise a configured ``keep_alive`` for Ollama's JSON API.
+
+    Ollama takes a duration string ("30m") or a number of seconds, and reads
+    a negative number as "keep loaded". A bare number written as a string
+    ("-1") would be rejected as a duration without a unit, so it is sent as a
+    number. ``None`` and empty strings mean "use Ollama's default".
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return value
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        pass
+    try:
+        return float(text)
+    except ValueError:
+        return text
+
+
 def _ollama_request_options(
     *,
     temperature: float,
@@ -120,12 +145,16 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
         host: str | None = None,
         *,
         timeout: float = 1800.0,
+        keep_alive: str | int | float | None = None,
     ) -> None:
         # Priority: explicit host (from config.toml) > OLLAMA_HOST env var > default
         if host is None:
             env_host = os.environ.get("OLLAMA_HOST")
             host = env_host or self._DEFAULT_HOST
         self._host = host.rstrip("/")
+        # Sent with every request so the model stays loaded between messages;
+        # reloading a model takes Ollama 15+ seconds on a consumer GPU.
+        self._keep_alive = _keep_alive_value(keep_alive)
         # Used by the shared async streaming plumbing (AsyncHTTPEngineMixin) so a
         # wedged token read is bounded by ``timeout`` instead of hanging the
         # single event loop for the httpx default.
@@ -137,6 +166,34 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
         self._client = httpx.Client(base_url=self._host, timeout=timeout)
         # Last stream usage — captured from Ollama's final chunk
         self._last_stream_usage: Dict[str, int] = {}
+
+    def _apply_keep_alive(self, payload: Dict[str, Any]) -> None:
+        if self._keep_alive is not None:
+            payload["keep_alive"] = self._keep_alive
+
+    def prepare(self, model: str) -> None:
+        """Load *model* into memory without generating anything.
+
+        Uses the same context size as chat requests, because Ollama reloads
+        the model when a request asks for a different one.
+        """
+        payload: Dict[str, Any] = {
+            "model": model,
+            "options": {"num_ctx": _default_num_ctx()},
+        }
+        self._apply_keep_alive(payload)
+        try:
+            resp = self._client.post("/api/generate", json=payload)
+            resp.raise_for_status()
+        except (httpx.ConnectError, httpx.TimeoutException) as exc:
+            raise EngineConnectionError(
+                f"Ollama not reachable at {self._host}"
+            ) from exc
+        except httpx.HTTPStatusError as exc:
+            body = exc.response.text[:500] if exc.response else ""
+            raise RuntimeError(
+                f"Ollama returned {exc.response.status_code}: {body}"
+            ) from exc
 
     def generate(
         self,
@@ -175,6 +232,7 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
             payload["think"] = False
         elif kwargs["think"] is not None:
             payload["think"] = kwargs["think"]
+        self._apply_keep_alive(payload)
         # Pass tools if provided
         tools = kwargs.get("tools")
         if tools:
@@ -298,6 +356,7 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
             payload["think"] = False
         elif kwargs["think"] is not None:
             payload["think"] = kwargs["think"]
+        self._apply_keep_alive(payload)
         try:
             # ASYNC streaming: ``httpx.AsyncClient`` + ``aiter_lines`` never
             # blocks the event loop between tokens (the previous SYNC
@@ -393,6 +452,7 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
             payload["think"] = False
         elif kwargs["think"] is not None:
             payload["think"] = kwargs["think"]
+        self._apply_keep_alive(payload)
 
         tools = kwargs.get("tools")
         if tools:

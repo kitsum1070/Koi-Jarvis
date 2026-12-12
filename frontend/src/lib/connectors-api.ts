@@ -60,7 +60,7 @@ export function startServerOAuth(id: string, oauthStartPath?: string): Promise<v
     }, 2000);
     const timer = setTimeout(() => {
       clearInterval(interval);
-      reject(new Error('Authorization timed out — please try again.'));
+      reject(new Error('Sign-in timed out. Try again.'));
     }, 180000);
   });
 }

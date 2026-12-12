@@ -1,6 +1,6 @@
 ---
 title: Installation
-description: Get OpenJarvis running — browser app, desktop app, CLI, or Python SDK
+description: Get OpenJarvis running: browser app, CLI, or Python SDK
 search:
   boost: 3
 ---
@@ -13,7 +13,7 @@ OpenJarvis runs entirely on your hardware. Choose the interface that fits your w
 
 ## Browser App
 
-Run the full chat UI in your browser. Everything stays local — the backend runs on
+Run the full chat UI in your browser. Everything stays local: the backend runs on
 your machine and the frontend connects via `localhost`.
 
 ### One-command setup
@@ -72,57 +72,6 @@ If you prefer to run each step yourself:
     ```
 
 Then open [http://localhost:5173](http://localhost:5173).
-
----
-
-## Desktop App
-
-The desktop app is a native window for the OpenJarvis chat UI. All inference and backend
-processing happens on your local machine — the app connects to the backend you start locally.
-
-### Setup
-
-**Step 1.** Start the backend (same as Browser App):
-
-```bash
-git clone https://github.com/open-jarvis/OpenJarvis.git
-cd OpenJarvis
-./scripts/quickstart.sh
-```
-
-**Step 2.** Download and open the desktop app:
-
-| Platform | Download |
-|----------|----------|
-| macOS (Universal) | [:material-download: **OpenJarvis.dmg**](https://github.com/open-jarvis/OpenJarvis/releases/latest/download/OpenJarvis_universal.dmg) |
-| Windows (x64) | [:material-download: **OpenJarvis-setup.exe**](https://github.com/open-jarvis/OpenJarvis/releases/latest/download/OpenJarvis_x64-setup.exe) |
-| Windows (ARM64) | [:material-download: **OpenJarvis-arm64-setup.exe**](https://github.com/open-jarvis/OpenJarvis/releases/latest/download/OpenJarvis_arm64-setup.exe) |
-| Linux (DEB) | [:material-download: **OpenJarvis.deb**](https://github.com/open-jarvis/OpenJarvis/releases/latest/download/OpenJarvis_amd64.deb) |
-| Linux (RPM) | [:material-download: **OpenJarvis.rpm**](https://github.com/open-jarvis/OpenJarvis/releases/latest/download/OpenJarvis_x86_64.rpm) |
-| Linux (AppImage) | [:material-download: **OpenJarvis.AppImage**](https://github.com/open-jarvis/OpenJarvis/releases/latest/download/OpenJarvis_amd64.AppImage) |
-
-The app connects to `http://localhost:8000` automatically.
-
-!!! warning "macOS: \"app is damaged\""
-    If macOS says the app is damaged, clear the Gatekeeper quarantine flag:
-    ```bash
-    xattr -cr /Applications/OpenJarvis.app
-    ```
-    This is normal for open-source apps distributed outside the App Store.
-
-!!! tip "All releases"
-    Browse all versions on the [GitHub Releases](https://github.com/open-jarvis/OpenJarvis/releases) page.
-
-### Build from source
-
-```bash
-git clone https://github.com/open-jarvis/OpenJarvis.git
-cd OpenJarvis/desktop
-npm install
-npm run tauri build
-```
-
-The built installer will be in `frontend/src-tauri/target/release/bundle/`.
 
 ---
 
@@ -237,7 +186,7 @@ See the [Python SDK guide](../user-guide/python-sdk.md) for the full API referen
 
 ## Hardware
 
-OpenJarvis has no special hardware requirements of its own — the CLI, server, and
+OpenJarvis has no special hardware requirements of its own. The CLI, server, and
 SDK run anywhere the software [Requirements](#requirements) below are met.
 `jarvis init` detects your CPU, RAM, and GPU, then recommends an inference engine
 and local model for the generated config. You can choose a different engine during
@@ -323,15 +272,15 @@ is zero or less and no local model is recommended.
 
 ### Storage
 
-Model weights dominate disk usage — the estimates above range from ~1.1 GB to
+Model weights dominate disk usage: the estimates above range from ~1.1 GB to
 ~14.9 GB for the Qwen3.5 defaults. Budget additional space for the Python
 environment and whichever inference engine you install.
 
 !!! note "Overriding the detected defaults"
     These are defaults, not limits. The generated config records what was detected
     in a comment at the top of the file, and `default_model` under `[intelligence]`
-    in `~/.openjarvis/config.toml` can be set to anything larger or smaller — see
-    the [Configuration guide](configuration.md). Re-run `jarvis init --force` to
+    in `~/.openjarvis/config.toml` can be set to anything larger or smaller (see
+    the [Configuration guide](configuration.md)). Re-run `jarvis init --force` to
     re-detect and overwrite an existing config.
 
 ---
@@ -363,7 +312,7 @@ OpenJarvis uses optional extras to keep the base installation lightweight.
 | `inference-google` | `uv sync --extra inference-google` | Google Gemini API |
 
 !!! note "Ollama, vLLM, and llama.cpp are HTTP-based"
-    These engines have no additional Python dependencies — OpenJarvis communicates over HTTP. You still need the engine software running on your machine.
+    These engines have no additional Python dependencies, since OpenJarvis communicates over HTTP. You still need the engine software running on your machine.
 
 ### Memory Backends
 
@@ -439,5 +388,5 @@ export ANTHROPIC_API_KEY="sk-ant-..."
 
 ## Next Steps
 
-- [Quick Start](quickstart.md) — Run your first query
-- [Configuration](configuration.md) — Customize engine hosts, model routing, memory, and more
+- [Quick Start](quickstart.md): run your first query
+- [Configuration](configuration.md): customise engine hosts, model routing, memory, and more

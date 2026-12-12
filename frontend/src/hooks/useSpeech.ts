@@ -3,6 +3,8 @@ import { transcribeAudio, fetchSpeechHealth } from '../lib/api';
 
 export type SpeechState = 'idle' | 'recording' | 'transcribing';
 
+const SPEECH_RETRY_MS = 3000;
+
 export function useSpeech() {
   const [state, setState] = useState<SpeechState>('idle');
   const [error, setError] = useState<string | null>(null);
@@ -11,11 +13,27 @@ export function useSpeech() {
   const chunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
 
-  // Check if speech backend is available on mount
+  // Check if speech backend is available on mount. The server loads speech
+  // recognition after it starts, so keep asking while it reports loading.
   useEffect(() => {
-    fetchSpeechHealth()
-      .then((health) => setAvailable(health.available))
-      .catch(() => setAvailable(false));
+    let cancelled = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const check = () => {
+      fetchSpeechHealth()
+        .then((health) => {
+          if (cancelled) return;
+          setAvailable(health.available);
+          if (health.loading) retry = setTimeout(check, SPEECH_RETRY_MS);
+        })
+        .catch(() => {
+          if (!cancelled) setAvailable(false);
+        });
+    };
+    check();
+    return () => {
+      cancelled = true;
+      clearTimeout(retry);
+    };
   }, []);
 
   const startRecording = useCallback(async (): Promise<void> => {

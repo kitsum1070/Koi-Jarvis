@@ -48,6 +48,23 @@ INSERT INTO task_run_logs
 VALUES (?, ?, ?, ?, ?, ?)
 """
 
+_CREATE_LEASES_TABLE = """\
+CREATE TABLE IF NOT EXISTS scheduler_leases (
+    name        TEXT PRIMARY KEY,
+    owner       TEXT NOT NULL,
+    expires_at  REAL NOT NULL
+);
+"""
+
+# Atomic acquire-or-renew: the row changes hands only when the caller already
+# owns it or the current lease has expired, so two processes never both hold it.
+_UPSERT_LEASE = """\
+INSERT INTO scheduler_leases (name, owner, expires_at) VALUES (?, ?, ?)
+ON CONFLICT(name) DO UPDATE SET owner = excluded.owner,
+    expires_at = excluded.expires_at
+WHERE scheduler_leases.owner = excluded.owner OR scheduler_leases.expires_at < ?
+"""
+
 
 class SchedulerStore:
     """SQLite CRUD store for scheduled tasks and their run logs."""
@@ -56,8 +73,12 @@ class SchedulerStore:
         self._db_path = str(db_path)
         self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        # ``jarvis serve`` and ``jarvis scheduler start`` may open the same
+        # database; wait for a lock instead of failing immediately.
+        self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.execute(_CREATE_TASKS_TABLE)
         self._conn.execute(_CREATE_LOGS_TABLE)
+        self._conn.execute(_CREATE_LEASES_TABLE)
         self._conn.commit()
 
     # -- Task CRUD -----------------------------------------------------------
@@ -118,6 +139,53 @@ class SchedulerStore:
         """Delete a task by ID."""
         self._conn.execute("DELETE FROM scheduled_tasks WHERE id = ?", (task_id,))
         self._conn.commit()
+
+    def claim_task(
+        self,
+        task_id: str,
+        expected_next_run: Optional[str],
+        new_next_run: Optional[str],
+    ) -> bool:
+        """Atomically move a due task's ``next_run`` on before running it.
+
+        Only the caller whose update matches *expected_next_run* gets
+        ``True``, so a due occurrence runs once even when several scheduler
+        processes poll the same database.
+        """
+        cur = self._conn.execute(
+            "UPDATE scheduled_tasks SET next_run = ? "
+            "WHERE id = ? AND status = 'active' AND next_run = ?",
+            (new_next_run, task_id, expected_next_run),
+        )
+        self._conn.commit()
+        return cur.rowcount == 1
+
+    # -- Leases --------------------------------------------------------------
+
+    def acquire_lease(self, name: str, owner: str, now: float, ttl: float) -> bool:
+        """Acquire or renew lease *name* for *owner*; return whether it is held."""
+        self._conn.execute(_UPSERT_LEASE, (name, owner, now + ttl, now))
+        self._conn.commit()
+        row = self._conn.execute(
+            "SELECT owner FROM scheduler_leases WHERE name = ?", (name,)
+        ).fetchone()
+        return row is not None and row["owner"] == owner
+
+    def release_lease(self, name: str, owner: str) -> None:
+        """Release lease *name* if *owner* holds it."""
+        self._conn.execute(
+            "DELETE FROM scheduler_leases WHERE name = ? AND owner = ?",
+            (name, owner),
+        )
+        self._conn.commit()
+
+    def lease_holder(self, name: str, now: float) -> Optional[str]:
+        """Return the owner of an unexpired lease *name*, or ``None``."""
+        row = self._conn.execute(
+            "SELECT owner FROM scheduler_leases WHERE name = ? AND expires_at >= ?",
+            (name, now),
+        ).fetchone()
+        return row["owner"] if row is not None else None
 
     # -- Run logs ------------------------------------------------------------
 

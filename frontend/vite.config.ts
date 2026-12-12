@@ -1,5 +1,6 @@
+import type { IncomingMessage } from 'http';
 import path from 'path';
-import { defineConfig } from 'vite';
+import { defineConfig, type ProxyOptions } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
@@ -13,6 +14,37 @@ const apiTarget = process.env.OPENJARVIS_VITE_PROXY_TARGET
   || process.env.VITE_API_URL
   || 'http://localhost:8000';
 
+// The dashboard is served by Vite itself, so its API calls are same-origin and
+// need no CORS. They reach the API without their Origin header, so the API
+// treats them like any other local client whatever port Vite runs on. Every
+// other page keeps its Origin, and the API refuses its WebSockets and writes.
+const LOOPBACK_HOST = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i;
+
+function fromDashboard(req: IncomingMessage): boolean {
+  const { origin, host } = req.headers;
+  // Vite checks the Host of HTTP requests but not of proxied WebSocket
+  // upgrades, so a DNS-rebinding page must be ruled out here too.
+  return (
+    typeof origin === 'string'
+    && typeof host === 'string'
+    && LOOPBACK_HOST.test(host)
+    && origin.toLowerCase() === `http://${host.toLowerCase()}`
+  );
+}
+
+const apiProxy: ProxyOptions = {
+  target: apiTarget,
+  changeOrigin: true,
+  configure(proxy) {
+    proxy.on('proxyReq', (proxyReq, req) => {
+      if (fromDashboard(req)) proxyReq.removeHeader('origin');
+    });
+    proxy.on('proxyReqWs', (proxyReq, req) => {
+      if (fromDashboard(req)) proxyReq.removeHeader('origin');
+    });
+  },
+};
+
 export default defineConfig({
   resolve: {
     alias: {
@@ -25,7 +57,7 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       manifest: {
-        name: 'OpenJarvis',
+        name: 'Koi-Jarvis',
         short_name: 'Jarvis',
         description: 'On-device AI assistant',
         theme_color: '#161618',
@@ -45,7 +77,7 @@ export default defineConfig({
   build: {
     outDir: '../src/openjarvis/server/static',
     emptyOutDir: true,
-    // Preserve the Vite 6 browser baseline for existing desktop webviews.
+    // Preserve the Vite 6 browser baseline.
     target: ['es2020', 'edge88', 'firefox78', 'chrome87', 'safari14'],
     rolldownOptions: {
       output: {
@@ -65,18 +97,17 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    // No CORS: only the dashboard, a same-origin page, uses this server. By
+    // default Vite would let any http://localhost:<port> page call the proxy.
+    cors: false,
     proxy: {
       // ws: true is required for the /v1/agents/events WebSocket. Without it
       // Vite proxies the HTTP request but not the upgrade, so the socket never
       // opens — no error, no close event, just silence — and every live agent
       // view sits empty in dev while working in a production build.
-      '/v1': {
-        target: apiTarget,
-        changeOrigin: true,
-        ws: true,
-      },
-      '/health': apiTarget,
-      '/api': apiTarget,
+      '/v1': { ...apiProxy, ws: true },
+      '/health': apiProxy,
+      '/api': apiProxy,
     },
   },
 });

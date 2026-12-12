@@ -134,13 +134,16 @@ export function ChatArea() {
 
   return (
     <div className="flex flex-col h-full">
-      {/* Toggle bar */}
-      <div className="flex items-center justify-end px-3 py-1.5 shrink-0">
+      {/* Toggle bar. With the panel closed this sits under the fixed approvals bell, so leave room for it. */}
+      <div className={`flex items-center justify-end pl-3 ${systemPanelOpen ? 'pr-3' : 'pr-14'} py-1.5 shrink-0`}>
         <button
           onClick={toggleSystemPanel}
           className="p-1.5 rounded-md transition-colors cursor-pointer"
           style={{ color: 'var(--color-text-tertiary)' }}
           title={`${systemPanelOpen ? 'Hide' : 'Show'} system panel (${navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'}+I)`}
+          aria-label={`${systemPanelOpen ? 'Hide' : 'Show'} system panel`}
+          aria-expanded={systemPanelOpen}
+          aria-keyshortcuts="Control+I"
         >
           <PanelIcon size={16} />
         </button>
@@ -157,7 +160,7 @@ export function ChatArea() {
         >
           <Database size={16} style={{ color: 'var(--color-accent)', flexShrink: 0 }} />
           <span style={{ color: 'var(--color-text-secondary)', flex: 1 }}>
-            Connect your data sources (Gmail, iMessage, Slack, etc.) to get personalized answers.
+            No data sources connected.
           </span>
           <button
             onClick={() => navigate('/data-sources')}
@@ -168,6 +171,7 @@ export function ChatArea() {
           </button>
           <button
             onClick={() => setBannerDismissed(true)}
+            aria-label="Dismiss"
             className="p-1 rounded cursor-pointer"
             style={{ color: 'var(--color-text-tertiary)', background: 'transparent', border: 'none' }}
           >
@@ -192,7 +196,7 @@ export function ChatArea() {
               {getGreeting()}
             </h2>
             <p className="text-sm text-center max-w-sm mb-6" style={{ color: 'var(--color-text-secondary)' }}>
-              Ask anything. Your AI runs locally — private, fast, and always available.
+              Ask anything.
             </p>
 
             {/* Quick action hints */}

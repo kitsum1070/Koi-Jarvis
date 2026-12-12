@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { motion } from 'motion/react';
 import { useAppStore } from '../lib/store';
+import { handleTabListKeys } from '../lib/keyboard-nav';
 import {
   fetchManagedAgents,
   fetchAgentChannels,
@@ -15,14 +16,14 @@ import {
   indexMemoryPath,
 } from '../lib/api';
 import type { ChannelBinding, ManagedAgent, MemoryStats, MemorySearchResult } from '../lib/api';
-import { getBase, isTauri } from '../lib/api';
+import { apiFetch } from '../lib/api';
 import {
   Database, MessageSquare, Loader2, Brain, Search, FolderOpen, FileText,
   Mail, Hash, MessageCircle, CalendarDays, Contact, StickyNote, BookText,
   Package, Upload, Link2, PhoneCall,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { SOURCE_CATALOG } from '../types/connectors';
+import { CONNECTOR_DESCRIPTIONS, SOURCE_CATALOG } from '../types/connectors';
 import type { ConnectRequest, ConnectorMeta, SyncStatus, OAuthSetupInfo } from '../types/connectors';
 import { listConnectors, connectSource, disconnectSourceUntilComplete, getConnector, getSyncStatus, triggerSync, startServerOAuth } from '../lib/connectors-api';
 
@@ -208,8 +209,7 @@ function GenericConnectPanel({
     return (
       <div>
         <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginBottom: 10 }}>
-          {displayName} reads data directly from this device. Grant access if
-          prompted, then connect.
+          Reads data on this device. Grant access if asked.
         </div>
         <button
           onClick={() => onConnect({})}
@@ -231,14 +231,11 @@ function GenericConnectPanel({
   if (authType === 'token') {
     return (
       <div>
-        <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginBottom: 10 }}>
-          Enter your {displayName} API token.
-        </div>
         <InlineConnectForm
           fields={connectorId === 'weather'
             ? [
                 { name: 'token', placeholder: 'OpenWeather API key', type: 'password' },
-                { name: 'location', placeholder: 'City, country (for example: Boston,US)', type: 'text' },
+                { name: 'location', placeholder: 'City, country (for example London,GB)', type: 'text' },
               ]
             : [{ name: 'token', placeholder: `${displayName} API token`, type: 'password' }]}
           loading={loading}
@@ -254,8 +251,7 @@ function GenericConnectPanel({
     return (
       <div>
         <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginBottom: 10 }}>
-          OAuth app credentials are already configured. Continue directly to
-          {oauthSetup.provider ? ` ${oauthSetup.provider}` : ' the provider'} sign-in.
+          App credentials are already set up.
         </div>
         <button
           onClick={onOAuthStart}
@@ -296,9 +292,6 @@ function GenericConnectPanel({
           </a>
         </div>
       )}
-      <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginBottom: 10 }}>
-        Paste the Client ID and Client Secret from the app you created above.
-      </div>
       <InlineConnectForm
         fields={[
           { name: 'email', placeholder: 'Client ID', type: 'text' },
@@ -333,7 +326,7 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
     setError('');
     setResult('');
     try {
-      const res = await fetch(`${getBase()}/v1/connectors/upload/ingest`, {
+      const res = await apiFetch('/v1/connectors/upload/ingest', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ title: title.trim(), content }),
@@ -343,7 +336,7 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
         throw new Error(err.detail || `Upload failed: ${res.status}`);
       }
       const data = await res.json();
-      setResult(`Added ${data.chunks_added} chunk${data.chunks_added !== 1 ? 's' : ''} to knowledge base`);
+      setResult(data.chunks_added ? 'Added' : 'Nothing to add');
       setTitle('');
       setContent('');
       onDone?.();
@@ -364,7 +357,7 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
       for (const f of files) formData.append('files', f);
       if (title.trim()) formData.append('title', title.trim());
 
-      const res = await fetch(`${getBase()}/v1/connectors/upload/ingest/files`, {
+      const res = await apiFetch('/v1/connectors/upload/ingest/files', {
         method: 'POST',
         body: formData,
       });
@@ -373,7 +366,7 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
         throw new Error(err.detail || `Upload failed: ${res.status}`);
       }
       const data = await res.json();
-      setResult(`Added ${data.chunks_added} chunk${data.chunks_added !== 1 ? 's' : ''} from ${files.length} file${files.length !== 1 ? 's' : ''}`);
+      setResult(data.chunks_added ? `Added ${files.length} file${files.length !== 1 ? 's' : ''}` : 'Nothing to add');
       setFiles([]);
       setTitle('');
       onDone?.();
@@ -404,12 +397,29 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
   return (
     <div>
       {/* Tab bar */}
-      <div style={{ display: 'flex', gap: 4, marginBottom: 10,
-        background: 'var(--color-bg)', borderRadius: 6, padding: 2 }}>
-        <button style={tabStyle(tab === 'paste')} onClick={() => setTab('paste')}>
+      <div
+        role="tablist"
+        aria-label="Add documents"
+        onKeyDown={handleTabListKeys}
+        style={{ display: 'flex', gap: 4, marginBottom: 10,
+          background: 'var(--color-bg)', borderRadius: 6, padding: 2 }}
+      >
+        <button
+          role="tab"
+          aria-selected={tab === 'paste'}
+          tabIndex={tab === 'paste' ? 0 : -1}
+          style={tabStyle(tab === 'paste')}
+          onClick={() => setTab('paste')}
+        >
           Paste Text
         </button>
-        <button style={tabStyle(tab === 'upload')} onClick={() => setTab('upload')}>
+        <button
+          role="tab"
+          aria-selected={tab === 'upload'}
+          tabIndex={tab === 'upload' ? 0 : -1}
+          style={tabStyle(tab === 'upload')}
+          onClick={() => setTab('upload')}
+        >
           Upload Files
         </button>
       </div>
@@ -427,7 +437,7 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
           <textarea
             value={content}
             onChange={(e) => setContent(e.target.value)}
-            placeholder="Paste your text here..."
+            placeholder="Paste text"
             rows={6}
             style={{
               ...inputStyle,
@@ -446,7 +456,7 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
               borderRadius: 6, fontSize: 12, cursor: 'pointer',
             }}
           >
-            {busy ? 'Adding...' : 'Add to Knowledge Base'}
+            {busy ? 'Adding...' : 'Add'}
           </button>
         </>
       )}
@@ -478,7 +488,7 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
               borderRadius: 6, fontSize: 12, cursor: 'pointer',
             }}
           >
-            {busy ? 'Uploading...' : 'Upload & Index'}
+            {busy ? 'Uploading...' : 'Upload'}
           </button>
         </>
       )}
@@ -566,7 +576,7 @@ function GmailOAuthAdvanced({
           textDecoration: 'underline',
         }}
       >
-        {open ? 'Hide advanced' : 'Advanced: Connect with Google OAuth'}
+        {open ? 'Hide Google OAuth' : 'Use Google OAuth instead'}
       </button>
       {open && (
         <div
@@ -579,17 +589,16 @@ function GmailOAuthAdvanced({
           }}
         >
           <div style={{ fontSize: 11, color: 'var(--color-text-tertiary)', marginBottom: 8 }}>
-            For developers with an existing Google Cloud project. Enable the
-            Gmail API and create a Desktop OAuth client at{' '}
+            Enable the Gmail API, create a Desktop OAuth client in{' '}
             <a
               href="https://console.cloud.google.com/apis/credentials"
               target="_blank"
               rel="noopener noreferrer"
               style={{ color: 'var(--color-accent)', textDecoration: 'underline' }}
             >
-              Google Cloud Credentials →
-            </a>{' '}
-            then paste the Client ID and Client Secret below.
+              Google Cloud Credentials
+            </a>
+            , then paste its Client ID and Client Secret.
           </div>
           <InlineConnectForm
             fields={[
@@ -684,7 +693,7 @@ export function SyncStatusDisplay({
     return (
       <div>
         <div style={{ fontSize: 12, color: 'var(--color-warning)', marginBottom: 4 }}>
-          Disconnect pending — waiting for the active sync to stop.
+          Disconnect pending: waiting for the active sync to stop.
         </div>
         <div style={{ fontSize: 10.5, color: 'var(--color-text-tertiary)' }}>
           Indexed data will be cleaned up before this source disconnects.
@@ -730,7 +739,7 @@ export function SyncStatusDisplay({
 
   // Actively syncing — single status line + reassurance line.
   if (sync?.state === 'syncing' || syncing) {
-    const rangeLabel = backlogRange ?? 'building corpus';
+    const rangeLabel = backlogRange;
     return (
       <div>
         <div style={{ fontSize: 11, color: 'var(--color-warning)', marginBottom: 4 }}>
@@ -738,15 +747,17 @@ export function SyncStatusDisplay({
           <span key={totalIndexed} className="sync-bump">
             {totalIndexed.toLocaleString()} {unitLabel}
           </span>{' '}
-          <span style={{ color: 'var(--color-text-tertiary)' }}>
-            ({rangeLabel})
-          </span>{' '}
+          {rangeLabel && (
+            <span style={{ color: 'var(--color-text-tertiary)' }}>
+              ({rangeLabel}){' '}
+            </span>
+          )}
           <span style={{ color: 'var(--color-text-tertiary)' }}>
             · Still indexing…
           </span>
         </div>
         <div style={{ fontSize: 10.5, color: 'var(--color-text-tertiary)' }}>
-          Deep Research available now · results improve as more {unitLabel} are indexed
+          Already searchable.
         </div>
       </div>
     );
@@ -757,7 +768,7 @@ export function SyncStatusDisplay({
   if (totalIndexed > 0) {
     const lastSyncLabel = formatTimeAgo(sync?.last_sync);
     const rangeLabel = isComplete
-      ? 'complete inbox'
+      ? 'everything'
       : backlogRange;
     return (
       <div>
@@ -805,8 +816,8 @@ export function SyncStatusDisplay({
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <span style={{ fontSize: 12, color: 'var(--color-text-tertiary)' }}>
           {hasSynced
-            ? `Synced — 0 ${unitLabel} found`
-            : 'Connected — not synced yet'}
+            ? `Synced, no ${unitLabel} found`
+            : 'Connected, not synced yet'}
         </span>
         <button
           onClick={handleSync}
@@ -820,11 +831,6 @@ export function SyncStatusDisplay({
           }}
         >{syncing ? 'Syncing...' : hasSynced ? 'Re-sync' : 'Sync Now'}</button>
       </div>
-      {hasSynced && connectorId === 'slack' && (
-        <div style={{ fontSize: 10, color: 'var(--color-text-tertiary)', marginTop: 4 }}>
-          Tip: invite the bot to channels with /invite @OpenJarvis, then re-sync
-        </div>
-      )}
       {syncError && (
         <div style={{ fontSize: 11, color: 'var(--color-error)', marginTop: 4 }}>
           {syncError}
@@ -1001,7 +1007,7 @@ function DataSourcesSection() {
     } catch (err: any) {
       let errorMsg = err.message || 'Connection failed';
       if (id === 'gmail_imap' && (errorMsg.includes('auth') || errorMsg.includes('credentials') || errorMsg.includes('LOGIN'))) {
-        errorMsg = 'Invalid credentials — make sure you\'re using an App Password (16 characters), not your regular Gmail password.';
+        errorMsg = 'Gmail rejected the login. Use a 16-character app password, not your normal password.';
       }
       setConnectError(errorMsg);
       setConnectStage('');
@@ -1166,11 +1172,14 @@ function DataSourcesSection() {
                   borderStyle: isExpanded ? 'solid' : 'dashed',
                 }}
               >
-                <div
+                <button
+                  type="button"
+                  aria-expanded={isExpanded}
                   style={{
                     padding: '12px 14px', display: 'flex',
                     alignItems: 'center', gap: 12,
                     cursor: 'pointer',
+                    width: '100%', textAlign: 'left', background: 'transparent', border: 'none', color: 'inherit', font: 'inherit',
                   }}
                   onClick={() => setExpandedId(isExpanded ? null : c.connector_id)}
                 >
@@ -1179,18 +1188,18 @@ function DataSourcesSection() {
                       {meta?.display_name ?? c.display_name}
                     </div>
                     <div style={{ fontSize: 11, color: 'var(--color-text-tertiary)', marginTop: 2 }}>
-                      {meta?.description ?? 'Not connected'}
+                      {meta?.description ?? CONNECTOR_DESCRIPTIONS[c.connector_id] ?? ''}
                     </div>
                   </div>
                   <span style={{ color: 'var(--color-text-secondary)', fontSize: 12, fontWeight: 500 }}>
                     {isExpanded ? '× Close' : '+ Add'}
                   </span>
-                </div>
+                </button>
 
                 {isExpanded && c.connector_id === 'upload' && (
                   <div style={{ borderTop: '1px solid var(--color-border)', padding: 12 }}>
                     <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginBottom: 10 }}>
-                      Paste text or upload files (.txt, .md, .pdf, .docx, .csv) to add them to your knowledge base.
+                      Accepts .txt, .md, .pdf, .docx and .csv files.
                     </div>
                     <UploadForm onDone={loadConnectors} />
                   </div>
@@ -1350,23 +1359,23 @@ const MESSAGING_CHANNELS: MessagingChannelConfig[] = [
     type: 'slack',
     name: 'Slack',
     icon: '#',
-    description: 'DM your agent in any Slack workspace',
+    description: 'DM the assistant in Slack',
     setupSteps: [
-      '1. Go to api.slack.com/apps \u2192 click "Create New App" \u2192 choose "From an app manifest"',
-      '2. Select your workspace. When asked for the manifest format, choose JSON. Then paste the manifest below (click "Copy" to copy it):',
-      'COPYABLE:{"display_information":{"name":"OpenJarvis"},"features":{"app_home":{"home_tab_enabled":true,"messages_tab_enabled":true,"messages_tab_read_only_enabled":false},"bot_user":{"display_name":"OpenJarvis","always_online":true}},"oauth_config":{"scopes":{"bot":["chat:write","im:write","im:read","im:history","mpim:read","mpim:history","users:read","channels:read","channels:history","channels:join","groups:read","groups:history","app_mentions:read"]}},"settings":{"event_subscriptions":{"bot_events":["message.im"]},"socket_mode_enabled":true}}',
-      '3. Click "Next" \u2192 review the summary \u2192 click "Create". Then go to "Install App" in the left sidebar \u2192 click "Install to Workspace" \u2192 click "Allow"',
-      '4. In the left sidebar, click "OAuth & Permissions". Copy the "Bot User OAuth Token" (starts with xoxb-...)',
-      '5. In the left sidebar, click "Basic Information" \u2192 scroll to "App-Level Tokens" \u2192 click "Generate Token and Scopes" \u2192 name it "socket" \u2192 click "Add Scope" \u2192 select "connections:write" \u2192 click "Generate" \u2192 copy the token (starts with xapp-...)',
-      '6. (Optional) Still in "Basic Information", scroll to "Display Information" \u2192 upload the OpenJarvis icon as the app icon',
-      '7. Paste both tokens below and click Connect',
+      '1. At api.slack.com/apps, click "Create New App" \u2192 "From an app manifest".',
+      '2. Pick your workspace, choose JSON and paste this manifest:',
+      'COPYABLE:{"display_information":{"name":"Koi-Jarvis"},"features":{"app_home":{"home_tab_enabled":true,"messages_tab_enabled":true,"messages_tab_read_only_enabled":false},"bot_user":{"display_name":"Koi-Jarvis","always_online":true}},"oauth_config":{"scopes":{"bot":["chat:write","im:write","im:read","im:history","mpim:read","mpim:history","users:read","channels:read","channels:history","channels:join","groups:read","groups:history","app_mentions:read"]}},"settings":{"event_subscriptions":{"bot_events":["message.im"]},"socket_mode_enabled":true}}',
+      '3. Click "Next" \u2192 "Create". Then "Install App" \u2192 "Install to Workspace" \u2192 "Allow".',
+      '4. In "OAuth & Permissions", copy the "Bot User OAuth Token" (starts with xoxb-).',
+      '5. In "Basic Information" \u2192 "App-Level Tokens", click "Generate Token and Scopes", name it "socket", add the "connections:write" scope, click "Generate" and copy the token (starts with xapp-).',
+      '6. Optional: under "Display Information", upload the OpenJarvis icon.',
+      '7. Paste both tokens below.',
     ],
     fields: [
       { key: 'bot_token', label: 'Bot Token', placeholder: 'xoxb-...', type: 'password', required: true },
       { key: 'app_token', label: 'App Token', placeholder: 'xapp-...', type: 'password', required: true },
     ],
     activeLabel: () => 'Connected to Slack',
-    howToUse: () => 'Open Slack and DM @OpenJarvis to talk to your agent.',
+    howToUse: () => 'DM @Koi-Jarvis in Slack.',
   },
 ];
 
@@ -1424,7 +1433,7 @@ function SendBlueSection({
           <div style={{ flex: 1 }}>
             <div style={{ fontWeight: 600, fontSize: 13 }}>iMessage + SMS</div>
             <div style={{ fontSize: 11, color: 'var(--color-success)' }}>
-              Active &mdash; text {(cfg.phone_number as string) || 'your number'} to chat
+              Active: text {(cfg.phone_number as string) || 'your number'} to chat
             </div>
           </div>
           <button
@@ -1466,7 +1475,7 @@ function SendBlueSection({
       content: (
         <div>
           <div style={{ fontSize: 12, marginBottom: 8 }}>
-            SendBlue lets your agent send and receive iMessages and SMS. You need an account and API credentials.
+            You need a SendBlue account and its API key and secret.
           </div>
           <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
             <a
@@ -1485,11 +1494,8 @@ function SendBlueSection({
               rel="noopener noreferrer"
               style={{ color: 'var(--color-accent)', fontSize: 12, textDecoration: 'underline' }}
             >
-              2. Go to your API Credentials page &rarr;
+              2. Open API Credentials &rarr;
             </a>
-          </div>
-          <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', marginBottom: 6 }}>
-            Copy the "API Key" and "API Secret" from the credentials page and paste them below.
           </div>
           <input value={apiKey} onChange={(e) => setApiKey(e.target.value)}
             placeholder="API Key" style={{ ...inputStyle, marginTop: 4 }} />
@@ -1504,7 +1510,7 @@ function SendBlueSection({
       content: (
         <div>
           <div style={{ fontSize: 12, marginBottom: 8 }}>
-            Which phone number should SendBlue use? This is the number people will text to reach your agent.
+            The SendBlue number people will text.
           </div>
           <input value={phone} onChange={(e) => setPhone(e.target.value)}
             placeholder="+1XXXXXXXXXX" style={inputStyle} />
@@ -1513,11 +1519,11 @@ function SendBlueSection({
       canAdvance: phone.trim().length >= 10,
     },
     {
-      title: 'Set up webhook (ngrok tunnel)',
+      title: 'Webhook (optional)',
       content: (
         <div>
           <div style={{ fontSize: 12, marginBottom: 8 }}>
-            SendBlue needs a public URL to send incoming messages to your local server. Use ngrok to create a tunnel.
+            Incoming texts need a public URL to reach this PC. ngrok can give you one.
           </div>
           <div style={{
             fontSize: 11, lineHeight: 1.6,
@@ -1527,7 +1533,7 @@ function SendBlueSection({
             borderRadius: 6,
             borderLeft: '3px solid var(--color-accent, var(--color-accent-purple))',
           }}>
-            <div><strong>1.</strong> Open a terminal and run: <code style={{ color: 'var(--color-accent)', background: 'var(--color-bg)', padding: '1px 4px', borderRadius: 3 }}>ngrok http 8000</code></div>
+            <div><strong>1.</strong> Run <code style={{ color: 'var(--color-accent)', background: 'var(--color-bg)', padding: '1px 4px', borderRadius: 3 }}>ngrok http 8000</code></div>
             <div style={{ marginTop: 4 }}><strong>2.</strong> Copy the <code style={{ color: 'var(--color-accent)', background: 'var(--color-bg)', padding: '1px 4px', borderRadius: 3 }}>https://</code> forwarding URL (e.g. https://abc123.ngrok.io)</div>
             <div style={{ marginTop: 4 }}><strong>3.</strong> Paste it below and click "Register Webhook"</div>
           </div>
@@ -1550,23 +1556,18 @@ function SendBlueSection({
               }}
             >
               {webhookStatus === 'registering' ? 'Registering...'
-                : webhookStatus === 'done' ? 'Registered!'
+                : webhookStatus === 'done' ? 'Registered'
                 : webhookStatus === 'error' ? 'Retry'
                 : 'Register Webhook'}
             </button>
           </div>
-          {webhookStatus === 'done' && (
-            <div style={{ fontSize: 11, color: 'var(--color-success)', marginTop: 6 }}>
-              Webhook registered! Incoming texts will be forwarded to your agent.
-            </div>
-          )}
           {webhookStatus === 'error' && (
             <div style={{ fontSize: 11, color: 'var(--color-error)', marginTop: 6 }}>
-              Failed to register webhook. Check your ngrok URL and SendBlue credentials.
+              Could not register the webhook. Check the ngrok URL and the SendBlue keys.
             </div>
           )}
           <div style={{ fontSize: 10, color: 'var(--color-text-tertiary)', marginTop: 8 }}>
-            Don't have ngrok? <a href="https://ngrok.com/download" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-accent)', textDecoration: 'underline' }}>Download it free</a>. You can also skip this step and register the webhook later.
+            <a href="https://ngrok.com/download" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-accent)', textDecoration: 'underline' }}>Get ngrok</a>. You can skip this and register the webhook later.
           </div>
         </div>
       ),
@@ -1599,7 +1600,7 @@ function SendBlueSection({
       setWebhookUrl('');
       setWebhookStatus('idle');
     } catch (err: any) {
-      setError(err.message || 'Failed to connect');
+      setError(err.message || 'Could not connect');
     } finally {
       setLoading(false);
     }
@@ -1612,10 +1613,13 @@ function SendBlueSection({
       borderRadius: 8, marginBottom: 10,
       overflow: 'hidden',
     }}>
-      <div
+      <button
+        type="button"
+        aria-expanded={step >= 0}
         style={{
           display: 'flex', alignItems: 'center',
           padding: '12px 14px', cursor: 'pointer',
+          width: '100%', textAlign: 'left', background: 'transparent', border: 'none', color: 'inherit', font: 'inherit',
         }}
         onClick={() => setStep(step === 0 && !apiKey ? -1 : 0)}
       >
@@ -1623,13 +1627,13 @@ function SendBlueSection({
         <div style={{ flex: 1 }}>
           <div style={{ fontWeight: 600, fontSize: 13 }}>iMessage + SMS (SendBlue)</div>
           <div style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>
-            Let people text your agent from any phone
+            Text the assistant from any phone
           </div>
         </div>
         <span style={{ color: 'var(--color-accent-purple)', fontSize: 11, fontWeight: 500 }}>
           {step >= 0 ? 'Set Up' : '+ Add'}
         </span>
-      </div>
+      </button>
 
       {step >= 0 && (
         <div style={{ borderTop: '1px solid var(--color-border)', padding: 14 }}>
@@ -1942,7 +1946,7 @@ function MemorySection() {
       .then((s) => { setStats(s); setStatsError(''); })
       .catch((error: unknown) => {
         setStats(null);
-        setStatsError(error instanceof Error && error.message ? error.message : 'Could not reach memory backend');
+        setStatsError(error instanceof Error && error.message ? error.message : 'Memory is not responding');
       });
   }, []);
 
@@ -1968,31 +1972,6 @@ function MemorySection() {
     }
   };
 
-  const handleBrowse = async () => {
-    if (isTauri()) {
-      try {
-        const { open } = await import('@tauri-apps/plugin-dialog');
-        const selected = await open({ directory: true, multiple: false, title: 'Select folder to index' });
-        if (selected) setIndexPath(selected as string);
-        return;
-      } catch {
-        // fall through to browser picker
-      }
-    }
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.setAttribute('webkitdirectory', '');
-    input.onchange = () => {
-      const files = input.files;
-      if (files && files.length > 0) {
-        const rel = (files[0] as any).webkitRelativePath || '';
-        const folder = rel.split('/')[0];
-        if (folder) setIndexPath(folder);
-      }
-    };
-    input.click();
-  };
-
   const handleIndex = async () => {
     if (!indexPath.trim()) return;
     setIndexing(true);
@@ -2000,7 +1979,7 @@ function MemorySection() {
     setIndexError('');
     try {
       const res = await indexMemoryPath(indexPath.trim());
-      setIndexResult(`Indexed ${res.chunks_indexed} chunk${res.chunks_indexed !== 1 ? 's' : ''}`);
+      setIndexResult(`Indexed ${res.chunks_indexed} entr${res.chunks_indexed !== 1 ? 'ies' : 'y'}`);
       setIndexPath('');
       loadStats();
     } catch (err: any) {
@@ -2017,11 +1996,11 @@ function MemorySection() {
     setStoreError('');
     try {
       await storeMemory(storeContent.trim());
-      setStoreResult('Stored successfully');
+      setStoreResult('Stored');
       setStoreContent('');
       loadStats();
     } catch (err: any) {
-      setStoreError(err.message || 'Failed to store');
+      setStoreError(err.message || 'Could not store the text');
     } finally {
       setStoring(false);
     }
@@ -2046,14 +2025,14 @@ function MemorySection() {
               <Brain size={18} style={{ color: 'var(--color-accent-purple)' }} />
             </div>
             <div className="min-w-0">
-              <h3 className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>Memory Backend</h3>
+              <h3 className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>Memory</h3>
               {statsError ? (
                 <div className="mt-0.5">
                   <p role="alert" className="text-xs break-words" style={{ color: 'var(--color-error)' }}>{statsError}</p>
                   <button
                     type="button"
                     onClick={loadStats}
-                    aria-label="Retry memory backend status"
+                    aria-label="Retry loading memory"
                     className="text-xs underline cursor-pointer mt-1"
                     style={{ color: 'var(--color-accent)' }}
                   >
@@ -2066,7 +2045,7 @@ function MemorySection() {
                     background: stats.entries > 0 ? 'var(--color-success)' : 'var(--color-text-tertiary)',
                   }} />
                   <span className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-                    {stats.backend} &middot; {stats.entries.toLocaleString()} {stats.entries === 1 ? 'chunk' : 'chunks'}
+                    {stats.backend} &middot; {stats.entries.toLocaleString()} {stats.entries === 1 ? 'entry' : 'entries'}
                   </span>
                 </div>
               ) : (
@@ -2102,7 +2081,7 @@ function MemorySection() {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter') handleSearch(); }}
-              placeholder="What are you looking for?"
+              placeholder="Search memory"
               className="w-full text-sm px-3 py-2 rounded-lg outline-none transition-colors"
               style={{
                 background: 'var(--color-bg)',
@@ -2130,7 +2109,7 @@ function MemorySection() {
         {searchDone && searchResults.length === 0 && (
           <div className="flex flex-col items-center py-6 gap-2">
             <Search size={20} style={{ color: 'var(--color-text-tertiary)', opacity: 0.4 }} />
-            <p className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>No matching memories found</p>
+            <p className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>No matches</p>
           </div>
         )}
         {searchResults.length > 0 && (
@@ -2185,14 +2164,11 @@ function MemorySection() {
             <FolderOpen size={14} style={{ color: 'var(--color-accent-purple)' }} />
             <h3 className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>Index Folder</h3>
           </div>
-          <p className="text-xs mb-3" style={{ color: 'var(--color-text-tertiary)' }}>
-            Scan a folder and index all supported files into memory.
-          </p>
           <div className="flex gap-2 mb-2">
             <input
               value={indexPath}
               onChange={(e) => setIndexPath(e.target.value)}
-              placeholder="~/Documents/notes"
+              placeholder="C:\Users\you\Documents\notes"
               className="flex-1 text-sm px-3 py-2 rounded-lg outline-none"
               style={{
                 background: 'var(--color-bg)',
@@ -2200,20 +2176,6 @@ function MemorySection() {
                 color: 'var(--color-text)',
               }}
             />
-            {isTauri() && (
-              <button
-                onClick={handleBrowse}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium cursor-pointer transition-colors whitespace-nowrap"
-                style={{
-                  background: 'var(--color-bg)',
-                  border: '1px solid var(--color-border)',
-                  color: 'var(--color-text-secondary)',
-                }}
-              >
-                <FolderOpen size={12} />
-                Browse
-              </button>
-            )}
           </div>
           <button
             onClick={handleIndex}
@@ -2245,13 +2207,10 @@ function MemorySection() {
             <FileText size={14} style={{ color: 'var(--color-accent-purple)' }} />
             <h3 className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>Store Text</h3>
           </div>
-          <p className="text-xs mb-3" style={{ color: 'var(--color-text-tertiary)' }}>
-            Paste any text to add directly to your memory store.
-          </p>
           <textarea
             value={storeContent}
             onChange={(e) => setStoreContent(e.target.value)}
-            placeholder="Paste or type content here..."
+            placeholder="Paste or type text"
             rows={4}
             className="w-full text-sm px-3 py-2 rounded-lg outline-none resize-y"
             style={{
@@ -2342,22 +2301,25 @@ export function DataSourcesPage() {
       <div className="max-w-5xl mx-auto">
       <header className="mb-6">
         <h1 className="text-lg font-semibold" style={{ color: 'var(--color-text)' }}>
-          Data Sources, Channels &amp; Memory
+          Data Sources
         </h1>
-        <p className="text-sm mt-2 max-w-2xl" style={{ color: 'var(--color-text-secondary)' }}>
-          Connect personal data so the assistant can search across everything, and set up messaging channels to chat from your phone.
-        </p>
       </header>
 
       <div
+        role="tablist"
+        aria-label="Data sources sections"
         className="flex gap-1 mb-6"
         style={{ borderBottom: '1px solid var(--color-border)' }}
+        onKeyDown={handleTabListKeys}
       >
         {tabs.map((tab) => {
           const isActive = activeTab === tab.id;
           return (
             <button
               key={tab.id}
+              role="tab"
+              aria-selected={isActive}
+              tabIndex={isActive ? 0 : -1}
               onClick={() => setActiveTab(tab.id)}
               className="relative px-4 py-2.5 text-sm transition-colors cursor-pointer"
               style={{

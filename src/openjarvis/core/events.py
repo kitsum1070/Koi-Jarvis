@@ -66,6 +66,7 @@ class EventType(str, Enum):
     # Phase 22 — Operators
     OPERATOR_TICK_START = "operator_tick_start"
     OPERATOR_TICK_END = "operator_tick_end"
+    OPERATOR_RATE_LIMITED = "operator_rate_limited"
     # Managed agent lifecycle (distinct from OPERATOR_TICK_* for the operator subsystem)
     AGENT_TICK_START = "agent_tick_start"
     AGENT_TICK_END = "agent_tick_end"
@@ -82,6 +83,8 @@ class EventType(str, Enum):
     OPTIMIZE_TRIAL_END = "optimize_trial_end"
     OPTIMIZE_RUN_END = "optimize_run_end"
     FEEDBACK_RECEIVED = "feedback_received"
+    # Reminders (openjarvis.reminders)
+    REMINDER_DUE = "reminder_due"
 
 
 @dataclass(slots=True)

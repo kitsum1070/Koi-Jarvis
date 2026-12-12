@@ -138,7 +138,7 @@ export function SourcePicker({ onContinue }: { onContinue: (selectedIds: string[
           Connect your sources
         </h2>
         <p className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>
-          Choose which data sources to include in your personal knowledge base.
+          You can change this later in Data Sources.
         </p>
       </div>
 

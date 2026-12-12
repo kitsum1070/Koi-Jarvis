@@ -81,6 +81,7 @@ The primary endpoint for generating chat completions. Accepts the same request f
 | `max_tokens`  | `integer`         | `1024`  | Maximum number of tokens to generate.                        |
 | `stream`      | `boolean`         | `false` | Whether to stream the response via SSE.                      |
 | `tools`       | `array` or `null` | `null`  | Tool definitions in OpenAI function-calling format.          |
+| `memory_context` | `boolean`      | `true`  | OpenJarvis extension. `false` skips the memory context the server would otherwise add to the system prompt for this request. |
 
 Each message object:
 
@@ -480,9 +481,23 @@ The server also reads from other config sections at startup:
 - **`[intelligence]`** -- provides the fallback `default_model` when no model is specified.
 - **`[agent]`** -- supplies `max_turns` for multi-turn agents like `orchestrator`.
 
+### Browser access
+
+Web pages on other sites must not be able to drive a server on your machine, so every request is checked before it reaches a route:
+
+- The `Host` header must be `localhost`, an IP address, the bind host or a name in `[server] allowed_hosts`. Other names get `403`, which stops DNS rebinding. `/webhooks/` routes skip this check because they verify each sender's signature.
+- A WebSocket handshake, or a `POST`, `PUT`, `PATCH` or `DELETE` request, gets `403` when its `Origin` header names a page outside `cors_origins` and `extra_origins` (a page the server delivered itself is always allowed), or when it has no `Origin` but `Sec-Fetch-Site` says another site sent it.
+- Clients that are not browsers send no `Origin` and are not affected.
+
+```toml
+[server]
+extra_origins = ["http://127.0.0.1:3000"]   # your own web app that calls the API
+allowed_hosts = ["jarvis.example.com"]       # a LAN name or reverse-proxy host
+```
+
 ## Running Behind a Reverse Proxy
 
-For production deployments, run OpenJarvis behind a reverse proxy like Nginx or Caddy for TLS termination, rate limiting, and authentication.
+For production deployments, run OpenJarvis behind a reverse proxy like Nginx or Caddy for TLS termination, rate limiting, and authentication. Both examples below pass the public host name through, so add it to `[server] allowed_hosts`.
 
 ### Nginx
 

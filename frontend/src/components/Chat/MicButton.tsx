@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import type { SpeechState } from '../../hooks/useSpeech';
 
 interface MicButtonProps {
@@ -10,6 +10,7 @@ interface MicButtonProps {
 
 export function MicButton({ state, onClick, disabled, reason }: MicButtonProps) {
   const [showTooltip, setShowTooltip] = useState(false);
+  const tooltipId = useId();
 
   const tooltipText =
     reason === 'not-enabled'
@@ -31,10 +32,16 @@ export function MicButton({ state, onClick, disabled, reason }: MicButtonProps) 
       className="relative"
       onMouseEnter={() => setShowTooltip(true)}
       onMouseLeave={() => setShowTooltip(false)}
+      onFocus={() => setShowTooltip(true)}
+      onBlur={() => setShowTooltip(false)}
     >
       <button
-        onClick={onClick}
-        disabled={isInactive}
+        type="button"
+        onClick={() => { if (!isInactive) onClick(); }}
+        aria-disabled={isInactive || undefined}
+        aria-label="Voice input"
+        aria-pressed={state === 'recording'}
+        aria-describedby={isInactive ? tooltipId : undefined}
         className="p-2 rounded-xl transition-all shrink-0"
         style={{
           background: state === 'recording'
@@ -63,8 +70,11 @@ export function MicButton({ state, onClick, disabled, reason }: MicButtonProps) 
           </svg>
         )}
       </button>
-      {showTooltip && isInactive && (
+      {isInactive && (
         <div
+          id={tooltipId}
+          role="tooltip"
+          hidden={!showTooltip}
           className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2.5 py-1.5 rounded-lg text-xs whitespace-nowrap pointer-events-none"
           style={{
             background: 'var(--color-text)',

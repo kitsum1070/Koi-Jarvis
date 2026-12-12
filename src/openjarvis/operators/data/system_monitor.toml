@@ -5,13 +5,20 @@ version = "0.1.0"
 description = "Monitors system health, stores alerts, reports anomalies."
 author = "openjarvis"
 metrics = ["checks_run", "alerts_generated"]
+# Allow-list of capabilities this operator's tool calls may use.
+required_capabilities = ["memory:read", "memory:write"]
+
+# Runs every five minutes (12 runs per hour); leave headroom for manual runs.
+[operator.limits]
+max_runs_per_hour = 20
+max_inference_calls_per_run = 20
 
 [operator.schedule]
 type = "interval"
 value = "300"
 
 [operator.agent]
-tools = ["think", "memory_store", "memory_retrieve"]
+tools = ["think", "memory_store", "memory_retrieve", "record_metric"]
 max_turns = 10
 temperature = 0.2
 system_prompt = """
@@ -39,4 +46,9 @@ If any anomalies are detected:
 ### Phase 4: Status Update
 Store your updated state with memory_store using key "operator:system_monitor:state"
 as a JSON object with: last_run, checks_performed, alerts_generated, system_status.
+
+### Metrics
+Before finishing, call record_metric with name "checks_run" and the number of
+checks you performed. For each alert you store, call record_metric with name
+"alerts_generated" and value 1.
 """

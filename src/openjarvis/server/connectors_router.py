@@ -180,8 +180,8 @@ def create_connectors_router():
         through to the normal ``handle_callback`` / token path).
 
         Raises ``HTTPException(400)`` when the pair is present but malformed or
-        the connector has no OAuth provider — per the silent-failure discipline
-        in REVIEW.md, a bad credential surfaces an actionable error rather than
+        the connector has no OAuth provider, so a bad credential surfaces an
+        actionable error rather than
         a perpetual ``pending`` state.
         """
         from openjarvis.connectors.oauth import (

@@ -87,6 +87,7 @@ class OperativeAgent(ToolUsingAgent):
     ) -> AgentResult:
         """Execute a single operator tick."""
         self._emit_turn_start(input)
+        loop_guard = self._new_loop_guard()
 
         # 1. Build system prompt with state context
         sys_parts: list[str] = []
@@ -130,8 +131,8 @@ class OperativeAgent(ToolUsingAgent):
         for _turn in range(self._max_turns):
             turns += 1
 
-            if self._loop_guard:
-                messages = self._loop_guard.compress_context(messages)
+            if loop_guard:
+                messages = loop_guard.compress_context(messages)
 
             gen_kwargs: dict[str, Any] = {}
             if openai_tools:
@@ -167,8 +168,8 @@ class OperativeAgent(ToolUsingAgent):
 
             for tc in tool_calls:
                 # Loop guard check
-                if self._loop_guard:
-                    verdict = self._loop_guard.check_call(tc.name, tc.arguments)
+                if loop_guard:
+                    verdict = loop_guard.check_call(tc.name, tc.arguments)
                     if verdict.blocked:
                         tool_result = ToolResult(
                             tool_name=tc.name,

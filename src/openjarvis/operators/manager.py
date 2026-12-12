@@ -7,12 +7,29 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from openjarvis.operators.loader import load_operator
-from openjarvis.operators.types import OperatorManifest
+from openjarvis.operators.runtime import (
+    LEGACY_METRIC_ALIASES,
+    LEGACY_UNSUPPORTED_METRICS,
+    TICK_PROMPT,
+    OperatorCapabilityError,
+    OperatorRunSpec,
+    OperatorTickOutcome,
+    attach_operator_metrics_store,
+    custom_metric_names,
+    default_limits_from_config,
+    execute_operator_tick,
+    find_capability_violations,
+    get_operator_metrics_store,
+)
+from openjarvis.operators.types import OperatorLimits, OperatorManifest
 
 logger = logging.getLogger(__name__)
 
 # Default tick prompt sent to the operative agent
-_TICK_PROMPT = "[OPERATOR TICK] Execute your operational protocol."
+_TICK_PROMPT = TICK_PROMPT
+
+# Manifests shipped with the package.
+BUILTIN_OPERATORS_DIR = Path(__file__).resolve().parent / "data"
 
 
 class OperatorManager:
@@ -23,18 +40,95 @@ class OperatorManager:
     system:
         A ``JarvisSystem`` instance (used to access scheduler, session_store,
         memory_backend, and to run operators via ``system.ask()``).
+    default_limits:
+        Rate limits applied when a manifest's ``[operator.limits]`` leaves a
+        value unset. Defaults to the ``[operators]`` config section.
+    metrics_store:
+        Optional ``OperatorMetricsStore``. Defaults to one backed by the
+        telemetry database.
+    default_timezone:
+        IANA zone for cron schedules whose manifest sets none. Defaults to
+        ``[operators] timezone``, else the machine's local zone.
     """
 
-    def __init__(self, system: Any) -> None:
+    def __init__(
+        self,
+        system: Any,
+        *,
+        default_limits: Optional[OperatorLimits] = None,
+        metrics_store: Any = None,
+        default_timezone: Optional[str] = None,
+    ) -> None:
         self._system = system
         self._manifests: Dict[str, OperatorManifest] = {}
+        self._default_timezone = default_timezone
+        self._default_limits = default_limits or default_limits_from_config(
+            getattr(system, "config", None)
+        )
+        if metrics_store is not None:
+            attach_operator_metrics_store(system, metrics_store)
+        self._metrics_store = metrics_store
+
+    @property
+    def default_limits(self) -> OperatorLimits:
+        return self._default_limits
+
+    @property
+    def default_timezone(self) -> str:
+        if not self._default_timezone:
+            from openjarvis.scheduler.timezones import default_operator_timezone
+
+            self._default_timezone = default_operator_timezone(
+                getattr(self._system, "config", None)
+            )
+        return self._default_timezone
+
+    def schedule_timezone(self, operator_id: str) -> str:
+        """Return the zone the operator's cron schedule is evaluated in."""
+        manifest = self._manifests.get(operator_id)
+        if manifest is None:
+            raise KeyError(f"Operator not registered: {operator_id}")
+        return manifest.schedule_timezone or self.default_timezone
+
+    @property
+    def metrics_store(self) -> Any:
+        if self._metrics_store is None:
+            self._metrics_store = get_operator_metrics_store(self._system)
+        return self._metrics_store
 
     # -- Registration --------------------------------------------------------
 
     def register(self, manifest: OperatorManifest) -> None:
         """Register an operator manifest."""
+        previous = self._manifests.get(manifest.id)
         self._manifests[manifest.id] = manifest
+        if not manifest.required_capabilities and (
+            previous is None or previous.required_capabilities
+        ):
+            logger.warning(
+                "Operator %s declares no required_capabilities; its tool calls "
+                "are limited only by the global capability policy.",
+                manifest.id,
+            )
         logger.info("Registered operator: %s", manifest.id)
+
+    def validate_capabilities(self, operator_id: str) -> None:
+        """Raise ``OperatorCapabilityError`` if tools exceed the allow-list."""
+        manifest = self._manifests.get(operator_id)
+        if manifest is None:
+            raise KeyError(f"Operator not registered: {operator_id}")
+        violations = find_capability_violations(
+            manifest.tools, manifest.required_capabilities
+        )
+        if violations:
+            raise OperatorCapabilityError(operator_id, violations)
+
+    def effective_limits(self, operator_id: str) -> OperatorLimits:
+        """Return the operator's limits with defaults filled in."""
+        manifest = self._manifests.get(operator_id)
+        if manifest is None:
+            raise KeyError(f"Operator not registered: {operator_id}")
+        return manifest.limits.resolved(self._default_limits)
 
     def discover(self, directory: str | Path) -> List[OperatorManifest]:
         """Discover and register operator manifests from a directory.
@@ -58,15 +152,23 @@ class OperatorManager:
     # -- Lifecycle -----------------------------------------------------------
 
     def activate(self, operator_id: str) -> str:
-        """Activate an operator by creating a scheduler task.
+        """Activate an operator by creating (or refreshing) its scheduler task.
 
         Returns the scheduler task ID (deterministic: ``operator:{id}``).
-        Raises ``KeyError`` if the operator is not registered, or
-        ``RuntimeError`` if the scheduler is not available.
+        Activation is stored in the scheduler database, so it survives
+        restarts. Activating an operator that is already active refreshes the
+        task from the current manifest and keeps its next run unless the
+        schedule changed.
+
+        Raises ``KeyError`` if the operator is not registered,
+        ``OperatorCapabilityError`` if its tools need capabilities outside
+        ``required_capabilities``, or ``RuntimeError`` if the scheduler is
+        not available.
         """
         manifest = self._manifests.get(operator_id)
         if manifest is None:
             raise KeyError(f"Operator not registered: {operator_id}")
+        self.validate_capabilities(operator_id)
 
         scheduler = self._system.scheduler
         if scheduler is None:
@@ -75,17 +177,6 @@ class OperatorManager:
             )
 
         task_id = f"operator:{operator_id}"
-
-        # Check if already active
-        try:
-            existing = scheduler.list_tasks()
-            for t in existing:
-                if t.id == task_id and t.status == "active":
-                    logger.info("Operator %s already active", operator_id)
-                    return task_id
-        except Exception:
-            pass
-
         tools_str = ",".join(manifest.tools) if manifest.tools else ""
         metadata: Dict[str, Any] = {
             "operator_id": operator_id,
@@ -93,24 +184,103 @@ class OperatorManager:
             "temperature": manifest.temperature,
             "max_turns": manifest.max_turns,
             "metrics": manifest.metrics,
+            "required_capabilities": manifest.required_capabilities,
+            # Only explicit manifest values: the runtime fills unset ones from
+            # the config of the process that executes the tick.
+            "limits": manifest.limits.to_dict(),
+            # Cron expressions are evaluated in this zone, not in UTC.
+            "timezone": self.schedule_timezone(operator_id),
         }
 
-        # Use the scheduler's create_task but with a deterministic ID
-        task = scheduler.create_task(
+        existing = None
+        try:
+            existing = scheduler.get_task(task_id)
+        except Exception:
+            existing = None
+
+        if existing is not None and existing.status == "active":
+            schedule_changed = (
+                existing.schedule_type != manifest.schedule_type
+                or existing.schedule_value != manifest.schedule_value
+                or (existing.metadata or {}).get("timezone") != metadata["timezone"]
+            )
+            existing.prompt = _TICK_PROMPT
+            existing.schedule_type = manifest.schedule_type
+            existing.schedule_value = manifest.schedule_value
+            existing.agent = "operative"
+            existing.tools = tools_str
+            existing.metadata = metadata
+            scheduler.save_task(existing, reschedule=schedule_changed)
+            logger.info("Operator %s already active; task refreshed", operator_id)
+            return task_id
+
+        scheduler.create_task(
             prompt=_TICK_PROMPT,
             schedule_type=manifest.schedule_type,
             schedule_value=manifest.schedule_value,
             agent="operative",
             tools=tools_str,
             metadata=metadata,
+            task_id=task_id,
         )
-
-        # Override the random ID with our deterministic one
-        task_dict = task.to_dict()
-        task_dict["id"] = task_id
-        scheduler._store.save_task(task_dict)
         logger.info("Activated operator %s (task_id=%s)", operator_id, task_id)
         return task_id
+
+    def activate_configured(self, operator_ids: Any) -> List[str]:
+        """Activate each operator in *operator_ids* (list or comma string).
+
+        Unknown or invalid operators are logged and skipped so one bad entry
+        does not stop the others. Returns the activated operator IDs.
+        """
+        if isinstance(operator_ids, str):
+            ids = [part.strip() for part in operator_ids.split(",")]
+        else:
+            ids = [str(part).strip() for part in operator_ids or []]
+        activated: List[str] = []
+        for op_id in dict.fromkeys(i for i in ids if i):
+            try:
+                self.activate(op_id)
+                activated.append(op_id)
+            except Exception as exc:
+                logger.warning("Could not activate operator %s: %s", op_id, exc)
+        return activated
+
+    def discover_default(self) -> List[OperatorManifest]:
+        """Register manifests from the user and built-in operator directories.
+
+        The user's manifests (``[operators] manifests_dir`` and
+        ``~/.openjarvis/operators``) take precedence over built-in ones with
+        the same ID.
+        """
+        from openjarvis.core.config import DEFAULT_CONFIG_DIR
+
+        dirs: List[Path] = []
+        config = getattr(self._system, "config", None)
+        configured = getattr(getattr(config, "operators", None), "manifests_dir", "")
+        if isinstance(configured, str) and configured:
+            dirs.append(Path(configured).expanduser())
+        dirs.append(DEFAULT_CONFIG_DIR / "operators")
+        dirs.append(BUILTIN_OPERATORS_DIR)
+        found: List[OperatorManifest] = []
+        for directory in dict.fromkeys(dirs):
+            for manifest in self._load_dir(directory):
+                if manifest.id in self._manifests:
+                    continue
+                self.register(manifest)
+                found.append(manifest)
+        return found
+
+    @staticmethod
+    def _load_dir(directory: Path) -> List[OperatorManifest]:
+        if not directory.is_dir():
+            return []
+        manifests: List[OperatorManifest] = []
+        for toml_path in sorted(directory.glob("*.toml")):
+            try:
+                manifests.append(load_operator(toml_path))
+            except Exception:
+                logger.warning("Failed to load operator from %s", toml_path)
+        return manifests
 
     def deactivate(self, operator_id: str) -> None:
         """Deactivate an operator by cancelling its scheduler task."""
@@ -156,6 +326,8 @@ class OperatorManager:
                 "schedule_value": manifest.schedule_value,
                 "tools": manifest.tools,
                 "metrics": manifest.metrics,
+                "required_capabilities": manifest.required_capabilities,
+                "limits": manifest.limits.resolved(self._default_limits).to_dict(),
                 "status": "registered",
                 "next_run": None,
                 "last_run": None,
@@ -178,24 +350,31 @@ class OperatorManager:
     def run_once(self, operator_id: str) -> str:
         """Execute a single tick of an operator immediately.
 
-        Useful for development and testing. Returns the agent's response.
+        Useful for development and testing. Returns the agent's response, or
+        a short explanation when the tick was rate limited or stopped by its
+        inference budget. Raises ``OperatorCapabilityError`` when the
+        manifest's tools need capabilities outside ``required_capabilities``
+        and ``RuntimeError`` when the tick itself failed.
         """
+        outcome = self.run_tick(operator_id)
+        if outcome.status == "rate_limited":
+            return outcome.error
+        if outcome.status == "error":
+            raise RuntimeError(outcome.error)
+        return outcome.content
+
+    def run_tick(
+        self, operator_id: str, *, trigger: str = "manual"
+    ) -> OperatorTickOutcome:
+        """Execute one tick and return its full outcome."""
         manifest = self._manifests.get(operator_id)
         if manifest is None:
             raise KeyError(f"Operator not registered: {operator_id}")
-
-        tools_list = manifest.tools if manifest.tools else None
-        result = self._system.ask(
-            _TICK_PROMPT,
-            agent="operative",
-            tools=tools_list,
-            system_prompt=manifest.system_prompt,
-            operator_id=operator_id,
-            temperature=manifest.temperature,
+        self.validate_capabilities(operator_id)
+        spec = OperatorRunSpec.from_manifest(
+            manifest, default_limits=self._default_limits, trigger=trigger
         )
-        if isinstance(result, dict):
-            return result.get("content", str(result))
-        return str(result)
+        return execute_operator_tick(self._system, spec, store=self.metrics_store)
 
     # -- Metrics -------------------------------------------------------------
 
@@ -206,29 +385,25 @@ class OperatorManager:
         since: Optional[float] = None,
         until: Optional[float] = None,
     ) -> Dict[str, Any]:
-        """Collect telemetry metrics declared in the operator's manifest.
+        """Collect per-operator metrics from the operator run history.
 
-        Reads the ``metrics`` list from :class:`OperatorManifest` and queries
-        the system's ``TelemetryAggregator`` (when available) for matching
-        statistics.  Only fields explicitly listed in ``manifest.metrics`` are
-        returned, giving operators fine-grained control over what data they
-        expose.
+        Built-in statistics (``runs``, ``successes``, ``failures``,
+        ``rate_limited``, durations, ``inference_calls``, tokens,
+        ``energy_joules``, ``cost_usd``, ``last_run_at`` and so on) are always
+        returned. Custom counters reported through the ``record_metric`` tool
+        are returned under ``"custom"``, limited to the names declared in the
+        manifest's ``metrics`` list (a declared name with no reports is 0).
+        Legacy summary names such as ``total_calls`` or ``total_cost`` are
+        mapped to their per-operator equivalent when declared.
 
         Parameters
         ----------
         operator_id:
             ID of the registered operator.
         since:
-            Optional Unix timestamp; restrict stats to records after this time.
+            Optional Unix timestamp; restrict stats to runs after this time.
         until:
-            Optional Unix timestamp; restrict stats to records before this time.
-
-        Returns
-        -------
-        Dict[str, Any]
-            Mapping of ``{metric_name: value}`` for every metric declared in
-            the manifest that could be resolved.  Unknown metric names are
-            silently skipped and logged at DEBUG level.
+            Optional Unix timestamp; restrict stats to runs before this time.
 
         Raises
         ------
@@ -239,69 +414,32 @@ class OperatorManager:
         if manifest is None:
             raise KeyError(f"Operator not registered: {operator_id}")
 
-        if not manifest.metrics:
-            logger.debug(
-                "Operator %s declares no metrics; returning empty dict.",
-                operator_id,
-            )
-            return {}
-
-        aggregator = getattr(self._system, "telemetry", None)
-        if aggregator is None:
-            logger.warning(
-                "TelemetryAggregator not available on system; "
-                "cannot collect metrics for operator %s.",
-                operator_id,
-            )
-            return {}
-
-        try:
-            summary = aggregator.summary(since=since, until=until)
-        except Exception as exc:
-            logger.error(
-                "Failed to query telemetry for operator %s: %s",
-                operator_id,
-                exc,
-            )
-            return {}
-
-        # Build a flat lookup of all available summary-level stats
-        available: Dict[str, Any] = {
-            "total_calls": summary.total_calls,
-            "total_tokens": summary.total_tokens,
-            "total_cost": summary.total_cost,
-            "total_latency": summary.total_latency,
-            "total_energy_joules": summary.total_energy_joules,
-            "avg_throughput_tok_per_sec": (summary.avg_throughput_tok_per_sec),
-            "avg_gpu_utilization_pct": summary.avg_gpu_utilization_pct,
-            "avg_energy_per_output_token_joules": (
-                summary.avg_energy_per_output_token_joules
-            ),
-            "avg_throughput_per_watt": summary.avg_throughput_per_watt,
-            "total_prefill_energy_joules": (summary.total_prefill_energy_joules),
-            "total_decode_energy_joules": (summary.total_decode_energy_joules),
-            "avg_mean_itl_ms": summary.avg_mean_itl_ms,
-            "avg_median_itl_ms": summary.avg_median_itl_ms,
-            "avg_p95_itl_ms": summary.avg_p95_itl_ms,
-        }
-
-        collected: Dict[str, Any] = {}
-        for metric in manifest.metrics:
-            if metric in available:
-                collected[metric] = available[metric]
-            else:
-                logger.debug(
-                    "Operator %s requested unknown metric '%s'; skipping.",
-                    operator_id,
-                    metric,
-                )
-
-        logger.info(
-            "Collected %d/%d metrics for operator %s.",
-            len(collected),
-            len(manifest.metrics),
-            operator_id,
+        store = self.metrics_store
+        stats = store.run_stats(operator_id, since=since, until=until)
+        custom_names = custom_metric_names(manifest.metrics)
+        totals = (
+            store.custom_metric_totals(operator_id, since=since, until=until)
+            if custom_names
+            else {}
         )
+
+        collected: Dict[str, Any] = {
+            "operator_id": operator_id,
+            "since": since,
+            "until": until,
+        }
+        collected.update(stats)
+        for name in manifest.metrics:
+            if name in LEGACY_METRIC_ALIASES:
+                collected[name] = stats[LEGACY_METRIC_ALIASES[name]]
+            elif name in LEGACY_UNSUPPORTED_METRICS:
+                logger.debug(
+                    "Operator %s declares system-wide metric '%s', which has "
+                    "no per-operator value; skipping.",
+                    operator_id,
+                    name,
+                )
+        collected["custom"] = {name: totals.get(name, 0.0) for name in custom_names}
         return collected
 
     def get_manifest(self, operator_id: str) -> Optional[OperatorManifest]:

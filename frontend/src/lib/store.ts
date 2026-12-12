@@ -17,6 +17,7 @@ import type {
 import type { ManagedAgent } from './api';
 import { isEmbedOnlyModel } from './model-capabilities';
 import { serializeToolCallArguments } from './tool-call';
+import { DEFAULT_TRANSLATE_TARGET } from './translate';
 
 export interface CachedConnector {
   connector_id: string;
@@ -108,6 +109,12 @@ interface Settings {
   speechEnabled: boolean;
   voiceOutputEnabled: boolean;
   voiceAutoplay: boolean;
+  // Single-key page shortcuts such as H and C (lib/shortcuts.ts).
+  pageShortcutsEnabled: boolean;
+  // Word translation (lib/translate.ts): language, double-click and the selection button.
+  translateLanguage: string;
+  translateOnDoubleClick: boolean;
+  translateSelectionButton: boolean;
 }
 
 function loadSettings(): Settings {
@@ -123,6 +130,10 @@ function loadSettings(): Settings {
     speechEnabled: false,
     voiceOutputEnabled: false,
     voiceAutoplay: false,
+    pageShortcutsEnabled: true,
+    translateLanguage: DEFAULT_TRANSLATE_TARGET,
+    translateOnDoubleClick: true,
+    translateSelectionButton: true,
   };
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
@@ -168,6 +179,9 @@ interface AppState {
   // Command palette
   commandPaletteOpen: boolean;
 
+  // Keyboard shortcuts dialog
+  shortcutHelpOpen: boolean;
+
   // Sidebar
   sidebarOpen: boolean;
 
@@ -184,7 +198,6 @@ interface AppState {
 
   // Actions: conversations
   loadConversations: () => void;
-  importOverlayConversation: () => Promise<void>;
   createConversation: (model?: string) => string;
   selectConversation: (id: string) => void;
   deleteConversation: (id: string) => void;
@@ -226,6 +239,7 @@ interface AppState {
 
   // Actions: UI
   setCommandPaletteOpen: (open: boolean) => void;
+  setShortcutHelpOpen: (open: boolean) => void;
   toggleSidebar: () => void;
   setSidebarOpen: (open: boolean) => void;
   toggleSystemPanel: () => void;
@@ -289,6 +303,7 @@ export const useAppStore = create<AppState>((set, get) => {
     settings: loadSettings(),
 
     commandPaletteOpen: false,
+    shortcutHelpOpen: false,
     sidebarOpen: true,
     systemPanelOpen: true,
 
@@ -309,42 +324,6 @@ export const useAppStore = create<AppState>((set, get) => {
         ),
         activeId: store.activeId,
       });
-    },
-
-    importOverlayConversation: async () => {
-      try {
-        const { invoke } = await import('@tauri-apps/api/core');
-        const raw = await invoke<string>('get_overlay_conversation');
-        if (!raw || raw === '[]') return;
-        const overlay = JSON.parse(raw);
-        if (!overlay.id || !overlay.messages?.length) return;
-        const store = loadConversations();
-        const existing = store.conversations[overlay.id];
-        // Only update if the overlay has newer/more messages
-        if (existing && existing.messages.length >= overlay.messages.length) return;
-        // Track first use of overlay for this conversation
-        if (!existing) {
-          import('../lib/analytics').then(({ track }) => {
-            track('feature_used', { feature_name: 'overlay' });
-          });
-        }
-        store.conversations[overlay.id] = {
-          id: overlay.id,
-          title: overlay.title || 'Overlay chat',
-          createdAt: overlay.createdAt || Date.now(),
-          updatedAt: overlay.updatedAt || Date.now(),
-          model: overlay.model || 'default',
-          messages: overlay.messages,
-        };
-        saveConversations(store);
-        set({
-          conversations: Object.values(store.conversations).sort(
-            (a, b) => b.updatedAt - a.updatedAt,
-          ),
-        });
-      } catch {
-        // Overlay command unavailable (non-Tauri or no overlay data)
-      }
     },
 
     createConversation: (model?: string) => {
@@ -551,6 +530,7 @@ export const useAppStore = create<AppState>((set, get) => {
     // ── UI ──────────────────────────────────────────────────────────
 
     setCommandPaletteOpen: (open: boolean) => set({ commandPaletteOpen: open }),
+    setShortcutHelpOpen: (open: boolean) => set({ shortcutHelpOpen: open }),
     toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
     setSidebarOpen: (open: boolean) => set({ sidebarOpen: open }),
     toggleSystemPanel: () => set((s) => ({ systemPanelOpen: !s.systemPanelOpen })),

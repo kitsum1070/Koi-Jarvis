@@ -135,8 +135,9 @@ class TestToolTimeout:
 
     def test_repeated_timeouts_use_bounded_workers(self):
         """Timed-out calls must not create one live thread per invocation."""
+        release = threading.Event()
 
-        class BrieflyStuckTool(SlowTool):
+        class StuckTool(SlowTool):
             @property
             def spec(self) -> ToolSpec:
                 return ToolSpec(
@@ -145,20 +146,36 @@ class TestToolTimeout:
                     timeout_seconds=0.01,
                 )
 
-        executor = ToolExecutor([BrieflyStuckTool(delay=0.3)])
-        results = [
-            executor.execute(ToolCall(id=str(i), name="slow_tool", arguments="{}"))
-            for i in range(24)
-        ]
+            def execute(self, **params) -> ToolResult:
+                # Hold the worker until the test ends.
+                release.wait(30)
+                return ToolResult(tool_name="slow_tool", content="Done", success=True)
 
-        workers = [
-            thread
-            for thread in threading.enumerate()
-            if thread.name.startswith("openjarvis-tool-")
-        ]
+        executor = ToolExecutor([StuckTool()])
+        results = []
+        try:
+            # A call a worker starts holds that worker until the end. A call that
+            # times out before any worker takes it is skipped by the next free
+            # worker, which happens often on a loaded machine. Either way the
+            # workers fill up and then the queue, so keep calling until the
+            # runner pushes back; the cap only stops a broken runner.
+            for i in range(200):
+                result = executor.execute(
+                    ToolCall(id=str(i), name="slow_tool", arguments="{}")
+                )
+                results.append(result)
+                if "capacity is exhausted" in result.content:
+                    break
+            workers = [
+                thread
+                for thread in threading.enumerate()
+                if thread.name.startswith("openjarvis-tool-")
+            ]
+        finally:
+            release.set()
         assert len(workers) <= 8
         assert all(not result.success for result in results)
-        assert any("capacity is exhausted" in result.content for result in results)
+        assert "capacity is exhausted" in results[-1].content
 
     def test_timed_out_tool_does_not_delay_process_exit(self):
         """A permanently blocked tool runs only on daemon workers."""

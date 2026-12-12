@@ -925,7 +925,7 @@ class TestLoadBundledOperators:
 
         m = load_operator(operators_dir / "knowledge_curator.toml")
         assert m.id == "knowledge_curator"
-        assert "knowledge_add_entity" in m.tools
+        assert "kg_add_entity" in m.tools
 
     def test_system_monitor_loads(self, operators_dir):
         from openjarvis.operators.loader import load_operator

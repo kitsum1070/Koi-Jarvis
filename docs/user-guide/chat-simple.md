@@ -37,7 +37,7 @@ jarvis ask "Explain the difference between TCP and UDP"
 # Interactive chat session (multi-turn conversation)
 jarvis chat
 
-# Start the API server for the browser or desktop app
+# Start the API server for the browser app
 jarvis serve
 
 # Override the model for a single query
@@ -102,19 +102,13 @@ Start the backend server and the React frontend with one command:
 
 This opens [http://localhost:5173](http://localhost:5173) in your browser with a full chat interface, streaming responses, and an energy monitoring dashboard.
 
-To run just the API server (for use with the desktop app or external clients):
+To run just the API server (for use with external clients):
 
 ```bash
 jarvis serve
 ```
 
 The server is OpenAI-compatible, so any client that works with the OpenAI API can point to `http://localhost:8000/v1`.
-
-## Using the Desktop App
-
-1. Start the backend: `jarvis serve` (or `./scripts/quickstart.sh`)
-2. Download and open the desktop app from the [releases page](https://github.com/open-jarvis/OpenJarvis/releases)
-3. The app connects to `http://localhost:8000` automatically
 
 ## Switching Models
 

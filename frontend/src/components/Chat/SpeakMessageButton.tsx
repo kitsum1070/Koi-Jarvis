@@ -24,7 +24,7 @@ export function SpeakMessageButton({ messageId, content }: Props) {
     <>
       <button
         onClick={() => (busy ? stop() : speak(messageId, content))}
-        className="p-1 rounded opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+        className="p-1 rounded opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
         style={{
           color: busy ? 'var(--color-accent)' : 'var(--color-text-tertiary)',
           opacity: busy ? 1 : undefined,
@@ -32,7 +32,7 @@ export function SpeakMessageButton({ messageId, content }: Props) {
         title={
           messageError ||
           (isMine && state === 'loading'
-            ? 'Synthesizing...'
+            ? 'Preparing audio...'
             : isMine && state === 'speaking'
               ? 'Stop'
               : 'Read aloud')

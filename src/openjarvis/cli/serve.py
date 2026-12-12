@@ -15,6 +15,7 @@ from openjarvis.core.credentials import inject_credentials
 from openjarvis.core.events import EventBus
 from openjarvis.core.paths import get_config_dir
 from openjarvis.engine import (
+    LOCAL_ENGINE_WAIT_SECONDS,
     discover_engines,
     discover_models,
     get_engine,
@@ -27,6 +28,19 @@ from openjarvis.intelligence import (
 logger = logging.getLogger(__name__)
 
 _DEFAULT_TOOLS = frozenset({"think", "calculator", "web_search"})
+# Tools that read the connectors' KnowledgeStore (knowledge.db).
+_KNOWLEDGE_TOOLS = frozenset({"knowledge_search", "knowledge_sql"})
+
+
+def _open_knowledge_store() -> object | None:
+    """Open the default knowledge.db, or None if it cannot be opened."""
+    try:
+        from openjarvis.connectors.store import KnowledgeStore
+
+        return KnowledgeStore()
+    except Exception as exc:
+        logger.warning("Knowledge store could not be opened: %s", exc)
+        return None
 
 
 def _resolve_server_cors_origins(configured: object) -> list[str]:
@@ -116,6 +130,61 @@ def _resolve_server_model(
     return available[0] if available else ""
 
 
+def _preload_chat_modules() -> None:
+    """Import what ``/v1/chat/completions`` otherwise imports on first use.
+
+    The route scores each query with ``openjarvis.learning.routing.complexity``,
+    and importing the ``openjarvis.learning`` package pulls in torch and
+    transformers. Left to the first request, that import blocked the event
+    loop for 2 to 5 seconds, so the first message after a start was slow.
+    """
+    try:
+        import openjarvis.learning.routing.complexity  # noqa: F401
+    except Exception as exc:  # noqa: BLE001 - the route imports it again
+        logger.debug("Preloading the chat modules failed: %s", exc)
+
+
+def _load_speech_in_background(app: object, config: object, console: Console) -> None:
+    """Resolve the speech-to-text backend in a thread, then publish it on *app*.
+
+    Only the microphone needs speech recognition, but the local backend is
+    expensive to set up: faster-whisper imports ctranslate2 and transformers,
+    and its health check loads the model. Done before the port opened, that
+    took a few seconds with a warm disk cache and over twenty seconds on the
+    first start after boot. While it loads, ``app.state.speech_loading`` is
+    True so the speech routes can say so instead of reporting no backend.
+
+    The thread starts from the app's startup event, so it only runs when the
+    server really starts. Once speech is ready, the same thread preloads the
+    chat modules (see ``_preload_chat_modules``); one thread, so the two never
+    import torch at the same time.
+    """
+    import threading
+
+    app.state.speech_backend = None
+    app.state.speech_loading = True
+
+    def _load() -> None:
+        backend = None
+        try:
+            from openjarvis.speech._discovery import get_speech_backend
+
+            backend = get_speech_backend(config)
+            if backend:
+                console.print(f"  Speech: [cyan]{backend.backend_id}[/cyan] (ready)")
+        except Exception as exc:
+            logger.debug("Speech backend discovery failed: %s", exc)
+        finally:
+            app.state.speech_backend = backend
+            app.state.speech_loading = False
+        _preload_chat_modules()
+
+    def _start() -> None:
+        threading.Thread(target=_load, name="speech-loader", daemon=True).start()
+
+    app.on_event("startup")(_start)
+
+
 @click.command()
 @click.option("--host", default=None, help="Bind address (default: config).")
 @click.option(
@@ -194,11 +263,17 @@ def serve(
     selection_model = (
         model_name or config.server.model or config.intelligence.default_model or None
     )
-    resolved = get_engine(config, engine_key, model=selection_model)
+    resolved = get_engine(
+        config,
+        engine_key,
+        model=selection_model,
+        wait_seconds=LOCAL_ENGINE_WAIT_SECONDS,
+    )
     if resolved is None:
         console.print(
             "[red bold]No inference engine available.[/red bold]\n\n"
-            "Make sure an engine is running."
+            "Make sure an engine is running. The warning above names the engine "
+            "that was tried and why it was not used."
         )
         sys.exit(1)
 
@@ -304,6 +379,26 @@ def serve(
         )
         sys.exit(1)
 
+    # Set up the memory backend for storage tools, API routes, and optional
+    # prompt-context injection. ``context_from_memory`` controls only the last
+    # of those, so disabling it must not leave explicit memory_* tools with a
+    # null backend. Built before the agent so its memory_* tools get it, and
+    # before the scheduler so AgentExecutor can reuse it.
+    memory_backend = None
+    try:
+        import openjarvis.tools.storage  # noqa: F401
+        from openjarvis.core.registry import MemoryRegistry
+
+        mem_key = config.memory.default_backend
+        if MemoryRegistry.contains(mem_key):
+            memory_backend = MemoryRegistry.create(
+                mem_key,
+                db_path=config.memory.db_path,
+            )
+            console.print("  Memory:    [cyan]active[/cyan]")
+    except Exception as exc:
+        logger.debug("Memory backend init failed: %s", exc)
+
     # Resolve agent
     agent = None
     agent_key = agent_name or config.server.agent
@@ -343,6 +438,7 @@ def serve(
 
                     allowed, tools_configured = _resolve_allowed_tools(config)
 
+                    knowledge_store = None
                     tools = []
                     for name in ToolRegistry.keys():
                         if name not in allowed:
@@ -351,9 +447,23 @@ def serve(
                         if isinstance(tool_cls, type) and issubclass(
                             tool_cls, BaseTool
                         ):
+                            from openjarvis.agents.tool_resolver import (
+                                _MEMORY_TOOLS,
+                            )
                             from openjarvis.tools._paths import file_tool_kwargs
 
-                            tools.append(tool_cls(**file_tool_kwargs(name, config)))
+                            if name in _MEMORY_TOOLS:
+                                # Without the backend, memory_search answers
+                                # "No memory backend configured." to the agent.
+                                tools.append(tool_cls(backend=memory_backend))
+                            elif name in _KNOWLEDGE_TOOLS:
+                                # Without the store these answer "No knowledge
+                                # store configured." to the agent.
+                                if knowledge_store is None:
+                                    knowledge_store = _open_knowledge_store()
+                                tools.append(tool_cls(store=knowledge_store))
+                            else:
+                                tools.append(tool_cls(**file_tool_kwargs(name, config)))
                         elif isinstance(tool_cls, BaseTool):
                             tools.append(tool_cls)
 
@@ -467,7 +577,7 @@ def serve(
                 if AgentRegistry.contains(channel_agent):
                     _ch_cls = AgentRegistry.get(channel_agent)
                     if getattr(_ch_cls, "accepts_tools", False):
-                        import openjarvis.tools
+                        import openjarvis.tools  # noqa: F401  # trigger registration
                         from openjarvis.core.registry import ToolRegistry
                         from openjarvis.tools._stubs import BaseTool
 
@@ -520,38 +630,11 @@ def serve(
         )
         _wire_system.wire_channel(channel_bridge)
 
-    # Set up speech backend
-    speech_backend = None
-    try:
-        from openjarvis.speech._discovery import get_speech_backend
-
-        speech_backend = get_speech_backend(config)
-        if speech_backend:
-            console.print(f"  Speech: [cyan]{speech_backend.backend_id}[/cyan]")
-    except Exception as exc:
-        logger.debug("Speech backend discovery failed: %s", exc)
+    # The speech backend is loaded after the server starts; see
+    # _load_speech_in_background below.
 
     # Create app
     from openjarvis.server.app import create_app
-
-    # Set up the memory backend for storage tools, API routes, and optional
-    # prompt-context injection. ``context_from_memory`` controls only the last
-    # of those, so disabling it must not leave explicit memory_* tools with a
-    # null backend. Built before the scheduler so AgentExecutor can reuse it.
-    memory_backend = None
-    try:
-        import openjarvis.tools.storage  # noqa: F401
-        from openjarvis.core.registry import MemoryRegistry
-
-        mem_key = config.memory.default_backend
-        if MemoryRegistry.contains(mem_key):
-            memory_backend = MemoryRegistry.create(
-                mem_key,
-                db_path=config.memory.db_path,
-            )
-            console.print("  Memory:    [cyan]active[/cyan]")
-    except Exception as exc:
-        logger.debug("Memory backend init failed: %s", exc)
 
     # Automatic long-term memory service (background fact extraction).
     memory_service = None
@@ -760,7 +843,7 @@ def serve(
         memory_backend=memory_backend,
         own_memory_backend=memory_backend is not None,
         memory_service=memory_service,
-        speech_backend=speech_backend,
+        speech_backend=None,
         agent_manager=agent_manager,
         agent_scheduler=agent_scheduler,
         mcp_tools=managed_mcp_tools,
@@ -771,10 +854,11 @@ def serve(
         api_key=api_key,
         webhook_config=webhook_config,
         cors_origins=cors_origins,
+        bind_host=bind_host,
     )
 
     console.print(
-        f"[green]Starting OpenJarvis API server[/green]\n"
+        f"[green]Starting Koi-Jarvis API server[/green]\n"
         f"  Engine: [cyan]{engine_name}[/cyan]\n"
         f"  Model:  [cyan]{model_name}[/cyan]\n"
         f"  Agent:  [cyan]{agent_key or 'none'}[/cyan]\n"
@@ -796,6 +880,52 @@ def serve(
             "authenticated requests to your instance."
         )
 
+    # Task scheduler: runs scheduled tasks and operator ticks while the server
+    # is up. Another `jarvis scheduler start` process on the same database is
+    # safe: a lease lets only one of them execute tasks at a time.
+    task_scheduler_service = None
+    if config.scheduler.enabled:
+        try:
+            from openjarvis.scheduler.service import start_serve_scheduler
+
+            task_scheduler_service = start_serve_scheduler(
+                config,
+                bus=bus,
+                engine=engine,
+                engine_key=engine_name,
+                model=model_name,
+                agent_name=agent_key or "",
+                tools=resolved_tools,
+                mcp_tools=managed_mcp_tools,
+                memory_backend=memory_backend,
+                telemetry_store=telem_store,
+                capability_policy=sec.capability_policy,
+                audit_logger=sec.audit_logger,
+                rate_limiter=sec.rate_limiter,
+            )
+            console.print("  Tasks:     [cyan]scheduler running[/cyan]")
+        except Exception as exc:
+            logger.warning("Task scheduler failed to start: %s", exc)
+
+    # Reminders set with reminder_set pop up as Windows notifications while
+    # the server runs; ones that came due while it was closed show now.
+    reminder_service = None
+    try:
+        from openjarvis.reminders.service import start_service
+
+        reminder_service = start_service(bus=bus)
+        console.print("  Reminders: [cyan]on[/cyan]")
+    except Exception as exc:
+        logger.warning("Reminder service failed to start: %s", exc)
+
+    _load_speech_in_background(app, config, console)
+
     from openjarvis.server.daemon import run_server
 
-    run_server(app, host=bind_host, port=bind_port, log_level="info")
+    try:
+        run_server(app, host=bind_host, port=bind_port, log_level="info")
+    finally:
+        if reminder_service is not None:
+            reminder_service.stop()
+        if task_scheduler_service is not None:
+            task_scheduler_service.stop()

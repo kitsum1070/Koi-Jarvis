@@ -7,6 +7,7 @@ import logging
 import os
 from collections.abc import AsyncIterator, Sequence
 from typing import Any, Dict, List
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -41,6 +42,12 @@ class NIMEngine(InferenceEngine):
 
         api_key = os.environ.get("NIM_API_KEY", "")
         self._api_key = api_key if api_key else None
+
+        # NVIDIA's hosted endpoint is a cloud service. Flagging it keeps the
+        # engine fallback from treating it as a local replacement for a
+        # local engine that is not running yet.
+        hostname = (urlsplit(self._host).hostname or "").lower()
+        self.is_cloud = hostname == "nvidia.com" or hostname.endswith(".nvidia.com")
 
         headers = {}
         if self._api_key:
@@ -255,6 +262,11 @@ class NIMEngine(InferenceEngine):
         return [m["id"] for m in data.get("data", [])]
 
     def health(self) -> bool:
+        # The hosted endpoint lists its models to anyone but refuses chat
+        # without a key, so without NIM_API_KEY it is never usable. Saying so
+        # here, without a request, stops discovery from picking it.
+        if self.is_cloud and not self._api_key:
+            return False
         try:
             resp = self._client.get(
                 f"{self._api_prefix}/health/ready",

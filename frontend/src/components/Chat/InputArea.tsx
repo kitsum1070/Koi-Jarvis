@@ -1,11 +1,29 @@
-import { useState, useRef, useCallback, useEffect } from 'react';
+import { useState, useRef, useCallback, useEffect, useId, useMemo } from 'react';
 import { Send, Square, Paperclip, Search } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAppStore, generateId } from '../../lib/store';
 import { streamChat, streamResearch } from '../../lib/sse';
-import { fetchSavings, getBase } from '../../lib/api';
+import { apiFetch, fetchSavings, getBase } from '../../lib/api';
 import { listConnectors, getSyncStatus } from '../../lib/connectors-api';
 import { serializeToolCallArguments } from '../../lib/tool-call';
+import {
+  abortChatRequest,
+  beginChatRequest,
+  chatRequestRunning,
+  endChatRequest,
+  useChatRequestRunning,
+} from '../../lib/chat-request';
+import {
+  focusIsNowhere,
+  handFocusOnRemoval,
+  heldNotice,
+  inputHint,
+  inputKeyAction,
+  repliedWithDigest,
+  sendBlock,
+} from '../../lib/chat-input';
+import { draftKey, useDraft } from '../../lib/chat-drafts';
+import { modShortcutLabel } from '../../lib/platform';
 import {
   engineFromCompletionChunk,
   resolveChatEngine,
@@ -20,6 +38,9 @@ import type {
   TokenUsage,
   ToolCallInfo,
 } from '../../types';
+
+/** Longest wait for the audio check after a morning digest reply. */
+const DIGEST_CHECK_MS = 3000;
 
 // While Deep Research is toggled on, poll connected sources for sync
 // progress so we can surface "Searching over N items — sync in progress"
@@ -80,12 +101,14 @@ function useResearchCorpusSync(enabled: boolean): {
 }
 
 export function InputArea() {
-  const [input, setInput] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const abortRef = useRef<AbortController | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const hintId = useId();
+  // Announced once when a send has to wait; see heldNotice.
+  const [held, setHeld] = useState('');
 
   const activeId = useAppStore((s) => s.activeId);
+  const [input, setInput] = useDraft(draftKey(activeId));
   const selectedModel = useAppStore((s) => s.selectedModel);
   const streamState = useAppStore((s) => s.streamState);
   const messages = useAppStore((s) => s.messages);
@@ -102,6 +125,34 @@ export function InputArea() {
   const setDeepResearch = useAppStore((s) => s.setDeepResearch);
   const corpusSync = useResearchCorpusSync(deepResearch);
   const isCurrentChatStreaming = streamState.isStreaming && streamState.conversationId === activeId;
+  // Stop clears the stream at once, but the stopped request still saves what
+  // it had before the next one may start; sending follows the request itself.
+  const requestRunning = useChatRequestRunning();
+  const replying = requestRunning || streamState.isStreaming;
+  const hint = inputHint({
+    replyingHere: isCurrentChatStreaming,
+    replyingElsewhere: streamState.isStreaming && !isCurrentChatStreaming,
+    stopping: requestRunning && !streamState.isStreaming,
+    modelLoading,
+  });
+
+  useEffect(() => {
+    if (!replying && !modelLoading) setHeld('');
+  }, [replying, modelLoading]);
+
+  // Opening the chat (a page shortcut, a link, a reload) leaves the keyboard
+  // on the page; put it in the box, after any draft kept from before. A
+  // control that has the keyboard keeps it.
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el || !focusIsNowhere(document)) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
+
+  // Stop disappears when a reply finishes on its own; if it had the keyboard,
+  // the box takes it over.
+  const stopRef = useMemo(() => handFocusOnRemoval(() => textareaRef.current), []);
 
   const {
     state: speechState,
@@ -116,13 +167,12 @@ export function InputArea() {
   const prevModelRef = useRef(selectedModel);
   useEffect(() => {
     if (prevModelRef.current !== selectedModel && streamState.isStreaming) {
-      abortRef.current?.abort();
+      abortChatRequest();
       if (timerRef.current) {
         clearInterval(timerRef.current);
         timerRef.current = null;
       }
       resetStream();
-      abortRef.current = null;
     }
     prevModelRef.current = selectedModel;
   }, [selectedModel, streamState.isStreaming, resetStream]);
@@ -153,7 +203,7 @@ export function InputArea() {
     } else {
       await startRecording();
     }
-  }, [speechState, startRecording, stopRecording]);
+  }, [speechState, startRecording, stopRecording, setInput]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -163,7 +213,7 @@ export function InputArea() {
   }, [input]);
 
   const stopStreaming = useCallback(() => {
-    abortRef.current?.abort();
+    abortChatRequest();
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
@@ -173,11 +223,19 @@ export function InputArea() {
 
   const sendMessage = useCallback(async () => {
     const content = input.trim();
-    if (!content || streamState.isStreaming) return;
-    if (!selectedModel) {
-      toast.error('Pick a model first (⌘K)');
-      return;
+    // While a reply is on its way (here or in another chat) or a model is
+    // loading, the message waits: the draft stays in the box for later.
+    const block = sendBlock({
+      text: content,
+      replying: chatRequestRunning() || useAppStore.getState().streamState.isStreaming,
+      modelLoading,
+      selectedModel,
+    });
+    if (block === 'no-model') toast.error(`Pick a model first (${modShortcutLabel('k')})`);
+    if (block === 'replying' || block === 'model-loading') {
+      setHeld((now) => now || heldNotice(hint));
     }
+    if (block) return;
 
     setInput('');
 
@@ -210,6 +268,11 @@ export function InputArea() {
     };
     addMessage(convId, assistantMsg);
 
+    // Nothing has been awaited since the check above, so no other request
+    // can have started in between.
+    const request = beginChatRequest();
+    if (!request) return;
+
     // Start streaming
     const startTime = Date.now();
     const timer = setInterval(() => {
@@ -217,8 +280,7 @@ export function InputArea() {
     }, 100);
     timerRef.current = timer;
 
-    const controller = new AbortController();
-    abortRef.current = controller;
+    const controller = request.controller;
 
     let accumulatedContent = '';
     let usage: TokenUsage | undefined;
@@ -456,7 +518,7 @@ export function InputArea() {
     } catch (err: any) {
       if (err.name === 'AbortError') {
         // User cancelled or model switch — keep whatever was accumulated
-        if (!accumulatedContent) accumulatedContent = '(Generation stopped)';
+        if (!accumulatedContent) accumulatedContent = '(Stopped)';
       } else {
         const errMsg = err?.message || String(err);
         accumulatedContent =
@@ -471,7 +533,7 @@ export function InputArea() {
       useAppStore.getState().setLiveEnergy(null);
     } finally {
       if (!accumulatedContent) {
-        accumulatedContent = 'No response was generated. Please try again.';
+        accumulatedContent = 'No reply. Try again.';
       }
       const totalMs = Date.now() - startTime;
       const appState = useAppStore.getState();
@@ -494,40 +556,49 @@ export function InputArea() {
         complexity_tier: complexity?.tier,
         suggested_max_tokens: complexity?.suggested_max_tokens,
       };
-      // Check if the response has digest audio available
+      // A morning digest reply may come with audio. Only digest replies ask,
+      // a stopped reply does not, and Stop or a time limit cuts the check
+      // short, because sending is only possible again once it is done.
       let audioMeta: { url: string } | undefined;
-      try {
-        const digestRes = await fetch(`${getBase()}/api/digest`);
-        if (digestRes.ok) {
-          const digest = await digestRes.json();
-          if (digest.audio_available) {
-            audioMeta = { url: `${getBase()}/api/digest/audio` };
+      if (!controller.signal.aborted && repliedWithDigest(toolCalls)) {
+        try {
+          const digestRes = await apiFetch('/api/digest', {
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(DIGEST_CHECK_MS)]),
+          });
+          if (digestRes.ok) {
+            const digest = await digestRes.json();
+            if (digest.audio_available) {
+              audioMeta = { url: `${getBase()}/api/digest/audio` };
+            }
           }
+        } catch {
+          // No digest today, the server is unavailable or the check was cut short
         }
-      } catch {
-        // Not a digest response or server unavailable — skip
       }
 
-      updateLastAssistant(
-        convId,
-        accumulatedContent,
-        toolCalls.length > 0 ? toolCalls : undefined,
-        usage,
-        telemetry,
-        audioMeta,
-        researchTraces.length > 0 ? researchTraces : undefined,
-        researchSourcesByRef.size > 0 ? flushSources() : undefined,
-      );
-      if (timerRef.current) {
-        clearInterval(timerRef.current);
-        timerRef.current = null;
+      try {
+        updateLastAssistant(
+          convId,
+          accumulatedContent,
+          toolCalls.length > 0 ? toolCalls : undefined,
+          usage,
+          telemetry,
+          audioMeta,
+          researchTraces.length > 0 ? researchTraces : undefined,
+          researchSourcesByRef.size > 0 ? flushSources() : undefined,
+        );
+      } finally {
+        // The reply ends even if saving it failed; otherwise the chat would
+        // stay busy and never send again.
+        clearInterval(timer);
+        if (timerRef.current === timer) timerRef.current = null;
+        resetStream();
+        endChatRequest(request);
       }
-      resetStream();
       useAppStore.getState().addLogEntry({
         timestamp: Date.now(), level: 'info', category: 'chat',
         message: `Response: ${accumulatedContent.length} chars`,
       });
-      abortRef.current = null;
 
       // Research path updates session counters optimistically from the
       // `done` event's usage payload — re-fetching here would overwrite
@@ -541,9 +612,11 @@ export function InputArea() {
     }
   }, [
     input,
+    setInput,
+    hint,
     activeId,
     selectedModel,
-    streamState.isStreaming,
+    modelLoading,
     createConversation,
     addMessage,
     updateLastAssistant,
@@ -554,11 +627,28 @@ export function InputArea() {
     maxTokens,
   ]);
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    const action = inputKeyAction({
+      key: e.key,
+      shiftKey: e.shiftKey,
+      isComposing: e.nativeEvent.isComposing,
+      keyCode: e.keyCode,
+    });
+    if (action === 'send') {
       e.preventDefault();
       sendMessage();
+    } else if (action === 'leave') {
+      // The draft stays; the page's single-key shortcuts work again.
+      e.currentTarget.blur();
     }
+  };
+
+  // The send and stop buttons swap places when a reply starts or ends, and a
+  // focused button that disappears takes the keyboard focus with it. A click
+  // leaves the focus where it was; a key press on a button hands it to the box.
+  const keepFocusOffButton = (e: React.MouseEvent<HTMLButtonElement>) => e.preventDefault();
+  const focusBoxIfButtonFocused = (e: React.MouseEvent<HTMLButtonElement>) => {
+    if (document.activeElement === e.currentTarget) textareaRef.current?.focus();
   };
 
   return (
@@ -591,12 +681,12 @@ export function InputArea() {
             <span key={corpusSync.itemsSynced} className="sync-bump" style={{ color: 'var(--color-text-secondary)' }}>
               {corpusSync.itemsSynced.toLocaleString()}
             </span>{' '}
-            items — sync in progress, results will improve as more data is indexed.
+            items so far, still syncing.
           </div>
         )}
       </div>
       <div
-        className="flex items-center gap-2 rounded-2xl px-4 py-3 transition-shadow"
+        className="focus-ring-within flex items-center gap-2 rounded-2xl px-4 py-3 transition-shadow"
         style={{
           background: 'var(--color-input-bg)',
           border: '1px solid var(--color-input-border)',
@@ -608,18 +698,26 @@ export function InputArea() {
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder={selectedModel ? 'Message OpenJarvis...' : 'Pick a model first (⌘K)...'}
+          placeholder={selectedModel ? 'Message Koi-Jarvis...' : `Pick a model first (${modShortcutLabel('k')})...`}
           rows={1}
+          aria-label="Message Koi-Jarvis"
+          data-page-focus=""
           className="flex-1 bg-transparent outline-none resize-none text-sm leading-relaxed"
           style={{ color: 'var(--color-text)', maxHeight: '200px' }}
-          disabled={streamState.isStreaming || modelLoading}
+          aria-describedby={hint ? hintId : undefined}
         />
         {isCurrentChatStreaming ? (
           <button
-            onClick={stopStreaming}
+            ref={stopRef}
+            onMouseDown={keepFocusOffButton}
+            onClick={(e) => {
+              focusBoxIfButtonFocused(e);
+              stopStreaming();
+            }}
             className="p-2 rounded-xl transition-colors shrink-0 cursor-pointer"
             style={{ background: 'var(--color-error)', color: 'var(--color-on-accent)' }}
             title="Stop generating"
+            aria-label="Stop generating"
           >
             <Square size={16} />
           </button>
@@ -632,9 +730,14 @@ export function InputArea() {
               reason={micReason}
             />
             <button
-              onClick={sendMessage}
-              disabled={streamState.isStreaming || !input.trim() || modelLoading || !selectedModel}
-              title={selectedModel ? 'Send message' : 'Pick a model first (⌘K)'}
+              onMouseDown={keepFocusOffButton}
+              onClick={(e) => {
+                focusBoxIfButtonFocused(e);
+                void sendMessage();
+              }}
+              disabled={replying || !input.trim() || modelLoading || !selectedModel}
+              title={selectedModel ? 'Send message' : `Pick a model first (${modShortcutLabel('k')})`}
+              aria-label="Send message"
               className="p-2 rounded-xl transition-colors shrink-0 cursor-pointer disabled:opacity-30 disabled:cursor-default"
               style={{
                 background: input.trim() ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
@@ -646,11 +749,22 @@ export function InputArea() {
           </div>
         )}
       </div>
-      <div className="flex items-center justify-center mt-2 text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>
-        <span>
-          <kbd className="font-mono">Enter</kbd> to send &middot;{' '}
-          <kbd className="font-mono">Shift+Enter</kbd> for new line
-        </span>
+      {/* A touch stronger than the secondary text colour, for 4.5:1 at this size in both themes. */}
+      <div
+        className="flex items-center justify-center mt-2 text-[11px]"
+        style={{ color: 'color-mix(in srgb, var(--color-text-secondary) 80%, var(--color-text))' }}
+      >
+        {hint ? (
+          <span id={hintId}>{hint}</span>
+        ) : (
+          <span>
+            <kbd className="font-mono">Enter</kbd> to send &middot;{' '}
+            <kbd className="font-mono">Shift+Enter</kbd> for new line
+          </span>
+        )}
+      </div>
+      <div role="status" className="sr-only">
+        {held}
       </div>
     </div>
   );
