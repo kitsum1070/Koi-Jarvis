@@ -52,8 +52,8 @@ export function usePageShortcuts(onNewChat: () => void): void {
       // new location later, so a quick second key press must read it here.
       getPathname: () => window.location.pathname,
       isOverlayOpen: () => {
-        const { commandPaletteOpen, optInModalOpen, shortcutHelpOpen } = useAppStore.getState();
-        return commandPaletteOpen || optInModalOpen || shortcutHelpOpen || hasOpenDialog(document);
+        const { commandPaletteOpen, shortcutHelpOpen } = useAppStore.getState();
+        return commandPaletteOpen || shortcutHelpOpen || hasOpenDialog(document);
       },
       getActiveElement: () => deepActiveElement(document),
       isEnabled: () => useAppStore.getState().settings.pageShortcutsEnabled !== false,

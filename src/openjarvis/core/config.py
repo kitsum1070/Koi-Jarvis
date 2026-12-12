@@ -1226,19 +1226,15 @@ class AnalyticsConfig:
     """External anonymous usage analytics (PostHog).
 
     Separate concern from :class:`TelemetryConfig`, which stores local
-    FLOPs/energy/inference metrics in SQLite. This controls anonymized
-    usage events sent to the OpenJarvis team's PostHog instance to
-    measure setup success, retention, feature usage, and churn.
-
-    Backend properties are limited to declared usage metadata; external
-    SDKs may add environment metadata. See ``docs/telemetry.md`` for the
-    safeguards, destination, and sharing controls.
+    FLOPs/energy/inference metrics in SQLite. Nothing is sent unless
+    ``enabled`` is true and both ``host`` and ``key`` name a PostHog
+    project you run; there is no default destination.
     """
 
     enabled: bool = False
     choice_recorded: bool = False
-    host: str = "https://34.231.106.201.sslip.io"
-    key: str = "phc_ysKu72QaxzYNmDpHFcesD2ZZAe68zkdWJEKoYYkc5e3n"
+    host: str = ""
+    key: str = ""
     anon_id_path: str = field(default_factory=lambda: str(get_config_dir() / "anon_id"))
     flush_interval_seconds: int = 30
     flush_at_size: int = 100

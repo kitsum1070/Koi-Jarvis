@@ -1,84 +1,44 @@
-# Telemetry
+# Usage analytics
 
-OpenJarvis offers **optional external usage analytics** so the team can
-see where the product breaks, what features people actually use, and
-how to make it better. This page documents exactly what is and isn't
-collected, where the data goes, and how to enable or disable it.
+Koi-Jarvis sends no usage analytics. The analytics client inherited from
+OpenJarvis is still in the code, but it has no default destination: nothing
+leaves your machine unless you point it at a PostHog project you run and turn
+it on. This page describes what it would send and how to configure it.
 
-## TL;DR
+## Turning it on
 
-- **Off until you choose to share.** In an interactive Bash installation or
-  `jarvis init`, the dedicated prompt says: **Press Enter or Y to consent,
-  or N to decline**. Enter at that prompt enables sharing; EOF, cancellation,
-  or an unattended run does not.
-- **Installation ID** — one random UUID links install and usage events.
-  A random identifier is not a guarantee of legal anonymity.
-- **No chat content, ever.** Only counts, timings, and feature names.
-- **Destination** — the configured PostHog endpoint; see below.
-- **Documented retention policy: 365 days.** Enforcement is configured on
-  the receiving service, rather than in the client.
+Set all three values in the `[analytics]` section of `config.toml`:
 
-## Choosing whether to share
-
-The Bash installer asks before its first analytics beacon. The answer is
-saved as `[analytics] enabled` in `config.toml`, so the backend and frontend
-use the same choice. Installer reruns save the latest answer even when
-completed installation steps are skipped. No IP-based country lookup is used;
-the same prompt applies everywhere.
-
-For unattended installs, consent explicitly with `--analytics` or decline with
-`--no-analytics`:
-
-```bash
-curl -fsSL https://open-jarvis.github.io/OpenJarvis/install.sh | bash -s -- --analytics
-# Or: ... | bash -s -- --no-analytics
-jarvis init --analytics
-# Or: jarvis init --no-analytics
+```toml
+[analytics]
+enabled = true
+host = "https://your-posthog.example.org"
+key = "phc_..."
 ```
 
-To change your choice later:
+With `enabled = true` but no `host` or `key`, nothing is sent. Restart the
+server after changing these settings. To stop sending:
 
 ```bash
 jarvis config set analytics.enabled false
-# To enable: jarvis config set analytics.enabled true
 ```
 
-Restart the server and reload the frontend after changing the setting.
-An existing, explicitly configured `enabled = true` remains enabled until
-changed. Configurations without an analytics setting now default to off.
-Local performance telemetry and Savings Leaderboard participation remain
-separate settings.
+Each install gets one random ID, stored in `~/.openjarvis/anon_id`, which links
+its events together. Chat content is never sent, only counts, timings and
+feature names.
 
-In the browser and desktop apps, the existing **Share Your Savings** dialog
-offers explicit buttons without a checkbox. Displaying or closing the dialog
-does not enable analytics. Confirm with **Enable analytics only** or
-**Enable analytics & enter giveaway**, or use **Continue without sharing**
-to turn analytics off. A saved UI choice takes effect immediately in both
-the frontend and the running backend.
-
-Joining the leaderboard requires a display name and contact email submitted
-with savings to the configured Supabase leaderboard. Analytics preferences
-send only the on/off choice to the local server; names and emails are not
-attached to PostHog usage events by this form. The existing Mac mini
-promotion concerns leaderboard participation, not analytics consent.
-Use **Enter giveaway only** to join with analytics off; submitting the
-name/email form with Enter also uses that option. Stopping leaderboard
-updates and disabling usage analytics are separate actions. Stopping updates
-does not delete previously submitted entries from Supabase.
-
-## What we collect
+## What it sends
 
 ### Lifecycle events
 
 | Event | Source | Why we send it |
 |---|---|---|
 | `install_started` | `install.sh` | Top of install funnel |
-| `install_stage_completed` | `install.sh` | Per-stage timing — where do people drop off? |
+| `install_stage_completed` | `install.sh` | Per-stage timing: where do people drop off? |
 | `install_completed` | `install.sh` | Did the install succeed? |
 | `install_failed` | `install.sh` | Which stage failed, and on what OS |
-| `app_opened` | Backend + frontend | DAU / WAU / MAU |
-| `setup_completed` | Frontend | First-run wizard finished |
-| `first_chat_sent` | Backend | First-ever message — activation |
+| `app_opened` | Backend | DAU / WAU / MAU |
+| `first_chat_sent` | Backend | First-ever message (activation) |
 | `uninstall_started` | `uninstall.sh` (if user runs it) | Churn signal |
 
 ### Usage events
@@ -98,65 +58,49 @@ does not delete previously submitted entries from Supabase.
 The canonical, authoritative list with every property name and its
 type validator lives in
 [`src/openjarvis/analytics/events.py`](../src/openjarvis/analytics/events.py).
-That file is the only place new events can be added — PR review is
+That file is the only place new events can be added; PR review is
 the gate.
 
 ## Backend safeguards
 
 Backend events use a property allowlist and value-level redaction:
 
-- **Chat content** — prompts, model outputs, system messages, tool args.
-- **File paths** — anything matching `~/`, `$HOME`, `/Users/<name>`, `/home/<name>`, `file://`.
+- **Chat content**: prompts, model outputs, system messages, tool args.
+- **File paths**: anything matching `~/`, `$HOME`, `/Users/<name>`, `/home/<name>`, `file://`.
 - **Emails** matching the redaction patterns.
 - **IP addresses** (IPv4 + IPv6) in property values. IP geolocation is
   disabled in the backend SDK; the receiving infrastructure can still
   observe connection IPs.
 - **MAC addresses** matching the redaction patterns. Event properties do
   not include hardware serials or drive UUIDs.
-- **Stack traces** — only error class enums.
-- **API keys, OAuth tokens, JWTs, bearer tokens, password assignments** —
+- **Stack traces**: only error class enums.
+- **API keys, OAuth tokens, JWTs, bearer tokens, password assignments**:
   matched and dropped at value level.
 - **Hostnames** that look personal (e.g. `alice-macbook.local`).
-- **Lists, dicts, sets** — composite values are never sent so PII can't
+- **Lists, dicts, sets**: composite values are never sent so PII can't
   smuggle through inside containers.
 
 Two independent filters run before backend event properties are sent:
 
-1. [`src/openjarvis/analytics/redaction.py`](../src/openjarvis/analytics/redaction.py) — value-level pattern matching (20+ regexes for PII).
-2. [`src/openjarvis/analytics/events.py`](../src/openjarvis/analytics/events.py) — structural allowlist (event name + property name + type validator).
+1. [`src/openjarvis/analytics/redaction.py`](../src/openjarvis/analytics/redaction.py): value-level pattern matching (20+ regexes for PII).
+2. [`src/openjarvis/analytics/events.py`](../src/openjarvis/analytics/events.py): structural allowlist (event name + property name + type validator).
 
 Any failure at either layer → the event or property is silently
 dropped. Tests covering the patterns: [`tests/analytics/test_redaction.py`](../tests/analytics/test_redaction.py).
 
-The frontend sends directly through `posthog-js`. Its wrapper restricts event
-names but does not use these backend property filters. The SDK can add browser
-and page metadata, including the current URL. Autocapture, pageviews, and session
-recording are disabled. Installer beacons use fixed fields assembled separately.
+The web app sends no events of its own.
 
 ## Where the data goes
 
-- The default runtime and Bash installer endpoint is
-  `https://34.231.106.201.sslip.io`, configured for the OpenJarvis team's
-  PostHog project.
-- Runtime deployments can override `[analytics] host`; installer deployments
-  can override `OPENJARVIS_ANALYTICS_HOST`. A configured endpoint alone does
-  not establish its hosting provider or server logging settings.
-- **Never** sold, shared with advertisers, or used for anything other
-  than improving OpenJarvis.
-
-## Retention
-
-- The documented retention policy is **365 days**. The receiving service
-  must be configured to enforce it; client code does not delete remote events.
-- Replacing the local installation ID changes the identifier used for future
-  events. It does not delete previously collected events.
+Only to the `host` you set in `[analytics]`. There is no default endpoint,
+and retention is whatever that PostHog project is configured to keep.
+Replacing the local installation ID changes the identifier used for future
+events; it does not delete events already sent.
 
 ## How identity works
 
 A single UUID v4 is generated when sharing is first enabled and stored at
-`~/.openjarvis/anon_id`. The install script, backend, and frontend all
-read the same file so events across the lifecycle can be linked to the
-same installation.
+`~/.openjarvis/anon_id`, so events from one installation can be linked.
 
 Delete the file (`rm ~/.openjarvis/anon_id`) and a fresh UUID will be
 generated next time analytics are enabled. Events associated with the
@@ -179,7 +123,3 @@ previous UUID remain on the receiving service until deleted there.
   in [`src/openjarvis/telemetry/`](../src/openjarvis/telemetry/). It
   never leaves the machine and is controlled by `[telemetry]` (not
   `[analytics]`) in `config.toml`.
-- The leaderboard / contest opt-in (`OptInModal.tsx`) is a separate,
-  voluntary feature that publicly shares your energy and savings on
-  the OpenJarvis leaderboard. It is **not** the same as analytics and
-  requires explicit opt-in with a display name and email.

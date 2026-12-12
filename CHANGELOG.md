@@ -45,4 +45,5 @@ Koi-Jarvis starts from a snapshot of OpenJarvis taken on 11 November 2026. Chang
 - The Settings controls that only worked in the desktop app: updates, inference source and cloud provider keys. The Tavily key for web search stays.
 - OpenJarvis's release, installer test, issue bot and clone tracking workflows.
 - OpenJarvis's contributor guide, code of conduct and review notes.
+- OpenJarvis's savings leaderboard, its giveaway invitation and the dashboard's usage analytics. The analytics client no longer has a default destination and `jarvis init` no longer asks about it; see `docs/telemetry.md` to point it at your own PostHog project.
 - Files nothing used: the root `desktop/` folder with a 73 MB macOS Ollama binary, an unused design prototype, old logo and demo art, a PostHog server script, a duplicate Pearl converter script, and unused buddy sprites.

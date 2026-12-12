@@ -3,6 +3,15 @@
 ::   Double-click: shows the changes, Enter commits with an auto message and pushes.
 ::   Terminal:     quick-git.bat "Your message"   (no prompt, closes on success)
 :: Re-running with a clean tree pushes any commits left over from a failed push.
+::
+:: Safety checks, silent unless they find something:
+::   files over 100 MB, keys, .env files and AI assistant files are left out of the commit
+::   added text that looks like a key, a token or your user folder path stops the commit
+::     (double-click: type yes to commit anyway)
+::   more than 20 deleted files: shown before you confirm; a message argument stops instead
+::   a branch whose history the remote does not share (e.g. a backup of an old private
+::     repo) is never pushed
+::   commits that exist only on your personal branch never go to the public remote
 setlocal DisableDelayedExpansion
 for /f "tokens=2 delims=:." %%C in ('chcp') do set "oldcp=%%C"
 chcp 65001 >nul
@@ -11,7 +20,20 @@ pushd "%~dp0"
 :: GitHub rejects any file over 100 MB
 set "LIMIT=104857600"
 
-set "argMsg=%*"
+:: Never committed; they stay on disk. Edit this list to taste.
+set PRIVATE_FILES=":(icase,glob)**/.env" ":(icase,glob)**/.env.*" ":(exclude,icase,glob)**/.env.example" ":(exclude,icase,glob)**/.env.sample" ":(exclude,icase,glob)**/.env.template" ":(icase,glob)**/*.pem" ":(icase,glob)**/*.key" ":(icase,glob)**/*.p12" ":(icase,glob)**/*.pfx" ":(icase,glob)**/*.kdbx" ":(icase,glob)**/id_rsa*" ":(icase,glob)**/id_ed25519*" ":(icase,glob)**/id_ecdsa*" ":(icase,glob)**/credentials*.json" ":(icase,glob)**/client_secret*.json" ":(icase,glob)**/CLAUDE.md" ":(icase,glob)**/.claude/**" ":(icase,glob)**/.claude-plugin/**" ":(icase,glob)**/.mcp.json"
+
+:: AWS, GitHub, OpenAI, Anthropic, Slack and Google keys, and private key blocks
+set "SECRET_RE=AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40,}|sk-(proj-|ant-)?[A-Za-z0-9_-]{32,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|-----BEGIN [A-Z ]*PRIVATE KEY-----"
+set "DELETE_WARN=20"
+
+:: Your private branch and the remote that is public
+set "PERSONAL_BRANCH=personal"
+set "PUBLIC_REMOTE=origin"
+set "FIND=%SystemRoot%\System32\find.exe"
+
+:: Unquoted on purpose: the quotes around the message keep & and | inside it
+set argMsg=%*
 if defined argMsg set "argMsg=%argMsg:"=%"
 set "isInteractive=1"
 if defined argMsg set "isInteractive="
@@ -30,21 +52,30 @@ if not defined branch goto :Detached
 
 set "upstream="
 for /f "delims=" %%U in ('git rev-parse --abbrev-ref --symbolic-full-name "@{u}" 2^>nul') do set "upstream=%%U"
+:: Push where git push would: the branch's push remote, then its upstream remote
 set "remote="
+for /f "delims=" %%R in ('git config "branch.%branch%.pushRemote"') do set "remote=%%R"
+if not defined remote for /f "delims=" %%R in ('git config remote.pushDefault') do set "remote=%%R"
+if not defined remote if defined upstream for /f "delims=" %%R in ('git config "branch.%branch%.remote"') do set "remote=%%R"
+if defined remote goto :RemoteKnown
 for /f "delims=" %%R in ('git remote') do if not defined remote set "remote=%%R"
 git remote get-url origin >nul 2>&1 && set "remote=origin"
+:RemoteKnown
+set "remoteUrl=none"
+if defined remote for /f "delims=" %%L in ('git remote get-url "%remote%"') do set "remoteUrl=%%L"
 
 set "track=%upstream%"
 if not defined upstream set "track=no upstream yet"
 echo ============================================
 echo  Repo:   %CD%
 echo  Branch: %branch%  -^>  %track%
+echo  Push:   %remoteUrl%
 echo ============================================
 
 :: ================== Pull ==================
 if not defined upstream goto :CheckHistory
 echo.
-git pull --rebase --autostash
+git pull --rebase=merges --autostash
 set "pullRc=%errorlevel%"
 :: Never commit conflict markers: stop on unmerged files or a rebase left in progress
 for /f "delims=" %%F in ('git diff --name-only --diff-filter^=U') do goto :PullConflict
@@ -74,8 +105,46 @@ set "skipped=0"
 for /f "delims=" %%F in ('git -c core.quotepath^=false diff --cached --name-only --diff-filter^=AM') do call :CheckSize "%%F"
 if %skipped% GTR 0 echo Add the skipped files to .gitignore to stop this warning.
 
+:: Leave keys, .env files and AI assistant files out (they stay on disk)
+set "keptOut=0"
+for /f "delims=" %%F in ('git -c core.quotepath^=false diff --cached --name-only --no-renames --diff-filter^=ACM -- %PRIVATE_FILES%') do call :KeepOut "%%F"
+if %keptOut% GTR 0 echo Add the kept-out files to .gitignore to stop this warning.
+
 git diff --cached --quiet
 if not errorlevel 1 goto :NothingToCommit
+
+:: ================== Content checks ==================
+:: Stop on added text that looks like a key, a token or your user folder path
+set "suspect="
+git diff --cached --quiet -G"%SECRET_RE%" || set "suspect=1"
+git diff --cached --quiet -S"%USERPROFILE%" || set "suspect=1"
+git diff --cached --quiet -S"%USERPROFILE:\=/%" || set "suspect=1"
+if not defined suspect goto :CheckDeletes
+echo.
+echo [CHECK] These files add or remove text that looks like a key, a token or your user folder path:
+git -c core.quotepath=false diff --cached --name-only -G"%SECRET_RE%"
+git -c core.quotepath=false diff --cached --name-only -S"%USERPROFILE%"
+git -c core.quotepath=false diff --cached --name-only -S"%USERPROFILE:\=/%"
+if not defined isInteractive goto :SuspectStop
+set "go="
+set /p "go=Type yes to commit them anyway, or press Enter to stop > "
+setlocal EnableDelayedExpansion
+if /i "!go!"=="yes" (endlocal & goto :CheckDeletes)
+endlocal
+goto :SuspectStop
+
+:CheckDeletes
+set "deleted=0"
+for /f %%N in ('git diff --cached --name-only --diff-filter^=D ^| "%FIND%" /c /v ""') do set "deleted=%%N"
+set "deleteNote="
+if %deleted% LEQ %DELETE_WARN% goto :Message
+if defined isInteractive (set "deleteNote=1" & goto :Message)
+echo.
+echo [CHECK] This commit deletes %deleted% files. Run without a message to see them and confirm.
+git reset -q
+goto :Failed
+
+:Message
 
 :: ================== Commit message ==================
 :: Default message names the first three changed files
@@ -88,6 +157,7 @@ if %count% GTR 3 set "defaultMsg=%defaultMsg% and %more% more"
 
 echo.
 git -c core.quotepath=false status --short
+if defined deleteNote (echo. & echo [CHECK] This commit deletes %deleted% files ^(the D lines above^).)
 
 set "commitMsg=%argMsg%"
 if defined commitMsg goto :Commit
@@ -122,7 +192,18 @@ git log -1 --format="Committed %%h: %%s"
 :: ================== Push ==================
 :Push
 if not defined remote goto :NoRemote
+:: Never push a history the remote does not share: it would publish all of it
+set "remoteHasRefs="
+for /f %%R in ('git for-each-ref --count^=1 "refs/remotes/%remote%"') do set "remoteHasRefs=1"
+if defined remoteHasRefs for /f %%C in ('git rev-list --max-parents^=0 HEAD --not --remotes^="%remote%"') do goto :Unrelated
 
+:: Commits that are only on the personal branch never go to the public remote
+if /i not "%remote%"=="%PUBLIC_REMOTE%" goto :PushNow
+if /i "%branch%"=="%PERSONAL_BRANCH%" goto :PersonalToPublic
+git show-ref --verify --quiet "refs/heads/%PERSONAL_BRANCH%" || goto :PushNow
+for /f %%M in ('git merge-base --all HEAD "refs/heads/%PERSONAL_BRANCH%"') do for /f %%C in ('git rev-list -n 1 %%M --not --remotes^="%remote%"') do goto :PersonalLeak
+
+:PushNow
 echo.
 if defined upstream (git push) else (git push -u "%remote%" "%branch%")
 if errorlevel 1 goto :PushFailed
@@ -159,6 +240,36 @@ set "resetTo=%upstream%"
 if not defined resetTo set "resetTo=^<last pushed commit^>"
 echo To fix by hand: add the files to .gitignore, run  git reset --soft %resetTo%
 echo then run this script again.
+goto :Failed
+
+:SuspectStop
+git reset -q
+echo.
+echo Nothing was committed. Remove that text or add the file to .gitignore, then run this again.
+if not defined isInteractive echo To commit it anyway, double-click quick-git and type yes.
+goto :Failed
+
+:Unrelated
+echo.
+echo [ERROR] "%branch%" has history that %remote% does not have ^(a different first commit^).
+echo Pushing it would publish all of that history, so nothing was pushed.
+echo Commits stay local. Switch back with: git switch main
+goto :Failed
+
+:PersonalToPublic
+echo.
+echo [ERROR] "%branch%" is your personal branch and %remote% is public, so nothing was pushed.
+echo Commits stay local. Give it a private remote once, for example:
+echo   git push -u private %branch%
+goto :Failed
+
+:PersonalLeak
+echo.
+echo [ERROR] "%branch%" contains these commits from "%PERSONAL_BRANCH%" that %remote% does not have:
+for /f %%M in ('git merge-base --all HEAD "refs/heads/%PERSONAL_BRANCH%"') do git log --oneline -n 10 %%M --not --remotes="%remote%"
+echo Nothing was pushed. Copy only the commits you want public with git cherry-pick.
+echo If they are public commits you merged into %PERSONAL_BRANCH% before pushing them,
+echo push them first next time; to push now, run: git push --no-verify
 goto :Failed
 
 :NotRepo
@@ -240,6 +351,13 @@ if not defined big exit /b
 git reset -q -- "%~1"
 set /a skipped+=1
 echo [SKIPPED] %~1 ^(%sz:~0,-6% MB, over the 100 MB limit^)
+exit /b
+
+:: Unstages a file that should never be committed
+:KeepOut
+git reset -q -- "%~1"
+set /a keptOut+=1
+echo [KEPT OUT] %~1 ^(key, .env or AI assistant file^)
 exit /b
 
 :: Reports a blob in unpushed history that is over the limit

@@ -20,6 +20,17 @@ def test_missing_analytics_section_defaults_off(tmp_path: Path) -> None:
     assert load_config(path).analytics.enabled is False
 
 
+def test_enabled_without_a_destination_sends_nothing(tmp_path, monkeypatch) -> None:
+    init_sdk = MagicMock()
+    monkeypatch.setattr(AnalyticsClient, "_init_sdk", init_sdk)
+    cfg = AnalyticsConfig(enabled=True, anon_id_path=str(tmp_path / "anon_id"))
+    client = AnalyticsClient(cfg)
+    client.capture("app_opened", {"platform": "cli"})
+    assert not client.enabled
+    assert not Path(cfg.anon_id_path).exists()
+    init_sdk.assert_not_called()
+
+
 def test_disabled_client_never_creates_id_or_initialises_sdk(
     tmp_path, monkeypatch
 ) -> None:
@@ -40,6 +51,8 @@ def test_identity_gates_frontend_and_id_creation(
 ) -> None:
     cfg = JarvisConfig()
     cfg.analytics.enabled = enabled
+    cfg.analytics.host = "https://posthog.test"
+    cfg.analytics.key = "phc_test"
     cfg.analytics.anon_id_path = str(tmp_path / "anon_id")
     monkeypatch.setattr(analytics_routes, "load_config", lambda: cfg)
     app = FastAPI()

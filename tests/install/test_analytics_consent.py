@@ -79,19 +79,16 @@ def test_init_persists_flag_or_default(
     assert not (tmp_openjarvis_home / "anon_id").exists()
 
 
-@pytest.mark.parametrize(("answer", "enabled"), [("\n", True), ("N\n", False)])
-def test_init_persists_interactive_choice(
-    tmp_openjarvis_home: Path, monkeypatch, answer: str, enabled: bool
+def test_init_never_asks_about_analytics(
+    tmp_openjarvis_home: Path, monkeypatch, capsys
 ) -> None:
-    stream = TerminalInput(answer)
-    use_input(monkeypatch, stream)
+    use_input(monkeypatch, TerminalInput("\n"))
     result = CliRunner().invoke(
         init, ["--engine", "ollama", "--no-download", "--no-scan"]
     )
     assert result.exit_code == 0, result.output
-    data = tomllib.loads((tmp_openjarvis_home / "config.toml").read_text())
-    assert data["analytics"]["enabled"] is enabled
-    assert load_config(tmp_openjarvis_home / "config.toml").analytics.enabled is enabled
+    assert "usage statistics" not in result.output
+    assert load_config(tmp_openjarvis_home / "config.toml").analytics.enabled is False
 
 
 def test_supplied_config_is_preserved_without_a_new_choice(monkeypatch) -> None:

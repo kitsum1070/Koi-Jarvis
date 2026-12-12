@@ -361,7 +361,7 @@ def init(
             apply_analytics_choice(
                 preset_path.read_text(encoding="utf-8"),
                 analytics,
-                prompt=not from_bare_jarvis,
+                prompt=False,
             ),
             encoding="utf-8",
         )
@@ -475,7 +475,7 @@ def init(
     # output path.  Always activate the selected/generated configuration at
     # the canonical location that subsequent ``jarvis`` commands load.
     toml_content = apply_analytics_choice(
-        toml_content, analytics, prompt=not from_bare_jarvis
+        toml_content, analytics, prompt=False
     )
     DEFAULT_CONFIG_PATH.write_text(toml_content, encoding="utf-8")
 

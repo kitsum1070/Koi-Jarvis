@@ -25,6 +25,8 @@ def preference_app(tmp_path: Path, monkeypatch):
     path.write_text('# Keep this comment\n[engine]\ndefault = "ollama"\n')
     cfg = JarvisConfig()
     cfg._config_path = path
+    cfg.analytics.host = "https://posthog.test"
+    cfg.analytics.key = "phc_test"
     cfg.analytics.anon_id_path = str(tmp_path / "anon_id")
 
     def fake_sdk(client):
@@ -101,12 +103,17 @@ def test_preference_persists_to_active_config(
     elif config_source == "explicit":
         # An explicit load path takes precedence over the environment too.
         monkeypatch.setenv("OPENJARVIS_CONFIG", str(tmp_path / "unused.toml"))
-    path.write_text(f"[analytics]\nenabled = {str(not enabled).lower()}\n")
+    path.write_text(
+        f"[analytics]\nenabled = {str(not enabled).lower()}\n"
+        'host = "https://posthog.test"\nkey = "phc_test"\n'
+    )
     load_config.cache_clear()
     try:
         if config_source == "programmatic":
             cfg = JarvisConfig()
             cfg.analytics.enabled = not enabled
+            cfg.analytics.host = "https://posthog.test"
+            cfg.analytics.key = "phc_test"
         else:
             cfg = load_config(path if config_source == "explicit" else None)
         analytics_routes.configure_analytics(app, cfg)

@@ -6,7 +6,6 @@ This directory holds the hero screenshot for each Showcase entry in `docs/showca
 |---|---|
 | `docs/showcase/morning-brief.md` | `morning-brief.png` |
 | `docs/showcase/persistent-memory.md` | `persistent-memory.png` |
-| `docs/showcase/cost-savings.md` | `cost-savings.png` |
 | `docs/showcase/discord-companion.md` | `discord-companion.png` |
 | `docs/showcase/coding-assistant.md` | `coding-assistant.png` |
 
