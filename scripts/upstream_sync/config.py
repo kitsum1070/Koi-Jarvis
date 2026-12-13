@@ -82,6 +82,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "docs/desktop-auto-update.md",
         "docs/downloads.md",
         "scripts/bump-desktop-version.sh",
+        "docs/development/release-checklist.md",
         "deploy/posthog/",
         # The savings leaderboard and its giveaway are upstream's.
         "docs/leaderboard.md",
@@ -101,6 +102,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "src/openjarvis/telemetry/energy_apple.py",
         "tests/connectors/test_apple_*",
     ],
+    # Files this copy writes itself (exact paths). Upstream changes to them
+    # are left out when a commit is applied, as are upstream changes to
+    # irrelevant paths that do not exist here.
+    "keep_local": ["README.md", "CHANGELOG.md", "NOTICE"],
     # Files a pure release version bump touches.
     "version_files": [
         "pyproject.toml",
@@ -204,11 +209,14 @@ def _merge(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
 
 
 def load_config(state_dir: Path, config_path: Path | None = None) -> dict[str, Any]:
-    """Return defaults merged with the user's config file.
+    """Return defaults merged with the user's config file, if there is one.
 
-    When no config file exists yet, a copy of the defaults is written so the
-    user has something to edit.
+    The defaults are also written to ``config.defaults.json`` on every run, as
+    a reference to copy keys from. Only keys present in ``config.json``
+    override them, so later changes to the defaults still take effect.
     """
+    if config_path is None:
+        write_json(state_dir / "config.defaults.json", DEFAULT_CONFIG)
     path = config_path or state_dir / "config.json"
     if path.exists():
         with path.open(encoding="utf-8") as fh:
@@ -216,9 +224,6 @@ def load_config(state_dir: Path, config_path: Path | None = None) -> dict[str, A
         if not isinstance(user, dict):
             raise ValueError(f"{path} must contain a JSON object")
         return _merge(DEFAULT_CONFIG, user)
-    if config_path is None:
-        state_dir.mkdir(parents=True, exist_ok=True)
-        write_json(path, DEFAULT_CONFIG)
     return copy.deepcopy(DEFAULT_CONFIG)
 
 

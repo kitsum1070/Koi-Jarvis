@@ -252,6 +252,11 @@ def test_prefilter_rules() -> None:
     assert (route, security) == ("triage", True)
     assert triage.prefilter(info("release: v1.2.3", ["src/a.py"]), cfg)[0] == "triage"
     assert triage.prefilter(info("fix", ["src/a.py", ".github/x"]), cfg)[0] == "triage"
+    assert (
+        triage.prefilter(info("docs", ["CHANGELOG.md", "desktop/a.rs"]), cfg)[0]
+        == "skip"
+    )
+    assert triage.prefilter(info("docs", ["docs/README.md"]), cfg)[0] == "triage"
 
 
 def test_parse_reply_validates_and_cleans() -> None:
@@ -451,6 +456,126 @@ def test_conflict_is_aborted_recorded_and_skippable(tmp_path: Path) -> None:
     data = load_state(state)
     assert clash not in data["pending"]
     assert data["decided"][clash]["outcome"] == "skipped"
+
+
+def local_only_scenario(tmp_path: Path) -> tuple[Path, Path]:
+    """Upstream has a changelog and a desktop app; the local copy rewrote the
+    changelog and removed the desktop app."""
+    up, _ = make_upstream(tmp_path)
+    base = commit(
+        up,
+        "add changelog and desktop app",
+        {"CHANGELOG.md": "# Changes\n\n- one\n", "desktop/app.rs": "fn a() {}\n"},
+        6,
+    )
+    local = make_local(tmp_path, up, base, day=7)
+    commit(local, "local: own changelog", {"CHANGELOG.md": "# Mine\n\n- local\n"}, 8)
+    git(local, "rm", "-q", "-r", "desktop")
+    git(local, "commit", "-q", "-m", "local: remove desktop app")
+    return up, local
+
+
+def upstream_commit(up: Path, message: str, files: dict[str, str], day: int) -> str:
+    write(up, files)
+    git(up, "add", "-A")
+    git(
+        up,
+        "-c",
+        "user.name=Upstream Dev",
+        "-c",
+        "user.email=dev@upstream.invalid",
+        "commit",
+        "-q",
+        "-m",
+        message,
+        date=f"2026-01-{day:02d}T12:00:00Z",
+    )
+    return git(up, "rev-parse", "HEAD")
+
+
+def test_local_only_files_keep_their_local_state(tmp_path: Path) -> None:
+    up, local = local_only_scenario(tmp_path)
+    changelog = (local / "CHANGELOG.md").read_text(encoding="utf-8")
+    readme = (local / "README.md").read_text(encoding="utf-8")
+    mixed = upstream_commit(
+        up,
+        "fix(util): better value [apply]",
+        {
+            "CHANGELOG.md": "# Changes\n\n- one\n- util fix\n",
+            "desktop/app.rs": "fn a() { b() }\n",
+            "desktop/new.rs": "fn b() {}\n",
+            "src/app/util.py": "def util():\n    return 'd'\n",
+        },
+        10,
+    )
+    clean = upstream_commit(
+        up,
+        "fix(core): readme and core [apply]",
+        {
+            "README.md": "# App\n\nMore.\n",
+            "src/app/core.py": "def core():\n    return 3\n",
+        },
+        11,
+    )
+    only_local = upstream_commit(
+        up,
+        "docs: security note in changelog [apply]",
+        {"CHANGELOG.md": "# Changes\n\n- one\n- util fix\n- note\n"},
+        12,
+    )
+    clash = upstream_commit(
+        up,
+        "fix(settings): port and changelog [apply]",
+        {
+            "CHANGELOG.md": "# Changes\n\n- one\n- util fix\n- note\n- port\n",
+            "src/app/settings.py": "NAME = 'app'\nPORT = 7000\n",
+        },
+        13,
+    )
+    commit(
+        local,
+        "local: change port",
+        {"src/app/settings.py": "NAME = 'app'\nPORT = 9000\n"},
+        14,
+    )
+    state, _ = setup_env(tmp_path)
+
+    assert run_sync(local, up, state) == 0
+
+    assert (local / "CHANGELOG.md").read_text(encoding="utf-8") == changelog
+    assert (local / "README.md").read_text(encoding="utf-8") == readme
+    assert not (local / "desktop").exists()
+    assert "'d'" in (local / "src/app/util.py").read_text(encoding="utf-8")
+    assert "3" in (local / "src/app/core.py").read_text(encoding="utf-8")
+    assert git(local, "status", "--porcelain") == ""
+    assert not (local / ".git" / "CHERRY_PICK_HEAD").exists()
+    log = git(local, "log", "-2", "--format=%an|%B%x00").split("\x00")
+    assert log[0].strip().startswith("Upstream Dev|fix(core)")
+    assert f"(cherry picked from commit {clean})" in log[0]
+    assert log[1].strip().startswith("Upstream Dev|fix(util)")
+    assert f"(cherry picked from commit {mixed})" in log[1]
+    assert "Conflicts" not in log[1]
+
+    data = load_state(state)
+    assert data["decided"][mixed]["outcome"] == "applied"
+    assert "CHANGELOG.md" in data["decided"][mixed]["detail"]
+    assert "desktop/new.rs" in data["decided"][mixed]["detail"]
+    assert data["decided"][clean]["outcome"] == "applied"
+    assert data["decided"][only_local]["outcome"] == "skipped"
+    assert data["pending"][clash]["status"] == "conflict"
+    assert data["pending"][clash]["files"] == ["src/app/settings.py"]
+
+
+def test_defaults_are_written_for_reference_not_frozen(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    cfg = config.load_config(state)
+    assert cfg["keep_local"] == config.DEFAULT_CONFIG["keep_local"]
+    assert (state / "config.defaults.json").exists()
+    assert not (state / "config.json").exists()
+    (state / "config.json").write_text('{"batch_size": 2}', encoding="utf-8")
+    cfg = config.load_config(state)
+    assert cfg["batch_size"] == 2
+    assert cfg["irrelevant_paths"] == config.DEFAULT_CONFIG["irrelevant_paths"]
 
 
 def test_verification_failure_rolls_back_then_keeps_good_commits(

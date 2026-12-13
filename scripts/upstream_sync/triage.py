@@ -87,9 +87,16 @@ def prefilter(info: CommitInfo, cfg: dict[str, Any]) -> tuple[str, str, bool]:
         return "triage", "mentions security", True
     if not info.files:
         return "skip", "Changes no files.", False
-    if all(path_matches(p, cfg["irrelevant_paths"]) for p in info.files):
+    keep_local = cfg.get("keep_local", ())
+    if all(
+        p in keep_local or path_matches(p, cfg["irrelevant_paths"]) for p in info.files
+    ):
         sample = ", ".join(info.files[:3]) + (" ..." if len(info.files) > 3 else "")
-        return "skip", f"Only touches paths not used by this copy ({sample}).", False
+        return (
+            "skip",
+            f"Only touches paths this copy does not use or writes itself ({sample}).",
+            False,
+        )
     bump = re.search(cfg["version_bump_pattern"], info.subject, re.IGNORECASE)
     if bump:
         names = {p.rsplit("/", 1)[-1] for p in info.files}

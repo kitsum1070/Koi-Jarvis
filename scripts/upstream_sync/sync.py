@@ -23,9 +23,15 @@ if __package__ in (None, ""):
 
 from upstream_sync import config as config_mod  # noqa: E402
 from upstream_sync.baseline import detect_baseline  # noqa: E402
-from upstream_sync.gitutil import CommitInfo, Git, GitError  # noqa: E402
+from upstream_sync.gitutil import CommitInfo, Git, GitError, PickResult  # noqa: E402
 from upstream_sync.report import write_reports  # noqa: E402
-from upstream_sync.triage import Usage, prefilter, prepare, triage  # noqa: E402
+from upstream_sync.triage import (  # noqa: E402
+    Usage,
+    path_matches,
+    prefilter,
+    prepare,
+    triage,
+)
 from upstream_sync.verify import VerifyResult, run_verification  # noqa: E402
 
 log = logging.getLogger("upstream_sync")
@@ -487,12 +493,20 @@ class SyncRun:
                 )
                 continue
             log.info("Cherry-picking %s %s", info.short, info.subject)
-            result = git.cherry_pick(info)
+            result = self._pick(info)
             if result.status == "applied":
                 assert result.new_head
                 created.append(result.new_head)
                 applied.append(info)
                 entry.update(status="applied", local_commit=result.new_head[:12])
+                if result.kept_local:
+                    entry["detail"] = self._kept_note(result.kept_local)
+            elif result.status == "empty" and result.kept_local:
+                entry.update(
+                    status="skipped",
+                    detail="Nothing left to apply. "
+                    + self._kept_note(result.kept_local),
+                )
             elif result.status == "empty":
                 entry.update(
                     status="already_present",
@@ -543,7 +557,7 @@ class SyncRun:
         for info in applied:
             entry = self.entries[info.sha]
             before = git.head()
-            result = git.cherry_pick(info)
+            result = self._pick(info)
             if result.status != "applied":
                 entry.update(
                     status="conflict"
@@ -573,6 +587,19 @@ class SyncRun:
                 return
             git.reset_hard(before)
             entry.update(detail="Reverted: tests failed, also on its own.")
+
+    def _pick(self, info: CommitInfo) -> PickResult:
+        irrelevant = self.cfg["irrelevant_paths"]
+        return self.git.cherry_pick(
+            info,
+            keep_local=self.cfg["keep_local"],
+            irrelevant=lambda path: path_matches(path, irrelevant),
+        )
+
+    @staticmethod
+    def _kept_note(paths: Sequence[str]) -> str:
+        shown = ", ".join(paths[:5]) + (" ..." if len(paths) > 5 else "")
+        return f"Upstream changes to these files were left out: {shown}."
 
     def _verify(self, since: str, label: str) -> VerifyResult:
         changed = sorted(self.git.changed_between(since, "HEAD"))

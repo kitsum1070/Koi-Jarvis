@@ -5,6 +5,8 @@ Registers a weekly Windows Task Scheduler task that runs the upstream sync.
 .DESCRIPTION
 The task runs scripts\upstream_sync\sync.py with the repository's virtual
 environment Python, as the current user, only while that user is signed in.
+When the repository folder has no .venv (for example a git worktree), the
+.venv of another worktree of the same repository is used.
 It also runs on battery power and starts as soon as possible after a missed
 run. Reports are written to %USERPROFILE%\.openjarvis\upstream-sync\reports.
 
@@ -16,6 +18,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\upstream_sync\register-task.p
 #>
 param(
     [string]$RepoPath = "",
+    [string]$VenvPath = "",
     [string]$TaskName = "OpenJarvis upstream sync",
     [ValidateSet("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")]
     [string]$Day = "Sunday",
@@ -31,11 +34,28 @@ if ($RepoPath -eq "") {
 }
 $RepoPath = (Resolve-Path $RepoPath).Path
 
+if ($VenvPath -eq "") {
+    $folders = @($RepoPath)
+    $folders += git -C $RepoPath worktree list --porcelain |
+        Where-Object { $_ -like "worktree *" } |
+        ForEach-Object { $_.Substring(9) }
+    foreach ($folder in $folders) {
+        $candidate = Join-Path $folder ".venv"
+        if (Test-Path -LiteralPath (Join-Path $candidate "Scripts\python.exe")) {
+            $VenvPath = $candidate
+            break
+        }
+    }
+    if ($VenvPath -eq "") {
+        throw "No .venv was found in $RepoPath or its other git worktrees. Create the virtual environment first, or pass -VenvPath."
+    }
+}
+
 if ($ShowConsole) {
-    $python = Join-Path $RepoPath ".venv\Scripts\python.exe"
+    $python = Join-Path $VenvPath "Scripts\python.exe"
 } else {
     # pythonw.exe runs without opening a console window.
-    $python = Join-Path $RepoPath ".venv\Scripts\pythonw.exe"
+    $python = Join-Path $VenvPath "Scripts\pythonw.exe"
 }
 $script = Join-Path $RepoPath "scripts\upstream_sync\sync.py"
 

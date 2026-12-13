@@ -6,6 +6,17 @@ Koi-Jarvis starts from a snapshot of OpenJarvis taken on 11 November 2026. Chang
 
 ## [Unreleased]
 
+### Changed
+
+- The weekly upstream check keeps this copy's own README, changelog and notice, and leaves out upstream changes to files removed here, so those commits apply instead of stopping as conflicts.
+- CI also checks the desktop buddy (formatting, types, tests, build and a dependency audit), and Dependabot covers its packages.
+
+### Removed
+
+- OpenJarvis's savings leaderboard, its giveaway invitation and the dashboard's usage analytics. The analytics client no longer has a default destination and `jarvis init` no longer asks about it; see `docs/telemetry.md` to point it at your own PostHog project.
+
+## [0.1.0] - 2026-12-12
+
 ### Added
 
 - Desktop buddy: Koi, a pixel-art companion that sits above the taskbar. She chats with Jarvis, shows what it is doing while tools run, shows reminders in her speech bubble and displays synced lyrics. `jarvis buddy` starts her.
@@ -45,5 +56,4 @@ Koi-Jarvis starts from a snapshot of OpenJarvis taken on 11 November 2026. Chang
 - The Settings controls that only worked in the desktop app: updates, inference source and cloud provider keys. The Tavily key for web search stays.
 - OpenJarvis's release, installer test, issue bot and clone tracking workflows.
 - OpenJarvis's contributor guide, code of conduct and review notes.
-- OpenJarvis's savings leaderboard, its giveaway invitation and the dashboard's usage analytics. The analytics client no longer has a default destination and `jarvis init` no longer asks about it; see `docs/telemetry.md` to point it at your own PostHog project.
 - Files nothing used: the root `desktop/` folder with a 73 MB macOS Ollama binary, an unused design prototype, old logo and demo art, a PostHog server script, a duplicate Pearl converter script, and unused buddy sprites.

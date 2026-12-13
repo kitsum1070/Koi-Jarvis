@@ -1,0 +1,46 @@
+name: Desktop buddy CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/desktop-buddy/**'
+      - '.github/workflows/buddy.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'apps/desktop-buddy/**'
+      - '.github/workflows/buddy.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: buddy-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: windows-latest
+    env:
+      # The checks build and test the app without starting Electron or a browser.
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    defaults:
+      run:
+        working-directory: apps/desktop-buddy
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: apps/desktop-buddy/package-lock.json
+
+      - run: npm ci
+      - name: Audit dependencies
+        run: npm audit --audit-level=high
+      - name: Format, types, tests and build
+        run: npm run check

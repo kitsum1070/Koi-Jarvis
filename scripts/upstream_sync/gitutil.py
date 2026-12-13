@@ -13,7 +13,7 @@ import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Collection, Sequence
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 TRAILER_RE = re.compile(r"\(cherry picked from commit ([0-9a-f]{40})\)")
@@ -78,6 +78,7 @@ class PickResult:
     new_head: str | None = None
     files: list[str] = field(default_factory=list)
     detail: str = ""
+    kept_local: list[str] = field(default_factory=list)
 
 
 class Git:
@@ -98,10 +99,16 @@ class Git:
     # Basic runners -----------------------------------------------------
 
     def run(
-        self, *args: str, check: bool = True, timeout: float = 300
+        self,
+        *args: str,
+        check: bool = True,
+        timeout: float = 300,
+        input_text: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
         argv = [self.executable, "-c", "core.quotepath=off", *args]
-        result = run_process(argv, cwd=self.repo, timeout=timeout, env=self.env)
+        result = run_process(
+            argv, cwd=self.repo, input_text=input_text, timeout=timeout, env=self.env
+        )
         if check and result.returncode != 0:
             raise GitError(args, result)
         return result
@@ -260,31 +267,94 @@ class Git:
     def changed_between(self, a: str, b: str) -> set[str]:
         return set(self.lines("diff", "--name-only", "--no-renames", a, b))
 
+    def existing_paths(self, rev: str, paths: Sequence[str]) -> set[str]:
+        """Return the paths from ``paths`` that are files in ``rev``."""
+        if not paths:
+            return set()
+        query = "".join(f"{rev}:{p}\n" for p in paths)
+        out = self.run(
+            "cat-file", "--batch-check=%(objecttype)", input_text=query
+        ).stdout.splitlines()
+        return {p for p, kind in zip(paths, out) if kind == "blob"}
+
     # Writes (only used outside dry runs) --------------------------------
 
-    def cherry_pick(self, info: CommitInfo) -> PickResult:
+    def cherry_pick(
+        self,
+        info: CommitInfo,
+        keep_local: Collection[str] = (),
+        irrelevant: Callable[[str], bool] | None = None,
+    ) -> PickResult:
+        """Apply one upstream commit with ``git cherry-pick -x``.
+
+        Upstream changes are left out for paths in ``keep_local`` and for
+        paths matching ``irrelevant`` that do not exist locally, so those
+        files keep their local state (or stay absent). A conflict in any other
+        file cancels the pick.
+        """
         before = self.head()
         args = ["cherry-pick", "-x"]
         if info.is_merge:
             args += ["-m", "1"]
         args.append(info.sha)
         result = self.run(*args, check=False, timeout=600)
-        if result.returncode == 0:
-            return PickResult("applied", new_head=self.head())
-        unmerged = self.lines("diff", "--name-only", "--diff-filter=U")
+        detail = (result.stderr or result.stdout or "").strip()
         in_progress = self.git_path("CHERRY_PICK_HEAD").exists()
-        nothing_staged = (
-            self.run("diff", "--cached", "--quiet", check=False).returncode == 0
-        )
+        unmerged = self.lines("diff", "--name-only", "--diff-filter=U")
+        if result.returncode != 0 and in_progress and unmerged:
+            kept = self._restore_local(before, info.files, keep_local, irrelevant)
+            unmerged = self.lines("diff", "--name-only", "--diff-filter=U")
+            if not unmerged and self._staged():
+                self.run("cherry-pick", "--continue", timeout=600)
+                return PickResult("applied", new_head=self.head(), kept_local=kept)
+            if not unmerged:
+                self.run("cherry-pick", "--abort", check=False)
+                return PickResult("empty", kept_local=kept)
+        elif result.returncode == 0:
+            kept = self._restore_local(before, info.files, keep_local, irrelevant)
+            if not kept or not self._staged():
+                return PickResult("applied", new_head=self.head())
+            if self.run("diff", "--cached", "--quiet", before, check=False).returncode:
+                self.run("commit", "-q", "--amend", "--no-edit", "--no-verify")
+                return PickResult("applied", new_head=self.head(), kept_local=kept)
+            self.reset_hard(before)
+            return PickResult("empty", kept_local=kept)
+        nothing_staged = not self._staged()
         if in_progress:
             self.run("cherry-pick", "--abort", check=False)
-        detail = (result.stderr or result.stdout or "").strip()
         if in_progress and not unmerged and nothing_staged:
             return PickResult("empty", detail=detail)
         if self.head() != before:
             # Should not happen after --abort, but never leave a half state silent.
             detail += "\nHEAD moved during a failed cherry-pick."
         return PickResult("conflict", files=unmerged, detail=detail[-2000:])
+
+    def _staged(self) -> bool:
+        return self.run("diff", "--cached", "--quiet", check=False).returncode != 0
+
+    def _restore_local(
+        self,
+        before: str,
+        files: Sequence[str],
+        keep_local: Collection[str],
+        irrelevant: Callable[[str], bool] | None,
+    ) -> list[str]:
+        """Put the listed local-only files back to their state at ``before``."""
+        candidates = [
+            p for p in files if p in keep_local or (irrelevant and irrelevant(p))
+        ]
+        present = self.existing_paths(before, candidates)
+        restored = []
+        for path in candidates:
+            literal = f":(literal){path}"
+            if path in present and path in keep_local:
+                self.run("checkout", before, "--", literal)
+            elif path not in present:
+                self.run("rm", "-q", "-f", "--ignore-unmatch", "--", literal)
+            else:
+                continue
+            restored.append(path)
+        return restored
 
     def reset_hard(self, sha: str) -> None:
         self.run("reset", "--hard", "--quiet", sha)

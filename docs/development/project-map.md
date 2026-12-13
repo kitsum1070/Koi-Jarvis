@@ -90,11 +90,20 @@ Everything else in `src/openjarvis` comes from OpenJarvis. Keeping changes to th
 | Python lint | `uv run ruff check src tests` and `uv run ruff format --check src tests` | yes |
 | Real model | `.venv\Scripts\python.exe scripts\jarvis_scenarios.py --runs 3` | no, needs Ollama and the model |
 | Dashboard | `npm test` and `npm run build` in `frontend` | yes |
-| Buddy | `npm run check` in `apps/desktop-buddy` (format, types, tests, build) | no |
+| Buddy | `npm run check` in `apps/desktop-buddy` (format, types, tests, build) | yes, on Windows |
 | Voice Clip page | `tests/voiceclip/test_page_js.py`, which runs the page's JavaScript tests with Node | with the Python suite |
 | Rust | `cargo clippy` and `cargo test --workspace` in `rust` | yes |
 
 The unit tests replace the model with mock engines. A change to prompts, tool descriptions or quick commands is only done when the scenarios pass on the real model too. About a hundred Python tests fail on Windows only, for platform reasons such as file permissions and path separators; CI runs the full suite on Linux.
+
+## Releasing
+
+The version comes from git tags: `jarvis --version` shows `X.Y.Z` when installed from the commit tagged `vX.Y.Z`, and the next patch number with `.devN` after N more commits.
+
+1. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - <date>` and add an empty `## [Unreleased]` above it.
+2. Commit that and push `main`.
+3. Tag the commit and push the tag: `git tag vX.Y.Z`, then `git push origin vX.Y.Z`.
+4. The installed version only changes when the package is rebuilt: run `uv sync --inexact --reinstall-package openjarvis`, then check `jarvis --version`.
 
 ## Folders at the top level
 
