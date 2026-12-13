@@ -333,6 +333,11 @@ def session_from_values(
     )
 
 
+# Cover art comes from whichever app is playing, so only the formats players
+# actually use are decoded.
+COVER_FORMATS = ("JPEG", "PNG", "WEBP", "GIF", "BMP")
+
+
 def shrink_cover(data: bytes, size: int = COVER_SIZE) -> tuple[bytes, str]:
     """Cover art shrunk to fit ``size`` pixels, as JPEG; unchanged without Pillow."""
     try:
@@ -342,7 +347,7 @@ def shrink_cover(data: bytes, size: int = COVER_SIZE) -> tuple[bytes, str]:
     except ImportError:
         return data, ""
     try:
-        with Image.open(io.BytesIO(data)) as img:
+        with Image.open(io.BytesIO(data), formats=COVER_FORMATS) as img:
             img.thumbnail((size, size))
             out = io.BytesIO()
             img.convert("RGB").save(out, "JPEG", quality=85)

@@ -108,3 +108,20 @@ def test_repeat_loads_and_defaults_to_one_request(tmp_path: Path) -> None:
     once, thrice = load(path)[0]
     assert once.repeat == 1
     assert thrice.repeat == 3
+
+
+def test_home_placeholders_fill_every_text(tmp_path: Path) -> None:
+    path = tmp_path / "s.toml"
+    path.write_text(
+        '[tool_results]\nweather = "Weather for {home}"\n\n'
+        '[[scenario]]\nname = "n"\nsay = "rain in {home_city}?"\n'
+        'forbid_text = ["data for {home_city}"]\n'
+        'history = [["assistant", "{home_city} is dry"]]\n',
+        encoding="utf-8",
+    )
+    places = {"{home}": "York, United Kingdom", "{home_city}": "York"}
+    [sc], results = load(path, places)
+    assert results == {"weather": "Weather for York, United Kingdom"}
+    assert sc.say == "rain in York?"
+    assert sc.forbid_text == ["data for York"]
+    assert sc.history == [("assistant", "York is dry")]

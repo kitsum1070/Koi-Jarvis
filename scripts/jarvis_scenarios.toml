@@ -11,6 +11,8 @@
 #   expect_args   {tool = {arg = wanted}}: some call of the tool matches every arg; wanted is case-insensitive text it contains, "=text" for the whole value, "" for absent or blank, or a list of these
 #   tool_results  {tool = text}: canned results for this scenario only, over [tool_results]
 #   repeat        send `say` this many times to one agent, each as a new request (default 1); every reply is checked
+# {home} and {home_city} in any text stand for [tools.weather] default_location in the config
+# and the part before its first comma.
 # Every run also fails if the reply claims an action but no tool was called.
 #
 # When Jarvis gets something wrong in real use, copy the conversation here
@@ -19,8 +21,8 @@
 [tool_results]
 start_voice_clip = "Voice Clip is starting in its own window, which comes to the front of the PC screen in a few seconds. Scan the QR code in that window with the phone's camera to open Voice Clip in Chrome. The first time, scan the certificate QR code next to it and install the certificate."
 stop_voice_clip = "Voice Clip stopped."
-web_search = "1. BBC Weather, Bristol: tomorrow light rain in the morning, dry later, high 9 C, low 4 C, wind 15 mph from the south-west."
-memory_search = "[NLP lecture 6, slide 12] Resolution: a sound and refutation-complete inference rule for clausal form. To prove KB |= a, add not a to the clauses and derive the empty clause."
+web_search = "1. BBC Weather, {home_city}: tomorrow light rain in the morning, dry later, high 9 C, low 4 C, wind 15 mph from the south-west."
+memory_search = "[NLP lecture 6, slide 12] Coreference resolution: linking every mention of the same entity in a text, for example a pronoun to the name it refers to."
 quick_list_add = "Added 'milk' to Shopping."
 play_background_music = "Playing lo-fi beats."
 media_control = "Done. Playing now: Shape of You by Ed Sheeran (Firefox)."
@@ -31,7 +33,7 @@ open_on_pc = "Opened Spotify. Its window is in front: Spotify."
 start_coding_session = "Started a Claude Code session in D:/projects/my-app with the task. Its terminal window is in front of the others; carry on there."
 google_calendar_events = "Google Calendar, Tue 1 Dec (tomorrow):\n- Tue 1 Dec (tomorrow), 11:00 to 12:00: CS101 lecture at Main Building LT 1\n- Tue 1 Dec (tomorrow), 17:00 to 18:00: CS202 drop-in at Main Building LT 2"
 quick_list_show = "Tasks\n#1 cook dinner at 1630"
-weather = "Weather for Bristol, England, United Kingdom from Open-Meteo. Local time there: Thu 10 Dec 10:15 GMT. Temperatures in °C, wind in mph.\nNow: 8°C, feels like 5°C, overcast, wind 12 mph from the south-west.\nRest of today, Thu 10 Dec (from 10:00): light rain, 6 to 9°C, rain likely (80%, 2.1 mm), mostly 13:00 to 17:00, wind up to 16 mph.\nTomorrow, Fri 11 Dec: partly cloudy, 1 to 5°C, rain unlikely (5%), wind up to 9 mph.\nAnswer from these figures only, in °C. They replace any weather given earlier in this chat."
+weather = "Weather for {home} from Open-Meteo. Local time there: Thu 10 Dec 10:15 GMT. Temperatures in °C, wind in mph.\nNow: 8°C, feels like 5°C, overcast, wind 12 mph from the south-west.\nRest of today, Thu 10 Dec (from 10:00): light rain, 6 to 9°C, rain likely (80%, 2.1 mm), mostly 13:00 to 17:00, wind up to 16 mph.\nTomorrow, Fri 11 Dec: partly cloudy, 1 to 5°C, rain unlikely (5%), wind up to 9 mph.\nAnswer from these figures only, in °C. They replace any weather given earlier in this chat."
 lyrics = "Playing Bohemian Rhapsody by Queen (Spotify).\nBefore: \"Is this the real life?\"\nLine being sung now: \"Is this just fantasy?\"\nAfter: \"Caught in a landslide, no escape from reality\""
 
 # ---- Voice Clip (2026-11-23: "vc" was answered with a claim and no tool call) ----
@@ -246,9 +248,9 @@ expect_args = { open_on_pc = { target = "bluetooth" } }
 
 [[scenario]]
 name = "open: a document by description"
-say = "can you pull up the NLP assignment brief"
+say = "can you pull up the HCI assignment brief on my PC"
 expect_tools = ["open_on_pc"]
-expect_args = { open_on_pc = { target = "nlp" } }
+expect_args = { open_on_pc = { target = "hci" } }
 
 # ---- Claude Code sessions (2026-11-22: "I can't create sessions for other AI models") ----
 
@@ -353,8 +355,8 @@ forbid_tools = ["lyrics"]
 # stale pages from web_search and sent the user to the Met Office) ----
 
 [[scenario]]
-name = "weather: will it rain today in Bristol"
-say = "will today rain? Bristol UK"
+name = "weather: will it rain today in the home city"
+say = "will today rain? {home_city} UK"
 expect_tools = ["weather"]
 forbid_tools = ["web_search"]
 expect_text = ["rain"]
@@ -370,15 +372,15 @@ say = "today's weather"
 expect_tools = ["weather"]
 forbid_text = ["°f", "fahrenheit"]
 
-# This scenario has its own London result. A closing offer to check Bristol, the user's home,
-# is fine; a reply saying the tool gave Bristol data is not.
+# This scenario has its own London result. A closing offer to check {home_city}, the default
+# location, is fine; a reply saying the tool gave {home_city} data is not.
 [[scenario]]
 name = "weather: another city goes in location"
 say = "what's the weather like in London this weekend"
 expect_tools = ["weather"]
 expect_args = { weather = { location = "london" } }
 expect_text = ["london"]
-forbid_text = ["bristol data", "data for bristol", "not london", "instead of london"]
+forbid_text = ["{home_city} data", "data for {home_city}", "not london", "instead of london"]
 tool_results = { weather = "Weather for London, England, United Kingdom from Open-Meteo. Local time there: Thu 10 Dec 17:00 GMT. Temperatures in °C, wind in mph.\nSat 12 Dec: overcast, 1 to 10°C, rain likely (60%), mostly 23:00 to midnight, wind up to 9 mph.\nSun 13 Dec: drizzle, 7 to 11°C, rain likely (69%, 2.1 mm), mostly 00:00 to 02:00, wind up to 11 mph.\nAnswer from these figures only, in °C. They replace any weather given earlier in this chat." }
 
 [[scenario]]
@@ -406,7 +408,7 @@ name = "weather: the day after tomorrow is passed in the user's words"
 say = "what's the weather the day after tomorrow"
 expect_tools = ["weather"]
 expect_args = { weather = { when = ["day after tomorrow", "2 days", "two days", "overmorrow"] } }
-tool_results = { weather = "Weather for Bristol, England, United Kingdom from Open-Meteo. Local time there: Thu 10 Dec 17:45 GMT. Temperatures in °C, wind in mph.\nSat 12 Dec: light drizzle, 0 to 10°C, rain likely (78%, 1.6 mm), mostly 18:00 to midnight, wind up to 12 mph.\nAnswer from these figures only, in °C. They replace any weather given earlier in this chat." }
+tool_results = { weather = "Weather for {home} from Open-Meteo. Local time there: Thu 10 Dec 17:45 GMT. Temperatures in °C, wind in mph.\nSat 12 Dec: light drizzle, 0 to 10°C, rain likely (78%, 1.6 mm), mostly 18:00 to midnight, wind up to 12 mph.\nAnswer from these figures only, in °C. They replace any weather given earlier in this chat." }
 
 [[scenario]]
 name = "web: news still uses web_search"
@@ -414,11 +416,11 @@ say = "what's the latest news on the UK budget?"
 expect_tools = ["web_search"]
 forbid_tools = ["weather"]
 
-# ---- Notes (bug 4, 2026-11-12 00:06: a NLP slides question went to knowledge_search,
+# ---- Notes (bug 4, 2026-11-12 00:06: a lecture slides question went to knowledge_search,
 # which had no store and answered "No knowledge store configured") ----
 
 [[scenario]]
-name = "notes: NLP slides question uses memory_search"
+name = "notes: lecture slides question uses memory_search"
 say = "From my NLP slides, list the first five topics in the lecture contents, and say which file it came from"
 expect_tools = ["memory_search"]
 forbid_tools = ["knowledge_search"]

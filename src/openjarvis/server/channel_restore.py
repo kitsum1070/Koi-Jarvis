@@ -459,8 +459,8 @@ class _TelegramStarter(_Starter):
         if _normalise_chat_ids(config.get("allowed_chat_ids")):
             return ""
         return (
-            "allowed_chat_ids is not set, so anyone who finds this bot can use "
-            "it. Set it to your own chat id."
+            "allowed_chat_ids is not set, so the bot ignores every message. "
+            "Set it to your own chat id."
         )
 
     def start(self, binding: Dict[str, Any]) -> Any:

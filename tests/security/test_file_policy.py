@@ -232,3 +232,65 @@ class TestFilterSensitivePaths:
 
     def test_filter_empty(self) -> None:
         assert filter_sensitive_paths([]) == []
+
+
+class TestPrivateLocations:
+    @pytest.mark.parametrize(
+        "path",
+        [
+            r"\\attacker.example\share\notes.txt",
+            "//attacker.example/share/notes.txt",
+            r"\\?\UNC\host\share\a.txt",
+        ],
+    )
+    def test_network_paths(self, path: str) -> None:
+        assert is_sensitive_file(path) is True
+
+    def test_data_directory(self, tmp_path: Path, monkeypatch, policy_backend) -> None:
+        home = tmp_path / "jarvis-home"
+        (home / "connectors").mkdir(parents=True)
+        monkeypatch.setenv("OPENJARVIS_HOME", str(home))
+        assert is_sensitive_file(home / "connectors" / "gmail.json") is True
+        assert is_sensitive_file(home / "config.toml") is True
+        assert is_sensitive_file(home / "memory.db") is True
+        assert is_sensitive_file(tmp_path / "notes.txt") is False
+
+    @pytest.mark.parametrize(
+        "parts",
+        [
+            (".ssh", "config"),
+            (".claude", "settings.json"),
+            (".claude.json",),
+            (".aws", "config"),
+            (".config", "gh", "hosts.yml"),
+        ],
+    )
+    def test_credential_stores_in_home(
+        self, tmp_path: Path, monkeypatch, parts: tuple
+    ) -> None:
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+        assert is_sensitive_file(tmp_path.joinpath(*parts)) is True
+        assert is_sensitive_file(tmp_path / "Documents" / "notes.txt") is False
+
+    def test_browser_profiles(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+        cookies = tmp_path / "Google" / "Chrome" / "User Data" / "Default" / "Cookies"
+        assert is_sensitive_file(cookies) is True
+
+    def test_symlink_into_data_directory(
+        self, tmp_path: Path, monkeypatch, policy_backend
+    ) -> None:
+        home = tmp_path / "jarvis-home"
+        home.mkdir()
+        (home / "notes.txt").write_text("x", encoding="utf-8")
+        monkeypatch.setenv("OPENJARVIS_HOME", str(home))
+        link = tmp_path / "alias.txt"
+        try:
+            link.symlink_to(home / "notes.txt")
+        except OSError:
+            pytest.skip("symlinks are not available")
+        assert is_sensitive_file(link) is True
+
+    @pytest.mark.parametrize("name", [".credentials.json", "vault.kdbx"])
+    def test_extra_names(self, name: str, policy_backend) -> None:
+        assert is_sensitive_file(Path("/some/dir") / name) is True

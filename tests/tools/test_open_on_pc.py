@@ -73,13 +73,40 @@ def test_resolve_kinds(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "name", ["run.exe", "script.ps1", "tool.py", "link.lnk", "x.bat"]
+    "name",
+    [
+        "run.exe",
+        "script.ps1",
+        "tool.py",
+        "link.lnk",
+        "x.bat",
+        "budget.xlsm",
+        "report.docm",
+        "help.chm",
+        "server.rdp",
+        "query.iqy",
+    ],
 )
 def test_programs_are_never_opened_as_files(tmp_path, name):
     path = tmp_path / name
     path.write_text("x")
     target, problem = opener().resolve(str(path))
     assert target is None and "program or script" in problem
+
+
+@pytest.mark.parametrize(
+    "path",
+    [r"\\fileserver\share\slides.pdf", "//fileserver/share/slides.pdf"],
+)
+def test_network_paths_are_refused_before_any_lookup(monkeypatch, path):
+    def no_lookup(*_a, **_k):
+        raise AssertionError("a network path must not be looked up")
+
+    monkeypatch.setattr("openjarvis.tools.open_on_pc.Path.exists", no_lookup)
+    launched: list = []
+    target, problem = opener(launched).resolve(path)
+    assert target is None and "other computers" in problem
+    assert launched == []
 
 
 def test_unknown_target_is_reported(monkeypatch):

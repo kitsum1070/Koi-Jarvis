@@ -30,7 +30,8 @@ class TelegramChannel(BaseChannel):
     bot_token:
         Telegram Bot API token.  Falls back to ``TELEGRAM_BOT_TOKEN`` env var.
     allowed_chat_ids:
-        Comma-separated list of chat IDs allowed to interact.
+        Comma-separated list of chat IDs allowed to interact.  When empty,
+        every incoming message is ignored.
     parse_mode:
         Message parse mode (``Markdown``, ``HTML``, etc.).
     bus:
@@ -85,6 +86,12 @@ class TelegramChannel(BaseChannel):
                 logger.warning("No Telegram bot token configured")
                 self._status = ChannelStatus.ERROR
                 return
+
+            if not (self._allowed_chat_ids or "").strip(" ,"):
+                logger.warning(
+                    "Telegram allowed_chat_ids is empty; incoming messages "
+                    "will be ignored"
+                )
 
             self._stop_event.clear()
             self._status = ChannelStatus.CONNECTING
@@ -394,19 +401,17 @@ class TelegramChannel(BaseChannel):
                     message_id=str(msg.message_id),
                     conversation_id=str(msg.chat.id),
                 )
-                # Enforce allow-list when configured
-                if self._allowed_chat_ids:
-                    _allowed = {
-                        cid.strip()
-                        for cid in self._allowed_chat_ids.split(",")
-                        if cid.strip()
-                    }
-                    if cm.conversation_id not in _allowed:
-                        logger.debug(
-                            "Ignoring message from unlisted chat %s",
-                            cm.conversation_id,
-                        )
-                        return
+                _allowed = {
+                    cid.strip()
+                    for cid in (self._allowed_chat_ids or "").split(",")
+                    if cid.strip()
+                }
+                if cm.conversation_id not in _allowed:
+                    logger.debug(
+                        "Ignoring message from unlisted chat %s",
+                        cm.conversation_id,
+                    )
+                    return
                 for handler in self._handlers:
                     try:
                         handler(cm)

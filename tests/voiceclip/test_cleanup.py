@@ -90,9 +90,8 @@ def test_replacements_file(tmp_path):
         replacements="# comment\nbristle station => Bristol station\n批房 => Python\n"
         "not a rule\n",
     )
-    assert (
-        clean_text("I am at Bristle Station now", "en", d) == "I am at Bristol station now"
-    )
+    said = clean_text("I am at Bristle Station now", "en", d)
+    assert said == "I am at Bristol station now"
     assert clean_text("你嗰本批房書", "yue", d) == "你嗰本 Python 書"
 
 

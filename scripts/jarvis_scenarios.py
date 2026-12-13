@@ -103,8 +103,29 @@ class Scenario:
     repeat: int = 1
 
 
-def load(path: Path) -> tuple[list[Scenario], dict[str, str]]:
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
+def places_from(config: Any) -> dict[str, str]:
+    """``{home}`` and ``{home_city}`` from the weather tool's default location."""
+    home = str(config.tools.weather.default_location or "").strip()
+    home = home or "Bristol, United Kingdom"
+    return {"{home}": home, "{home_city}": home.split(",")[0].strip()}
+
+
+def _fill(value: Any, places: dict[str, str]) -> Any:
+    if isinstance(value, str):
+        for key, text in places.items():
+            value = value.replace(key, text)
+        return value
+    if isinstance(value, list):
+        return [_fill(item, places) for item in value]
+    if isinstance(value, dict):
+        return {key: _fill(item, places) for key, item in value.items()}
+    return value
+
+
+def load(
+    path: Path, places: dict[str, str] | None = None
+) -> tuple[list[Scenario], dict[str, str]]:
+    data = _fill(tomllib.loads(path.read_text(encoding="utf-8")), places or {})
     results = {str(k): str(v) for k, v in data.get("tool_results", {}).items()}
     scenarios = []
     for raw in data.get("scenario", []):
@@ -257,7 +278,7 @@ def main() -> int:
         return 2
     _, engine = resolved
 
-    scenarios, results = load(args.file)
+    scenarios, results = load(args.file, places_from(config))
     if args.k:
         scenarios = [s for s in scenarios if args.k.lower() in s.name.lower()]
     specs = real_tool_specs(config)

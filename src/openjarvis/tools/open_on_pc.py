@@ -78,11 +78,16 @@ SETTINGS_PAGES = {
     "do not disturb": "ms-settings:quiethours",
 }
 
-# Opening one of these would run code instead of showing a document.
+# Opening one of these would run code instead of showing a document: programs,
+# scripts, shortcuts, installers, Office files with macros and other formats
+# that Windows hands to an interpreter.
 BLOCKED_SUFFIXES = frozenset(
     ".exe .com .bat .cmd .ps1 .psm1 .psd1 .vbs .vbe .js .jse .wsf .wsh .msi .msp "
     ".scr .hta .cpl .reg .lnk .url .pif .jar .py .pyw .pyc .sh .appref-ms .msc "
-    ".application .gadget .inf .scf .ws".split()
+    ".application .gadget .inf .scf .ws .wsc .sct .xll .xbap .website "
+    ".docm .dotm .xlsm .xltm .xlam .pptm .potm .ppam .ppsm .sldm "
+    ".chm .iqy .slk .rdp .settingcontent-ms .library-ms .search-ms .searchconnector-ms "
+    ".appinstaller .msix .msixbundle .appx .appxbundle .diagcab .mht .mhtml".split()
 )
 
 _FILLER = re.compile(
@@ -307,7 +312,10 @@ class Opener:
         folder_key = re.sub(r"\s*folder$", "", key).strip()
         if folder_key in folders and folders[folder_key].is_dir():
             return Target("folder", str(folders[folder_key]), folder_key), ""
-        path = Path(os.path.expandvars(os.path.expanduser(text.strip('"'))))
+        raw_path = os.path.expandvars(os.path.expanduser(text.strip('"')))
+        if re.match(r"^[\\/]{2}", raw_path):
+            return None, "Jarvis does not open files on other computers."
+        path = Path(raw_path)
         if path.is_absolute() and path.exists():
             if path.is_dir():
                 return Target("folder", str(path), path.name or str(path)), ""

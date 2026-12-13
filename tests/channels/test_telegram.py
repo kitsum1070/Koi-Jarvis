@@ -32,7 +32,7 @@ TestCommonChannel = make_common_channel_tests(
 
 @pytest.mark.parametrize(
     ("allowlist", "accepted"),
-    [("111, -222", ["111", "-222"]), ("", ["999", "111", "-222"])],
+    [("111, -222", ["111", "-222"]), ("", [])],
 )
 def test_configured_allowlist_gates_handlers_and_events(
     tmp_path, monkeypatch, allowlist, accepted
@@ -670,24 +670,23 @@ class TestAllowedChatIds:
             conversation_id=chat_id,
         )
         # Directly exercise the allow-list logic (mirrors _handle_msg body)
-        if ch._allowed_chat_ids:
-            _allowed = {
-                cid.strip() for cid in ch._allowed_chat_ids.split(",") if cid.strip()
-            }
-            if cm.conversation_id not in _allowed:
-                return False  # would return inside _handle_msg
+        _allowed = {
+            cid.strip() for cid in ch._allowed_chat_ids.split(",") if cid.strip()
+        }
+        if cm.conversation_id not in _allowed:
+            return False  # would return inside _handle_msg
         for handler in ch._handlers:
             handler(cm)
         return True
 
-    def test_no_allowlist_accepts_any(self):
-        """When allowed_chat_ids is empty every chat is dispatched."""
+    def test_no_allowlist_accepts_none(self):
+        """When allowed_chat_ids is empty no chat is dispatched."""
         ch = TelegramChannel(bot_token="tok", allowed_chat_ids="")
         handler = MagicMock()
         ch.on_message(handler)
         dispatched = self._invoke_handle_msg(ch, "99999")
-        assert dispatched is True
-        handler.assert_called_once()
+        assert dispatched is False
+        handler.assert_not_called()
 
     def test_allowlist_passes_listed_chat(self):
         """A chat ID present in the allow-list is dispatched to handlers."""

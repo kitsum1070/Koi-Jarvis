@@ -257,3 +257,14 @@ def test_cover_pictures_are_shrunk_and_typed():
     assert shrink_cover(b"not a picture") == (b"not a picture", "")
     assert image_type(b"\x89PNG....") == "image/png"
     assert image_type(b"text") == ""
+
+
+def test_cover_formats_players_do_not_use_are_not_decoded():
+    import io
+
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGB", (64, 64)).save(out, "TIFF")
+    tiff = out.getvalue()
+    assert shrink_cover(tiff) == (tiff, "")

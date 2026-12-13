@@ -18,7 +18,7 @@ Every entry gets a number, shown as `#12`. The number never changes, so the one 
 3. Bind the bot to an agent, as described below.
 
 !!! warning "Restrict who can use the bot"
-    Always set `allowed_chat_ids`. Without it, anyone who finds your bot's username can talk to your agent and read or change your lists. Messages from any other chat are ignored. List several IDs separated by commas, for example `"123456789,987654321"`.
+    Set `allowed_chat_ids` to the chats that may use the bot. Until it is set, the bot ignores every message, and messages from any chat not listed are always ignored. List several IDs separated by commas, for example `"123456789,987654321"`. Everyone in a listed group chat can use the bot, so list a group only if you trust all its members.
 
 ## Bind the bot to an agent
 
