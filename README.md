@@ -42,7 +42,7 @@ uv run pytest tests/ -m "not live and not cloud and not hub"
 You need Windows 10 or 11, [uv](https://docs.astral.sh/uv/), [Node.js](https://nodejs.org/) 22.22 or later, [Rust](https://rustup.rs/) with the Visual Studio C++ build tools, and [Ollama](https://ollama.com/). The setup script names the install command for anything missing. The buddy, PC control and Voice Clip only work on Windows.
 
 ```powershell
-git clone https://github.com/sum1070/Koi-Jarvis.git
+git clone https://github.com/kitsum1070/Koi-Jarvis.git
 Set-Location Koi-Jarvis
 powershell -ExecutionPolicy Bypass -File .\scripts\setup.ps1
 ```
