@@ -201,7 +201,11 @@ if defined remoteHasRefs for /f %%C in ('git rev-list --max-parents^=0 HEAD --no
 if /i not "%remote%"=="%PUBLIC_REMOTE%" goto :PushNow
 if /i "%branch%"=="%PERSONAL_BRANCH%" goto :PersonalToPublic
 git show-ref --verify --quiet "refs/heads/%PERSONAL_BRANCH%" || goto :PushNow
-for /f %%M in ('git merge-base --all HEAD "refs/heads/%PERSONAL_BRANCH%"') do for /f %%C in ('git rev-list -n 1 %%M --not --remotes^="%remote%"') do goto :PersonalLeak
+:: Commits made on personal form the first-parent line of its local and remote copies.
+:: On each line the oldest unpublished commit is an ancestor of every newer one.
+set "leakLine="
+for /f %%L in ('git for-each-ref "--format=%%(refname)" "refs/heads/%PERSONAL_BRANCH%" "refs/remotes/*/%PERSONAL_BRANCH%"') do if not defined leakLine call :CheckOwnLine %%L
+if defined leakLine goto :PersonalLeak
 
 :PushNow
 echo.
@@ -265,11 +269,11 @@ goto :Failed
 
 :PersonalLeak
 echo.
-echo [ERROR] "%branch%" contains these commits from "%PERSONAL_BRANCH%" that %remote% does not have:
-for /f %%M in ('git merge-base --all HEAD "refs/heads/%PERSONAL_BRANCH%"') do git log --oneline -n 10 %%M --not --remotes="%remote%"
-echo Nothing was pushed. Copy only the commits you want public with git cherry-pick.
-echo If they are public commits you merged into %PERSONAL_BRANCH% before pushing them,
-echo push them first next time; to push now, run: git push --no-verify
+echo [ERROR] "%branch%" contains these commits made on "%PERSONAL_BRANCH%" that %remote% does not have:
+set "shown=0"
+for /f %%C in ('git rev-list --first-parent --topo-order --reverse %leakLine% --not --remotes^="%remote%"') do call :ShowLeak %%C || goto :LeakListed
+:LeakListed
+echo Nothing was pushed. Copy only the commits you want public onto main with git cherry-pick.
 goto :Failed
 
 :NotRepo
@@ -368,6 +372,22 @@ set /a bigInHistory+=1
 set "sz=%~1"
 echo [TOO BIG] %~2 ^(%sz:~0,-6% MB^)
 exit /b
+
+:: Sets "leakLine" to %1 when HEAD holds the oldest unpublished commit made on that ref
+:CheckOwnLine
+set "oldest="
+for /f %%C in ('git rev-list --first-parent --topo-order --reverse %1 --not --remotes^="%remote%"') do if not defined oldest set "oldest=%%C"
+if not defined oldest exit /b
+git merge-base --is-ancestor %oldest% HEAD && set "leakLine=%1"
+exit /b
+
+:: Prints one leaked commit; fails once the list ends or ten are shown
+:ShowLeak
+if %shown% GEQ 10 exit /b 1
+git merge-base --is-ancestor %1 HEAD || exit /b 1
+git log -1 --format="  %%h %%s" %1
+set /a shown+=1
+exit /b 0
 
 :: Collects up to three file names for the default message
 :AddName

@@ -1,4 +1,5 @@
 import type { ModelInfo, SavingsData, ServerInfo } from '../types';
+import { readSseLines } from './sse-reader';
 import { serializeToolCallArguments } from './tool-call';
 
 const getSettingsApiUrl = (): string => {
@@ -109,20 +110,23 @@ export async function preloadModel(modelName: string, owner?: string): Promise<v
   if (owner === 'litellm' || _CLOUD_PREFIXES.some(p => modelName.startsWith(p))) {
     return;
   }
-  // Trigger Ollama to load the model into memory (empty prompt, no generation).
-  const ollamaUrl = 'http://127.0.0.1:11434';
+  // The server loads it with the engine host, context size and keep-alive
+  // that chat requests use, so the first message does not reload it.
+  let res: Response;
   try {
-    const res = await fetch(`${ollamaUrl}/api/generate`, {
+    res = await apiFetch('/v1/buddy/warm', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: modelName, prompt: '', keep_alive: '5m' }),
+      body: JSON.stringify({ model: modelName }),
       signal: AbortSignal.timeout(120_000),
     });
-    if (!res.ok) throw new Error(`Preload failed: ${res.status}`);
   } catch (e: any) {
     if (e.name === 'TimeoutError') throw new Error('Model load timed out (120s)');
     throw e;
   }
+  if (!res.ok) throw new Error(`Preload failed: ${res.status}`);
+  const data: { ready?: boolean; loading?: boolean } = await res.json();
+  if (!data.ready && !data.loading) throw new Error('the server could not load it');
 }
 
 export async function fetchSavings(): Promise<SavingsData> {
@@ -596,84 +600,61 @@ export async function sendAgentMessage(
   // If streaming, consume the SSE response so the agent runs
   const contentType = res.headers.get('content-type') || '';
   if (contentType.includes('text/event-stream') && res.body) {
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
     let fullContent = '';
-    let buffer = '';
     let lastUsage: Record<string, number> | undefined;
     let lastTelemetry: Record<string, unknown> | undefined;
-    let currentEvent: string | undefined;
     try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
-        for (const line of lines) {
-          if (line.startsWith('event: ')) {
-            currentEvent = line.slice(7).trim();
-            continue;
-          }
-          if (!line.startsWith('data: ')) {
-            if (line.trim() === '') currentEvent = undefined;
-            continue;
-          }
-          const data = line.slice(6);
-          if (data === '[DONE]') {
-            currentEvent = undefined;
-            continue;
-          }
-          const evName = currentEvent;
-          currentEvent = undefined;
+      for await (const { event: evName, data } of readSseLines(res.body)) {
+        if (data === '[DONE]') continue;
 
-          if (evName === 'tool_call_start') {
-            try {
-              const parsed = JSON.parse(data);
-              callbacks?.onToolCallStart?.({
-                tool: parsed.tool,
-                arguments: serializeToolCallArguments(parsed.arguments),
-              });
-            } catch {
-              /* skip */
-            }
-            continue;
-          }
-          if (evName === 'tool_call_end') {
-            try {
-              const parsed = JSON.parse(data);
-              callbacks?.onToolCallEnd?.({
-                tool: parsed.tool,
-                success: !!parsed.success,
-                latency: typeof parsed.latency === 'number' ? parsed.latency : 0,
-                result: parsed.result,
-              });
-            } catch {
-              /* skip */
-            }
-            continue;
-          }
-
+        if (evName === 'tool_call_start') {
           try {
-            const chunk = JSON.parse(data);
-            // Deep-research branch still uses tool_progress in a data chunk
-            const toolProgress = chunk.choices?.[0]?.tool_progress;
-            if (toolProgress) {
-              callbacks?.onProgress?.(toolProgress);
-            }
-            const delta = chunk.choices?.[0]?.delta?.content || '';
-            if (delta) {
-              fullContent += delta;
-              callbacks?.onContentDelta?.(delta, fullContent);
-            }
-            if (chunk.usage) lastUsage = chunk.usage;
-            if (chunk.telemetry) lastTelemetry = chunk.telemetry;
+            const parsed = JSON.parse(data);
+            callbacks?.onToolCallStart?.({
+              tool: parsed.tool,
+              arguments: serializeToolCallArguments(parsed.arguments),
+            });
           } catch {
-            /* skip malformed chunks */
+            /* skip */
           }
+          continue;
+        }
+        if (evName === 'tool_call_end') {
+          try {
+            const parsed = JSON.parse(data);
+            callbacks?.onToolCallEnd?.({
+              tool: parsed.tool,
+              success: !!parsed.success,
+              latency: typeof parsed.latency === 'number' ? parsed.latency : 0,
+              result: parsed.result,
+            });
+          } catch {
+            /* skip */
+          }
+          continue;
+        }
+
+        try {
+          const chunk = JSON.parse(data);
+          // Deep-research branch still uses tool_progress in a data chunk
+          const toolProgress = chunk.choices?.[0]?.tool_progress;
+          if (toolProgress) {
+            callbacks?.onProgress?.(toolProgress);
+          }
+          const delta = chunk.choices?.[0]?.delta?.content || '';
+          if (delta) {
+            fullContent += delta;
+            callbacks?.onContentDelta?.(delta, fullContent);
+          }
+          if (chunk.usage) lastUsage = chunk.usage;
+          if (chunk.telemetry) lastTelemetry = chunk.telemetry;
+        } catch {
+          /* skip malformed chunks */
         }
       }
-    } catch { /* stream ended */ }
+    } catch {
+      /* stream ended */
+    }
 
     callbacks?.onDone?.(fullContent, lastUsage, lastTelemetry);
 

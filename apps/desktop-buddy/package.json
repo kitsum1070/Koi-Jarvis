@@ -13,9 +13,10 @@
     "lint": "prettier --check .",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "check": "npm run lint && npm run typecheck && npm run test && npm run build"
+    "check": "npm run lint && npm run typecheck && npm run test:coverage && npm run build"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.4.0",
@@ -24,15 +25,16 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
-    "@types/node": "^22.20.3",
+    "@types/node": "^24.19.5",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.1",
+    "@vitest/coverage-v8": "^5.1.0",
     "electron": "^45.2.1",
     "electron-vite": "^6.0.0",
     "playwright": "^1.64.1",
     "prettier": "^3.9.7",
-    "typescript": "~5.9.3",
+    "typescript": "~7.0.2",
     "vite": "^8.3.5",
     "vitest": "^5.1.0"
   }

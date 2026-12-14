@@ -23,7 +23,8 @@ from typing import Any, Optional
 
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
-from openjarvis.tools import _desktop_process as proc_util
+from openjarvis.platform import processes as proc_util
+from openjarvis.platform import windows as win
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 
 logger = logging.getLogger(__name__)
@@ -114,69 +115,14 @@ def windows_console_command(command: list[str]) -> str:
     return f'cmd.exe /k "title {WINDOW_TITLE} & {subprocess.list2cmdline(command)}"'
 
 
-def _user32() -> Any:
-    """user32 with typed signatures (untyped, 64-bit handles get truncated)."""
-    import ctypes
-    from ctypes import wintypes
-
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
-    hwnd = wintypes.HWND
-    user32.EnumWindows.argtypes = [ctypes.c_void_p, wintypes.LPARAM]
-    user32.IsWindowVisible.argtypes = [hwnd]
-    user32.IsIconic.argtypes = [hwnd]
-    user32.GetWindowTextW.argtypes = [hwnd, wintypes.LPWSTR, ctypes.c_int]
-    user32.GetClassNameW.argtypes = [hwnd, wintypes.LPWSTR, ctypes.c_int]
-    user32.ShowWindow.argtypes = [hwnd, ctypes.c_int]
-    user32.SetWindowPos.argtypes = [hwnd, hwnd] + [ctypes.c_int] * 4 + [wintypes.UINT]
-    user32.SetWindowPos.restype = wintypes.BOOL
-    user32.SetForegroundWindow.argtypes = [hwnd]
-    return user32
-
-
 def _find_console_window(title_prefix: str) -> int:
     """Handle of a visible console window whose title starts with the prefix."""
-    import ctypes
-    from ctypes import wintypes
-
-    user32 = _user32()
-    found: list[int] = []
-    enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-
-    def _check(hwnd: int, _lparam: int) -> bool:
-        if not hwnd or not user32.IsWindowVisible(hwnd):
-            return True
-        title = ctypes.create_unicode_buffer(512)
-        user32.GetWindowTextW(hwnd, title, 512)
-        if not title.value.startswith(title_prefix):
-            return True
-        cls = ctypes.create_unicode_buffer(256)
-        user32.GetClassNameW(hwnd, cls, 256)
-        if cls.value in _CONSOLE_CLASSES:
-            found.append(int(hwnd))
-            return False
-        return True
-
-    callback = enum_proc(_check)
-    user32.EnumWindows(ctypes.cast(callback, ctypes.c_void_p), 0)
-    return found[0] if found else 0
-
-
-def _raise_window(hwnd: int) -> bool:
-    """Put *hwnd* on top of the other windows.
-
-    Windows does not let a background process (the Jarvis server) take the
-    focus, so a console it opens lands behind the dashboard. Making the window
-    topmost and then not topmost again moves it to the top without the focus.
-    """
-    user32 = _user32()
-    sw_restore, hwnd_topmost, hwnd_notopmost = 9, -1, -2
-    flags = 0x0001 | 0x0002 | 0x0040  # SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW
-    if user32.IsIconic(hwnd):
-        user32.ShowWindow(hwnd, sw_restore)
-    raised = bool(user32.SetWindowPos(hwnd, hwnd_topmost, 0, 0, 0, 0, flags))
-    user32.SetWindowPos(hwnd, hwnd_notopmost, 0, 0, 0, 0, flags)
-    user32.SetForegroundWindow(hwnd)  # refused from the background; harmless
-    return raised
+    for window in win.top_windows():
+        if window.title.startswith(title_prefix) and (
+            window.class_name in _CONSOLE_CLASSES
+        ):
+            return window.handle
+    return 0
 
 
 def bring_window_to_front(
@@ -190,7 +136,7 @@ def bring_window_to_front(
         try:
             hwnd = _find_console_window(title_prefix)
             if hwnd:
-                return _raise_window(hwnd)
+                return win.raise_window(hwnd)
         except (OSError, AttributeError) as exc:
             logger.debug("Could not raise the Voice Clip window: %s", exc)
             return False

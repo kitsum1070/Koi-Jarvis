@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+from openjarvis.platform import processes as proc_util
 from openjarvis.security.capabilities import DEFAULT_TOOL_CAPABILITIES
-from openjarvis.tools import _desktop_process as proc_util
 from openjarvis.tools.open_on_pc import Opener, clean_target, match_app
 
 APPS = [

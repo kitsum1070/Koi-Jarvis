@@ -1395,7 +1395,7 @@ function AgentInstructionSection({ agent, onAgentUpdated }: { agent: ManagedAgen
       style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
     >
       <div className="flex items-center gap-2 mb-2">
-        <h3 className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>Instruction</h3>
+        <h2 className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>Instruction</h2>
         {!editing && (
           <button
             onClick={() => { setDraft(currentInstruction); setEditing(true); }}
@@ -3741,9 +3741,9 @@ export function AgentsPage() {
               className="p-3 rounded-lg"
               style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
             >
-              <h3 className="text-sm font-semibold mb-2" style={{ color: 'var(--color-text)' }}>
+              <h2 className="text-sm font-semibold mb-2" style={{ color: 'var(--color-text)' }}>
                 Configuration
-              </h3>
+              </h2>
               <AgentConfigGrid agent={selectedAgent} onAgentUpdated={refresh} />
               <div className="mt-2 pt-2" style={{ borderTop: '1px solid var(--color-border)' }}>
                 <span className="text-xs font-mono" style={{ color: 'var(--color-text-tertiary)' }}>
@@ -3861,9 +3861,9 @@ export function AgentsPage() {
                 className="p-4 rounded-lg"
                 style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
               >
-                <h3 className="text-sm font-medium mb-2" style={{ color: 'var(--color-text-secondary)' }}>
+                <h2 className="text-sm font-medium mb-2" style={{ color: 'var(--color-text-secondary)' }}>
                   Messaging Channels
-                </h3>
+                </h2>
                 {channels.map((b) => (
                   <div key={b.id} className="text-sm py-1" style={{ color: 'var(--color-text)' }}>
                     {b.channel_type}: {b.routing_mode}
@@ -3926,9 +3926,9 @@ export function AgentsPage() {
             className="p-4 rounded-lg"
             style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
           >
-            <h3 className="text-sm font-medium mb-3 flex items-center gap-2" style={{ color: 'var(--color-text-secondary)' }}>
+            <h2 className="text-sm font-medium mb-3 flex items-center gap-2" style={{ color: 'var(--color-text-secondary)' }}>
               <Brain size={14} /> Summary Memory
-            </h3>
+            </h2>
             <p className="whitespace-pre-wrap text-sm" style={{ color: 'var(--color-text)' }}>
               {selectedAgent.summary_memory || 'Agent has no stored memory yet.'}
             </p>

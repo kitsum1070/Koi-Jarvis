@@ -10,6 +10,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -47,6 +50,12 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      # The Voice Clip page tests run under node --test.
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
 
       - name: Cargo cache
         uses: actions/cache@v6
@@ -92,6 +101,14 @@ jobs:
           path: coverage.xml
           if-no-files-found: warn
 
+      - name: Keep coverage data for the combined report
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-data-linux
+          path: .coverage
+          include-hidden-files: true
+          if-no-files-found: error
+
   # Windows job — empirically exercises the platform-specific code paths that
   # the Ubuntu `test` job can never reach: GlobalMemoryStatusEx RAM detection
   # (#373) and the cp9xx -> UTF-8 stdout reconfigure (#293). Also the only CI
@@ -122,8 +139,13 @@ jobs:
         with:
           enable-cache: true
 
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
       - name: Install dependencies
-        run: uv sync --extra dev --extra server
+        run: uv sync --extra dev --extra server --extra desktop --extra lyrics --extra voiceclip
 
       # Pure-Python check — runs before the Rust build so a flaky toolchain
       # install can never mask the actual RAM-detection verification.
@@ -150,10 +172,68 @@ jobs:
           uv run maturin develop --manifest-path rust/crates/openjarvis-python/Cargo.toml
           uv run python -c "import openjarvis_rust; print('openjarvis_rust imports on Windows OK')"
 
+      # The Windows helpers, PC control, media, lyrics, reminders, Voice Clip,
+      # IG Digest and the buddy command only do real work on Windows; Linux
+      # skips most of it.
+      - name: Run the Windows desktop feature tests
+        shell: bash
+        env:
+          COVERAGE_CORE: sysmon
+        run: |
+          uv run pytest tests/platform tests/tools tests/voiceclip tests/lyrics tests/media \
+            tests/reminders tests/igdigest tests/core/test_user_config.py \
+            tests/cli/test_buddy_cmd.py tests/cli/test_build_freshness.py -n auto -q --tb=short \
+            -m "not live and not cloud and not hub" --cov=openjarvis --cov-report=
+
+      - name: Keep coverage data for the combined report
+        if: matrix.python-version == '3.12'
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-data-windows
+          path: .coverage
+          include-hidden-files: true
+          if-no-files-found: error
+
       - name: Smoke-test CLI
         shell: bash
         run: |
           uv run jarvis --version
+
+  coverage:
+    needs: [test, test-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install coverage
+        run: python -m pip install "coverage>=7.6"
+
+      - name: Download coverage data
+        uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-data-*
+
+      - name: Combine Linux and Windows coverage
+        run: |
+          python -m coverage combine coverage-data-linux/.coverage coverage-data-windows/.coverage
+          python -m coverage report --skip-covered --sort=cover | tail -n 40
+          python -m coverage xml -o coverage-combined.xml
+
+      # The Windows run alone reaches 89%; the floor catches a feature losing its tests.
+      - name: Desktop feature coverage
+        run: |
+          python -m coverage report --sort=cover --fail-under=85 --include="src/openjarvis/voiceclip/*,src/openjarvis/lyrics/*,src/openjarvis/media/*,src/openjarvis/reminders/*,src/openjarvis/igdigest/*,src/openjarvis/platform/*,src/openjarvis/tools/media_control.py,src/openjarvis/cli/buddy_cmd.py,src/openjarvis/cli/igdigest_cmd.py,src/openjarvis/cli/voiceclip_cmd.py"
+
+      - name: Upload combined coverage
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-combined-xml
+          path: coverage-combined.xml
 
   rust:
     runs-on: ubuntu-latest

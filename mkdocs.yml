@@ -1,9 +1,9 @@
 site_name: Koi-Jarvis
-site_url: https://sum1070.github.io/Koi-Jarvis/
+site_url: https://kitsum1070.github.io/Koi-Jarvis/
 site_description: Personal AI, On Personal Devices
 site_author: OpenJarvis Contributors
-repo_url: https://github.com/sum1070/Koi-Jarvis
-repo_name: sum1070/Koi-Jarvis
+repo_url: https://github.com/kitsum1070/Koi-Jarvis
+repo_name: kitsum1070/Koi-Jarvis
 edit_uri: edit/main/docs/
 
 copyright: Copyright &copy; 2026 OpenJarvis Contributors
@@ -73,6 +73,9 @@ plugins:
             show_symbol_type_toc: true
             members_order: source
             docstring_style: numpy
+            docstring_options:
+              warn_unknown_params: false
+              warn_missing_types: false
             docstring_section_style: spacy
             merge_init_into_class: true
             show_signature_annotations: true
@@ -144,69 +147,86 @@ extra:
 nav:
   - Home: index.md
   - Getting Started:
-      - Installation: getting-started/installation.md
-      - macOS Guide: getting-started/macos.md
-      - Quick Start: getting-started/quickstart.md
-      - Code Snippets: getting-started/snippets.md
+      - Windows setup: getting-started/windows-setup.md
       - Configuration: getting-started/configuration.md
-  - Showcase:
-      - Overview: showcase/index.md
-      - Morning Brief: showcase/morning-brief.md
-      - Memory That Doesn't Reset: showcase/persistent-memory.md
-      - Discord Companion: showcase/discord-companion.md
-      - Offline Code Reviewer: showcase/coding-assistant.md
-      - Contributing: showcase/CONTRIBUTING.md
-  - Tutorials:
-      - Overview: tutorials/index.md
-      - Deep Research Assistant: tutorials/deep-research.md
-      - Scheduled Personal Ops: tutorials/scheduled-ops.md
-      - Messaging Hub: tutorials/messaging-hub.md
-      - Code Companion: tutorials/code-companion.md
-  - Architecture:
-      - Overview: architecture/overview.md
-      - Intelligence: architecture/intelligence.md
-      - Engine: architecture/engine.md
-      - Agents: architecture/agents.md
-      - Tools & Memory: architecture/memory.md
-      - Learning: architecture/learning.md
-      - Query Flow: architecture/query-flow.md
-      - Security: architecture/security.md
-      - Design Principles: architecture/design-principles.md
-  - API Reference: api-reference/
   - User Guide:
-      - CLI: user-guide/cli.md
-      - Pearl CLI: user-guide/pearl.md
-      - Pearl Mining: user-guide/mining.md
-      - Pearl Mining on Apple Silicon: user-guide/mining-apple-silicon.md
-      - Python SDK: user-guide/python-sdk.md
-      - Morning Digest: user-guide/morning-digest.md
-      - IG Digest: user-guide/ig-digest.md
-      - Deep Research: user-guide/deep-research.md
-      - Code Assistant: user-guide/code-assistant.md
-      - Scheduled Monitor: user-guide/scheduled-monitor.md
-      - Simple Chat: user-guide/chat-simple.md
-      - Voice Clip: user-guide/voice-clip.md
       - Desktop Buddy: user-guide/desktop-buddy.md
       - PC Control: user-guide/pc-control.md
-      - Keyboard use: user-guide/keyboard.md
-      - Agents: user-guide/agents.md
-      - Channels & Connectors: user-guide/channels-and-connectors.md
+      - Voice Clip: user-guide/voice-clip.md
       - Quick Lists on Telegram: user-guide/quick-lists-telegram.md
+      - IG Digest: user-guide/ig-digest.md
+      - Operators: user-guide/operators.md
+      - Keyboard use: user-guide/keyboard.md
+      - Channels & Connectors: user-guide/channels-and-connectors.md
+      - Scheduler: user-guide/scheduler.md
+      - CLI: user-guide/cli.md
+      - Agents: user-guide/agents.md
       - Tools: user-guide/tools.md
       - Memory: user-guide/memory.md
       - External MCP Servers: user-guide/mcp-external-servers.md
-      - Scheduler: user-guide/scheduler.md
-      - Operators: user-guide/operators.md
-      - Telemetry: user-guide/telemetry.md
-      - Evaluations: user-guide/evaluations.md
-      - Benchmarks: user-guide/benchmarks.md
       - System Access: user-guide/system-access.md
       - Security: user-guide/security.md
-      - Data Boundary Scan: user-guide/data-boundary-scan.md
-      - LLM-guided spec search: user-guide/llm-guided-spec-search.md
-  - Roadmap: development/roadmap.md
+      - Usage analytics: telemetry.md
   - Development:
       - Project Map: development/project-map.md
-      - Mining: development/mining.md
-      - Pearl Model Enablement: development/pearl-model-enablement.md
       - Upstream Sync: development/upstream-sync.md
+  - OpenJarvis framework:
+      - Getting Started:
+          - Installation: getting-started/installation.md
+          - Install scripts: getting-started/install.md
+          - macOS Guide: getting-started/macos.md
+          - Linux: getting-started/linux.md
+          - WSL2: getting-started/wsl2.md
+          - Native Windows: getting-started/windows-native.md
+          - Quick Start: getting-started/quickstart.md
+          - Code Snippets: getting-started/snippets.md
+      - Showcase:
+          - Overview: showcase/index.md
+          - Morning Brief: showcase/morning-brief.md
+          - Memory That Doesn't Reset: showcase/persistent-memory.md
+          - Discord Companion: showcase/discord-companion.md
+          - Offline Code Reviewer: showcase/coding-assistant.md
+          - Contributing: showcase/CONTRIBUTING.md
+      - Tutorials:
+          - Overview: tutorials/index.md
+          - Deep Research Assistant: tutorials/deep-research.md
+          - Scheduled Personal Ops: tutorials/scheduled-ops.md
+          - Messaging Hub: tutorials/messaging-hub.md
+          - Code Companion: tutorials/code-companion.md
+      - Architecture:
+          - Overview: architecture/overview.md
+          - Intelligence: architecture/intelligence.md
+          - Engine: architecture/engine.md
+          - Agents: architecture/agents.md
+          - Tools & Memory: architecture/memory.md
+          - Learning: architecture/learning.md
+          - Query Flow: architecture/query-flow.md
+          - Security: architecture/security.md
+          - Design Principles: architecture/design-principles.md
+      - Guides:
+          - Python SDK: user-guide/python-sdk.md
+          - Morning Digest: user-guide/morning-digest.md
+          - Deep Research: user-guide/deep-research.md
+          - Code Assistant: user-guide/code-assistant.md
+          - Scheduled Monitor: user-guide/scheduled-monitor.md
+          - Simple Chat: user-guide/chat-simple.md
+          - Telemetry: user-guide/telemetry.md
+          - Evaluations: user-guide/evaluations.md
+          - Benchmarks: user-guide/benchmarks.md
+          - Data Boundary Scan: user-guide/data-boundary-scan.md
+          - LLM-guided spec search: user-guide/llm-guided-spec-search.md
+          - Pearl CLI: user-guide/pearl.md
+          - Pearl Mining: user-guide/mining.md
+          - Pearl Mining on Apple Silicon: user-guide/mining-apple-silicon.md
+      - Deployment:
+          - Overview: deployment/index.md
+          - Docker: deployment/docker.md
+          - API Server: deployment/api-server.md
+          - Render: deployment/render.md
+          - systemd: deployment/systemd.md
+          - launchd: deployment/launchd.md
+      - Development:
+          - Roadmap: development/roadmap.md
+          - Mining: development/mining.md
+          - Pearl Model Enablement: development/pearl-model-enablement.md
+      - API Reference: api-reference/

@@ -128,6 +128,12 @@ class TestSpeechHeaders:
         csp = SECURITY_HEADERS["Content-Security-Policy"]
         assert "media-src 'self' blob:" in csp
 
+    def test_csp_allows_inlined_assets_and_blob_images(self):
+        """The build inlines fonts and textures; digest thumbnails are blobs."""
+        csp = SECURITY_HEADERS["Content-Security-Policy"]
+        assert "img-src 'self' data: blob:" in csp
+        assert "font-src 'self' data:" in csp
+
     def test_microphone_allowed_for_same_origin(self):
         """An empty allowlist would block the chat UI's own voice input."""
         policy = SECURITY_HEADERS["Permissions-Policy"]

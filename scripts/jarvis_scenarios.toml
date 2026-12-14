@@ -554,3 +554,122 @@ expect_tools = ["google_calendar_events"]
 expect_args = { google_calendar_events = { when = "tomorrow" } }
 forbid_tools = ["reminder_list", "quick_list_show", "web_search"]
 forbid_text = ["loop"]
+
+# ---- One scenario for each tool that had none, worded loosely so it reaches the model ----
+
+[[scenario]]
+name = "music: turn the music off"
+history = [
+  ["user", "play some lofi"],
+  ["assistant", "Playing lo-fi beats."],
+]
+say = "ok that's enough music for now, turn it off"
+expect_tools = ["stop_music"]
+forbid_tools = ["media_control", "play_background_music"]
+tool_results = { stop_music = "Music stopped." }
+
+[[scenario]]
+name = "music: background music quieter"
+history = [
+  ["user", "play some lofi"],
+  ["assistant", "Playing lo-fi beats."],
+]
+say = "can you make the lofi you're playing a lot quieter, like 20"
+expect_tools = ["set_music_volume"]
+expect_args = { set_music_volume = { volume = "20" } }
+forbid_tools = ["play_background_music"]
+tool_results = { set_music_volume = "Music volume set to 20." }
+
+[[scenario]]
+name = "lists: tick off an entry by number"
+history = [
+  ["user", "show my tasks"],
+  ["assistant", "Tasks\n#1 cook dinner at 1630\n#2 email the bank"],
+]
+say = "I've emailed the bank, tick that one off"
+expect_tools = ["quick_list_complete"]
+expect_args = { quick_list_complete = { number = "2" } }
+forbid_tools = ["quick_list_add", "reminder_cancel"]
+tool_results = { quick_list_complete = "Done: #2 email the bank." }
+
+[[scenario]]
+name = "lists: reopen a finished entry"
+history = [
+  ["user", "I've emailed the bank, tick that one off"],
+  ["assistant", "Done: #2 email the bank."],
+]
+say = "oh wait, the email bounced, put the bank one back on my list"
+expect_tools = ["quick_list_reopen"]
+expect_args = { quick_list_reopen = { number = "2" } }
+forbid_tools = ["quick_list_add"]
+tool_results = { quick_list_reopen = "Reopened #2 email the bank." }
+
+[[scenario]]
+name = "lists: rename an entry"
+history = [
+  ["user", "show my tasks"],
+  ["assistant", "Tasks\n#1 cook dinner at 1630\n#2 email the bank"],
+]
+say = "change number 1 to cook pasta at 1630"
+expect_tools = ["quick_list_rename"]
+expect_args = { quick_list_rename = { number = "1", title = "pasta" } }
+forbid_tools = ["quick_list_add"]
+tool_results = { quick_list_rename = "Renamed #1 to 'cook pasta at 1630'." }
+
+[[scenario]]
+name = "start page: save a link to a named group"
+say = "bookmark https://docs.python.org/3/ on my start page under coding"
+expect_tools = ["add_url_to_startpage"]
+expect_args = { add_url_to_startpage = { url = "docs.python.org", group_hint = "coding" } }
+tool_results = { add_url_to_startpage = "Added https://docs.python.org/3/ to Coding on the start page." }
+
+[[scenario]]
+name = "ig digest: find a saved reel"
+say = "did I save any reels with a salmon recipe?"
+expect_tools = ["igdigest_list"]
+expect_args = { igdigest_list = { query = "salmon" } }
+forbid_tools = ["web_search", "memory_search"]
+tool_results = { igdigest_list = "1 reel:\n- r41 Gold, unwatched: Crispy salmon rice bowl (@quickeats). Takeaway: sear skin side down 4 minutes, then flip for 1." }
+
+[[scenario]]
+name = "ig digest: remove a reel"
+history = [
+  ["user", "did I save any reels with a salmon recipe?"],
+  ["assistant", "Yes, one Gold reel you haven't watched: Crispy salmon rice bowl by @quickeats (r41)."],
+]
+say = "get rid of that salmon one, I don't need it"
+expect_tools = ["igdigest_remove"]
+tool_results = { igdigest_remove = "Removed r41 Crispy salmon rice bowl. igdigest_undo_remove brings it back." }
+
+[[scenario]]
+name = "ig digest: undo a removal"
+history = [
+  ["user", "get rid of that salmon one, I don't need it"],
+  ["assistant", "Removed the Crispy salmon rice bowl reel."],
+]
+say = "actually no, bring it back"
+expect_tools = ["igdigest_undo_remove"]
+tool_results = { igdigest_undo_remove = "Restored r41 Crispy salmon rice bowl." }
+
+[[scenario]]
+name = "ig digest: mark a reel watched"
+history = [
+  ["user", "did I save any reels with a salmon recipe?"],
+  ["assistant", "Yes, one Gold reel you haven't watched: Crispy salmon rice bowl by @quickeats (r41)."],
+]
+say = "I've watched the salmon one now"
+expect_tools = ["igdigest_mark_watched"]
+forbid_tools = ["igdigest_remove"]
+tool_results = { igdigest_mark_watched = "Marked r41 Crispy salmon rice bowl as watched." }
+
+[[scenario]]
+name = "ig digest: thumbs down a reel"
+history = [
+  ["user", "did I save any reels with a salmon recipe?"],
+  ["assistant", "Yes, one Gold reel you haven't watched: Crispy salmon rice bowl by @quickeats (r41)."],
+]
+say = "that salmon reel was rubbish, rate it down so the judge learns"
+expect_tools = ["igdigest_rate"]
+expect_args = { igdigest_rate = { rating = "=down" } }
+forbid_tools = ["igdigest_remove"]
+tool_results = { igdigest_rate = "Rated r41 Crispy salmon rice bowl down." }

@@ -231,9 +231,9 @@ export function ReelCard({ reel, onToggleWatched, onRate, onRemove, onRestore, o
           </span>
         </div>
 
-        <h3 className="text-sm font-semibold mt-1.5" style={{ color: 'var(--color-text)' }}>
+        <h2 className="text-sm font-semibold mt-1.5" style={{ color: 'var(--color-text)' }}>
           {reel.title}
-        </h3>
+        </h2>
         <div className="mt-1">
           <BilingualTakeaway reel={reel} />
         </div>

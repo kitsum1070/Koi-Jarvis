@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { getApiKey, getBase } from './api';
+import contract from './client-contract.json';
 
 export interface AgentEvent {
   type: string;
@@ -7,7 +8,7 @@ export interface AgentEvent {
   data: Record<string, unknown>;
 }
 
-const WS_AUTH_PROTOCOL = 'openjarvis.auth.v1';
+const WS_AUTH_PROTOCOL = contract.wsAuthProtocol;
 const WS_KEY_PROTOCOL_PREFIX = 'openjarvis.key.b64url.';
 
 function utf8ToBase64Url(value: string): string {

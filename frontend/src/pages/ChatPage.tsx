@@ -7,6 +7,7 @@ export function ChatPage() {
 
   return (
     <div className="flex h-full overflow-hidden">
+      <h1 className="sr-only">Chat</h1>
       <div className="flex-1 min-w-0">
         <ChatArea />
       </div>

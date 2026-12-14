@@ -13,10 +13,10 @@ export function CostComparison() {
   if (!savings || savings.total_tokens === 0) {
     return (
       <div className="hud-panel p-6">
-        <h3 className="hud-label flex items-center gap-2 mb-4">
+        <h2 className="hud-label flex items-center gap-2 mb-4">
           <DollarSign size={12} style={{ color: 'var(--color-success)' }} />
           Cost Comparison
-        </h3>
+        </h2>
         <div className="h-48 flex items-center justify-center text-sm" style={{ color: 'var(--color-text-tertiary)' }}>
           <span className="hud-mono">No replies yet</span>
         </div>
@@ -29,10 +29,10 @@ export function CostComparison() {
 
   return (
     <div className="hud-panel p-6">
-      <h3 className="hud-label flex items-center gap-2 mb-4">
+      <h2 className="hud-label flex items-center gap-2 mb-4">
         <DollarSign size={12} style={{ color: 'var(--color-success)' }} />
         Cost Comparison*
-      </h3>
+      </h2>
 
       {/* Local stats */}
       <div

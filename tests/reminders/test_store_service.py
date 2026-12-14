@@ -275,3 +275,37 @@ def test_database_from_before_retries_is_upgraded(tmp_path):
     assert r.text == "old one" and r.attempts == 0 and r.retry_at is None
     again = ReminderStore(path)  # a second open does not try to add them again
     assert again.start_delivery(r.id, now=10.0) is not None
+
+
+def test_off_windows_the_buddy_event_is_the_delivery(tmp_path, monkeypatch):
+    from openjarvis.reminders import service as service_module
+
+    def toast(*_a, **_k):
+        raise AssertionError("no toast off Windows")
+
+    monkeypatch.setattr(service_module, "IS_WINDOWS", False)
+    monkeypatch.setattr(service_module, "_default_notifier", toast)
+    store = _store(tmp_path)
+    bus = EventBus(record_history=True)
+    service = ReminderService(store, bus=bus, clock=lambda: 10_000.0)
+    r = store.add("stretch", 9_990.0)
+    assert service.deliver_due() == 1
+    assert store.get(r.id).status == DONE
+    assert store.due(10_000.0 + RETRY_MAX) == []
+    events = [e for e in bus.history if e.event_type == EventType.REMINDER_DUE]
+    assert [e.data["text"] for e in events] == ["stretch"]
+
+
+def test_on_windows_the_toast_is_the_default(tmp_path, monkeypatch):
+    from openjarvis.reminders import service as service_module
+
+    shown = []
+    monkeypatch.setattr(service_module, "IS_WINDOWS", True)
+    monkeypatch.setattr(
+        service_module, "_default_notifier", lambda r, footer: shown.append(r.text)
+    )
+    store = _store(tmp_path)
+    service = ReminderService(store, clock=lambda: 10_000.0)
+    store.add("water", 9_990.0)
+    assert service.deliver_due() == 1
+    assert shown == ["water"]

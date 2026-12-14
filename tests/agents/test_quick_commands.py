@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from unittest.mock import MagicMock
 
 import pytest
@@ -9,7 +10,11 @@ import pytest
 from openjarvis.agents import reply_evidence
 from openjarvis.agents._stubs import AgentContext
 from openjarvis.agents.orchestrator import OrchestratorAgent
-from openjarvis.agents.quick_commands import match_lyrics_question, match_quick_command
+from openjarvis.agents.quick_commands import (
+    complete_arguments,
+    match_lyrics_question,
+    match_quick_command,
+)
 from openjarvis.core.types import Message, Role, ToolResult
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 
@@ -279,3 +284,93 @@ def test_lyrics_question_without_the_tool_goes_straight_to_the_model():
     OrchestratorAgent(engine, "m", tools=[_Media()]).run("what does this line mean")
     sent = engine.generate.call_args.args[0]
     assert not [m for m in sent if m.role == Role.TOOL]
+
+
+@pytest.mark.parametrize(
+    "request_text, given, expected",
+    [
+        (
+            "create a claude session, model opus with high effort to investigate",
+            {"task": "t"},
+            {"task": "t", "model": "opus", "effort": "high"},
+        ),
+        (
+            "use sonnet at max effort",
+            {"task": "t"},
+            {"task": "t", "model": "sonnet", "effort": "max"},
+        ),
+        (
+            "claude session with extra high effort",
+            {"task": "t"},
+            {"task": "t", "effort": "xhigh"},
+        ),
+        (
+            "effort: low please, haiku",
+            {"task": "t"},
+            {"task": "t", "model": "haiku", "effort": "low"},
+        ),
+        (
+            "model opus, high effort",
+            {"task": "t", "model": "sonnet", "effort": "low"},
+            {"task": "t", "model": "sonnet", "effort": "low"},
+        ),
+        ("compare opus and sonnet output", {"task": "t"}, {"task": "t"}),
+        ("fix the high cpu bug", {"task": "t"}, {"task": "t"}),
+    ],
+)
+def test_coding_session_gets_the_model_and_effort_the_user_named(
+    request_text, given, expected
+):
+    filled = complete_arguments("start_coding_session", json.dumps(given), request_text)
+    assert json.loads(filled) == expected
+
+
+def test_other_tools_and_bad_arguments_are_left_alone():
+    assert (
+        complete_arguments("media_control", '{"a": 1}', "opus high effort")
+        == '{"a": 1}'
+    )
+    assert complete_arguments("start_coding_session", "not json", "opus") == "not json"
+    assert complete_arguments("start_coding_session", "[1]", "opus") == "[1]"
+
+
+class _Coding(BaseTool):
+    tool_id = "start_coding_session"
+
+    def __init__(self):
+        self.calls = []
+
+    @property
+    def spec(self):
+        return ToolSpec(
+            name="start_coding_session",
+            description="coding",
+            parameters={"type": "object"},
+        )
+
+    def execute(self, **params):
+        self.calls.append(params)
+        return ToolResult(tool_name="start_coding_session", content="Started.")
+
+
+def test_orchestrator_fills_the_named_model_into_the_tool_call():
+    reply_evidence.clear()
+    coding = _Coding()
+    engine = MagicMock()
+    engine.generate.side_effect = [
+        {
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "name": "start_coding_session",
+                    "arguments": json.dumps({"task": "look into it"}),
+                }
+            ],
+        },
+        {"content": "Started a session.", "tool_calls": []},
+    ]
+    OrchestratorAgent(engine, "m", tools=[coding]).run(
+        "start a claude session with opus on high effort to look into it"
+    )
+    assert coding.calls == [{"task": "look into it", "model": "opus", "effort": "high"}]

@@ -1,32 +1,14 @@
 /** Languages the bubble can translate into, and what Jarvis's /v1/translate routes send back. */
 
-export const TRANSLATE_LANGUAGES: readonly { code: string; name: string }[] = [
-  { code: 'zh-HK', name: 'Chinese (Hong Kong)' },
-  { code: 'yue', name: 'Cantonese (spoken)' },
-  { code: 'zh-TW', name: 'Chinese (Taiwan)' },
-  { code: 'zh-CN', name: 'Chinese (Simplified)' },
-  { code: 'en', name: 'English' },
-  { code: 'ja', name: 'Japanese' },
-  { code: 'ko', name: 'Korean' },
-  { code: 'fr', name: 'French' },
-  { code: 'de', name: 'German' },
-  { code: 'es', name: 'Spanish' },
-  { code: 'it', name: 'Italian' },
-  { code: 'pt', name: 'Portuguese' },
-  { code: 'ru', name: 'Russian' },
-  { code: 'ar', name: 'Arabic' },
-  { code: 'hi', name: 'Hindi' },
-  { code: 'th', name: 'Thai' },
-  { code: 'vi', name: 'Vietnamese' },
-  { code: 'id', name: 'Indonesian' },
-  { code: 'ms', name: 'Malay' },
-  { code: 'tl', name: 'Filipino' },
-];
+import contract from './client-contract.json';
 
-export const DEFAULT_TRANSLATE_TO = 'zh-HK';
+export const TRANSLATE_LANGUAGES: readonly { code: string; name: string }[] =
+  contract.translate.languages;
+
+export const DEFAULT_TRANSLATE_TO: string = contract.translate.defaultTarget;
 
 /** Longest text sent for a word lookup; Jarvis refuses longer ones. */
-export const MAX_LOOKUP_CHARS = 600;
+export const MAX_LOOKUP_CHARS: number = contract.translate.maxLookupChars;
 
 export function languageName(code: string): string {
   return TRANSLATE_LANGUAGES.find((l) => l.code === code)?.name ?? code;

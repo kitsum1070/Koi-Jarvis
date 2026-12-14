@@ -474,9 +474,7 @@ def init(
     # ``--config`` selects an existing file to install; it is not an alternate
     # output path.  Always activate the selected/generated configuration at
     # the canonical location that subsequent ``jarvis`` commands load.
-    toml_content = apply_analytics_choice(
-        toml_content, analytics, prompt=False
-    )
+    toml_content = apply_analytics_choice(toml_content, analytics, prompt=False)
     DEFAULT_CONFIG_PATH.write_text(toml_content, encoding="utf-8")
 
     console.print()

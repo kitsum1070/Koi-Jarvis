@@ -333,6 +333,9 @@ OpenJarvis uses optional extras to keep the base installation lightweight.
 | `server` | `uv sync --extra server` | OpenAI-compatible API server (`jarvis serve`) |
 | `dev` | `uv sync --extra dev` | Development and testing tools |
 | `docs` | `uv sync --extra docs` | Documentation build tools |
+| `evals` | `uv sync --extra evals` | HuggingFace datasets for the evaluation benchmarks |
+| `channel-telegram` | `uv sync --extra channel-telegram` | Receiving Telegram messages (sending works without it) |
+| `analytics` | `uv sync --extra analytics` | Client for external usage analytics |
 
 Combine extras:
 

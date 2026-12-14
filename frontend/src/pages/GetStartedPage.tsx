@@ -23,7 +23,7 @@ import { modShortcutLabel } from '../lib/platform';
 import { ShortcutTable } from '../components/KeyboardShortcutsDialog';
 import { useAppStore } from '../lib/store';
 
-const REPO_URL = 'https://github.com/sum1070/Koi-Jarvis.git';
+const REPO_URL = 'https://github.com/kitsum1070/Koi-Jarvis.git';
 
 type DeployContext = 'hosted' | 'selfhosted';
 
@@ -179,6 +179,7 @@ function Section({
       className="rounded-xl overflow-hidden"
       style={{ border: '1px solid var(--color-border)' }}
     >
+      <h2>
       <button
         onClick={() => setOpen(!open)}
         aria-expanded={open}
@@ -202,6 +203,7 @@ function Section({
         </span>
         <Chevron size={16} style={{ color: 'var(--color-text-tertiary)' }} />
       </button>
+      </h2>
       {open && (
         <div className="px-5 pb-5 pt-3 flex flex-col gap-3" style={{ background: 'var(--color-surface)' }}>
           {children}

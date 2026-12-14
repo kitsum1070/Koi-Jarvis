@@ -28,8 +28,8 @@ from typing import Any, Callable, Optional
 
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
-from openjarvis.tools import _desktop_process as proc_util
-from openjarvis.tools import _windows
+from openjarvis.platform import processes as proc_util
+from openjarvis.platform import windows as win
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 
 logger = logging.getLogger(__name__)
@@ -160,13 +160,11 @@ def clean_target(raw: str) -> str:
 
 def _config_section() -> dict[str, Any]:
     try:
-        from openjarvis.voiceclip.config import _read_toml, config_file
+        from openjarvis.core.user_config import config_section
 
-        data = _read_toml(config_file())
+        return config_section("tools", "open_on_pc")
     except Exception:  # noqa: BLE001 - config is optional here
         return {}
-    section = (data.get("tools") or {}).get("open_on_pc") or {}
-    return section if isinstance(section, dict) else {}
 
 
 def known_folders(extra: Optional[dict[str, str]] = None) -> dict[str, Path]:
@@ -268,12 +266,12 @@ class Opener:
         windows: Optional[Callable[[], dict[int, str]]] = None,
         settings: Optional[dict[str, Any]] = None,
     ) -> None:
-        self._apps = apps or _windows.start_apps
+        self._apps = apps or win.start_apps
         self._launcher = launcher or _launch
         self._raiser = raiser or (
-            lambda before, hint: _windows.raise_new_window(before, title_hint=hint)
+            lambda before, hint: win.raise_new_window(before, title_hint=hint)
         )
-        self._windows = windows or _windows.visible_windows
+        self._windows = windows or win.visible_windows
         self._settings = settings
 
     @property

@@ -1,221 +1,38 @@
 ---
-title: OpenJarvis
-description: Personal AI, On Personal Devices
+title: Koi-Jarvis
+description: A personal assistant that runs on your own Windows PC
 search:
   boost: 2
 hide:
   - navigation
 ---
 
-# Personal AI, On Personal Devices
+# Koi-Jarvis
 
-<p class="hero-tagline">
-OpenJarvis is a research framework for composable, on-device AI systems.
-Build personal AI that runs on your hardware. Cloud APIs are optional.
+A personal assistant that runs on your own Windows PC. A 9B model served by Ollama does the thinking on a consumer graphics card, and you talk to it through a pixel-art companion on the desktop, a web dashboard, Telegram or your phone.
+
+<p align="center">
+  <img src="assets/desktop-buddy.png" alt="Koi, the desktop buddy, greeting you in her speech bubble above a message box" width="320">
 </p>
 
-<div class="grid cards" markdown>
+## What it does
 
--   :material-image-multiple:{ .lg .middle } **See what people use it for**
+| Feature | |
+|---|---|
+| [Desktop buddy](user-guide/desktop-buddy.md) | Koi sits above the taskbar. Hover over her to type a message: her face shows what Jarvis is doing and her speech bubble shows the reply. |
+| [PC control](user-guide/pc-control.md) | Plays and pauses media, shows synced lyrics under the buddy, changes the volume, sets reminders that pop up on screen, opens apps, websites, folders and documents, and starts coding sessions in a chosen folder. |
+| [Voice Clip](user-guide/voice-clip.md) | Turns an Android phone into a microphone and remote keyboard. The PC recognises the speech locally (Cantonese, English, Mandarin and Japanese), cleans it up and pastes it into the active window, or sends it to Jarvis as a question and shows the reply on the phone. |
+| [Quick lists](user-guide/quick-lists-telegram.md) | Add a task or a list item in one short message from Telegram or any other connected channel, and tick it off later. |
+| [IG Digest](user-guide/ig-digest.md) | Every three days a separate Instagram account collects new reels and transcribes them. A judge grades each reel Gold, Silver, Bronze or Trash, so only the useful ones reach the dashboard. |
+| [Operators](user-guide/operators.md) | Scheduled agents record metrics for every run. They can only call tools whose capabilities their manifest declares, and each one has its own rate limits. |
+| [Dashboard](user-guide/keyboard.md) | A dark web dashboard for chat, agents, logs and IG Digest that works fully from the keyboard. Press **?** on any page to see the shortcuts. |
 
-    ---
+## Get started
 
-    A gallery of real setups — morning briefs that summarize your overnight Slack and email, a Discord companion that knows your calendar, a code reviewer that works at 30,000 feet. Outcome-first, with links to the docs that explain how to build each one.
+[Windows setup](getting-started/windows-setup.md) installs everything from a clone of the repository and adds a Start menu shortcut. [Configuration](getting-started/configuration.md) lists every setting in `~/.openjarvis/config.toml`, and the [project map](development/project-map.md) shows how the server, dashboard, buddy and Voice Clip fit together.
 
-    [:octicons-arrow-right-24: Browse the Showcase](showcase/index.md)
+## Built on OpenJarvis
 
-</div>
+Koi-Jarvis started from a snapshot of [OpenJarvis](https://github.com/open-jarvis/OpenJarvis) taken in November 2026. OpenJarvis provides the framework underneath: agents, inference engines, memory, tools, channels, telemetry, the `jarvis` command line and the evaluation tools. It is developed at [Hazy Research](https://hazyresearch.stanford.edu/) and the [Scaling Intelligence Lab](https://scalingintelligence.stanford.edu/) at Stanford, and its [paper](https://arxiv.org/abs/2605.17172) describes the framework itself.
 
----
-
-## Why OpenJarvis?
-
-Personal AI agents are exploding in popularity, but nearly all of them still route intelligence through cloud APIs. Your "personal" AI continues to depend on someone else's server. At the same time, our [Intelligence Per Watt](https://www.intelligence-per-watt.ai/) research showed that local language models already handle 88.7% of single-turn chat and reasoning queries, with intelligence efficiency improving 5.3× from 2023 to 2025. The models and hardware are increasingly ready. What has been missing is the software stack to make local-first personal AI practical.
-
-OpenJarvis is that stack. It is a framework for local-first personal AI, built around three core ideas: shared primitives for building on-device agents; evaluations that treat energy, FLOPs, latency, and dollar cost as first-class constraints alongside accuracy; and a learning loop that improves models using local trace data. The goal is simple: make it possible to build personal AI agents that run locally by default, calling the cloud only when truly necessary. OpenJarvis aims to be both a research platform and a production foundation for local AI, in the spirit of PyTorch.
-
----
-
-## Get Started
-
-=== "Browser App"
-
-    Run the full chat UI locally with one script:
-
-    ```bash
-    git clone https://github.com/open-jarvis/OpenJarvis.git
-    cd OpenJarvis
-    ./scripts/quickstart.sh
-    ```
-
-    This installs dependencies, starts Ollama + a local model, launches the backend
-    and frontend, and opens `http://localhost:5173` in your browser.
-
-=== "Python SDK"
-
-    ```python
-    from openjarvis import Jarvis
-
-    j = Jarvis()                              # auto-detect engine
-    response = j.ask("Explain quicksort.")
-    print(response)
-    ```
-
-    For more control, use `ask_full()` to get usage stats, model info, and tool results:
-
-    ```python
-    result = j.ask_full(
-        "What is 2 + 2?",
-        agent="orchestrator",
-        tools=["calculator"],
-    )
-    print(result["content"])       # "4"
-    print(result["tool_results"])  # [{tool_name: "calculator", ...}]
-    ```
-
-=== "CLI"
-
-    ```bash
-    jarvis ask "What is the capital of France?"
-
-    jarvis ask --agent orchestrator --tools calculator "What is 137 * 42?"
-
-    jarvis serve --port 8000
-
-    jarvis memory index ./docs/
-    jarvis memory search "configuration options"
-    ```
-
----
-
-## Five Primitives for Personal AI
-
-OpenJarvis is built around five composable layers. Each has a clean interface and can be swapped independently.
-
-1. **Intelligence** — Pick a model, or let OpenJarvis pick one for your hardware. Manages the full catalog of local models across providers.
-2. **Engine** — The inference runtime: [Ollama](https://ollama.com), [vLLM](https://github.com/vllm-project/vllm), [SGLang](https://github.com/sgl-project/sglang), [llama.cpp](https://github.com/ggerganov/llama.cpp), cloud APIs, and more. Auto-detects your hardware and recommends the best fit.
-3. **Agents** — Multi-step reasoning with tool use. Eight built-in agent types from simple chat to orchestrated workflows.
-4. **Tools & Memory** — Web search, calculator, file I/O, code interpreter, retrieval, persistent local state, and any external MCP server.
-5. **Learning** — Your AI gets better over time. Every interaction generates traces that drive automatic improvements to model weights, prompts, and agent behavior.
-
----
-
-## Key Features
-
-<div class="grid cards" markdown>
-
--   **10+ Engine Backends**
-
-    ---
-
-    [Ollama](https://ollama.com), [vLLM](https://github.com/vllm-project/vllm), [SGLang](https://github.com/sgl-project/sglang), [llama.cpp](https://github.com/ggerganov/llama.cpp), [MLX](https://github.com/ml-explore/mlx), [Exo](https://github.com/exo-explore/exo), [LiteLLM](https://github.com/BerriAI/litellm), cloud (OpenAI/Anthropic/Google), and more. Same `InferenceEngine` interface, swap freely.
-
--   **Automated Workflows**
-
-    ---
-
-    Cron-based agents that monitor, summarize, and act. Code review, email triage, research digests — running 24/7 on your hardware.
-
--   **Hardware-Aware**
-
-    ---
-
-    Auto-detects GPU vendor, model, and VRAM. Recommends the optimal engine for your hardware.
-
--   **Offline-First**
-
-    ---
-
-    All core functionality works without a network connection. Cloud APIs are optional extras.
-
--   **OpenAI-Compatible API**
-
-    ---
-
-    `jarvis serve` starts a FastAPI server with SSE streaming. Drop-in replacement for OpenAI clients.
-
--   **Energy & Cost Tracking**
-
-    ---
-
-    Built-in telemetry for GPU power draw, token costs, and latency. See exactly what each query costs in watts and dollars.
-
-</div>
-
----
-
-## Documentation
-
-<div class="grid cards" markdown>
-
--   **[Getting Started](getting-started/installation.md)**
-
-    ---
-
-    Install OpenJarvis, configure your first engine, and run your first query.
-
--   **[User Guide](user-guide/cli.md)**
-
-    ---
-
-    CLI, Python SDK, and guides for [Morning Digest](user-guide/morning-digest.md), [Deep Research](user-guide/deep-research.md), [Code Assistant](user-guide/code-assistant.md), [Scheduled Monitor](user-guide/scheduled-monitor.md), [Simple Chat](user-guide/chat-simple.md), [Evaluations](user-guide/evaluations.md), agents, memory, tools, and telemetry.
-
--   **[Architecture](architecture/overview.md)**
-
-    ---
-
-    Five-primitive design, registry pattern, query flow, and cross-cutting learning.
-
--   **[API Reference](api-reference/openjarvis/index.md)**
-
-    ---
-
-    Auto-generated reference for every module.
-
--   **[Deployment](deployment/docker.md)**
-
-    ---
-
-    Docker, systemd, launchd. GPU-accelerated container images.
-
--   **[Development](development/contributing.md)**
-
-    ---
-
-    Contributing guide, extension patterns, roadmap, and changelog.
-
-</div>
-
-## Research
-
-OpenJarvis is part of [Intelligence Per Watt](https://www.intelligence-per-watt.ai/), a research initiative studying the efficiency of on-device AI systems. Developed at [Hazy Research](https://hazyresearch.stanford.edu/) and the [Scaling Intelligence Lab](https://scalingintelligence.stanford.edu/) at [Stanford SAIL](https://ai.stanford.edu/).
-
-Read the [blog post](https://openjarvis.stanford.edu/) for the full research motivation, architecture details, and experimental results.
-
-## Citation
-
-```bibtex
-@misc{saadfalcon2026openjarvispersonalaipersonal,
-      title={OpenJarvis: Personal AI, On Personal Devices}, 
-      author={Jon Saad-Falcon and Avanika Narayan and Robby Manihani and Tanvir Bhathal and Herumb Shandilya and Hakki Orhun Akengin and Gabriel Bo and Andrew Park and Matthew Hart and Caia Costello and Chuan Li and Christopher Ré and Azalia Mirhoseini},
-      year={2026},
-      eprint={2605.17172},
-      archivePrefix={arXiv},
-      primaryClass={cs.LG},
-      url={https://arxiv.org/abs/2605.17172}, 
-}
-```
-
-## Sponsors
-
-<p>
-  <a href="https://www.laude.org/">Laude Institute</a> &bull;
-  <a href="https://datascience.stanford.edu/marlowe">Stanford Marlowe</a> &bull;
-  <a href="https://cloud.google.com/">Google Cloud Platform</a> &bull;
-  <a href="https://lambda.ai/">Lambda Labs</a> &bull;
-  <a href="https://ollama.com/">Ollama</a> &bull;
-  <a href="https://research.ibm.com/">IBM Research</a> &bull;
-  <a href="https://hai.stanford.edu/">Stanford HAI</a>
-</p>
-
-Follow [@OpenJarvisAI](https://x.com/OpenJarvisAI) on X for updates.
+The OpenJarvis framework section of this site keeps the framework's own guides: architecture, the Python SDK, tutorials, deployment, evaluations and the API reference. Its install pages describe the OpenJarvis installers, not the Koi-Jarvis setup.

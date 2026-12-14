@@ -10,6 +10,7 @@ goes to the model as before.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
@@ -393,4 +394,53 @@ def _original_case(text: str, task: str) -> str:
     return text[idx : idx + len(task)] if idx >= 0 else task
 
 
-__all__ = ["QuickCommand", "match_acknowledgement", "match_quick_command", "normalise"]
+_CODING_MODEL = re.compile(r"\b(opus|sonnet|haiku|fable)\b")
+_EFFORT_LEVEL = r"(low|medium|high|extra[\s-]?high|xhigh|max(?:imum)?)"
+_CODING_EFFORT = re.compile(
+    rf"\b{_EFFORT_LEVEL}\s+effort\b|\beffort\s*(?:of|at|to|level|:|=)?\s*{_EFFORT_LEVEL}\b"
+)
+
+
+def complete_arguments(tool: str, arguments: str, request: str) -> str:
+    """Add settings the request names outright but the tool call left out.
+
+    The local model sometimes drops "model opus with high effort" from a
+    ``start_coding_session`` call while writing the task. Values it did set
+    are kept; only a missing model or effort is filled, and only when the
+    request names exactly one.
+    """
+    if tool != "start_coding_session" or not request:
+        return arguments
+    try:
+        args = json.loads(arguments or "{}")
+    except (TypeError, ValueError):
+        return arguments
+    if not isinstance(args, dict):
+        return arguments
+    text = request.lower()
+    added: dict[str, str] = {}
+    if not args.get("model"):
+        models = set(_CODING_MODEL.findall(text))
+        if len(models) == 1:
+            added["model"] = models.pop()
+    if not args.get("effort"):
+        efforts = {_effort_value(a or b) for a, b in _CODING_EFFORT.findall(text)}
+        if len(efforts) == 1:
+            added["effort"] = efforts.pop()
+    if not added:
+        return arguments
+    return json.dumps({**args, **added})
+
+
+def _effort_value(word: str) -> str:
+    word = re.sub(r"[\s-]", "", word)
+    return {"extrahigh": "xhigh", "maximum": "max"}.get(word, word)
+
+
+__all__ = [
+    "QuickCommand",
+    "complete_arguments",
+    "match_acknowledgement",
+    "match_quick_command",
+    "normalise",
+]

@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import type { IncomingMessage } from 'http';
 import path from 'path';
 import { defineConfig, type ProxyOptions } from 'vite';
@@ -5,9 +6,6 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
-// VITE_SUPABASE_ANON_KEY is intentionally NOT required here: a missing key
-// disables the savings leaderboard at runtime (see src/lib/supabase.ts) rather
-// than failing the build, so the package/app stays publishable without it.
 // jarvis gui sets the proxy target without exposing an absolute API URL to the
 // browser, so requests stay on Vite's origin even on a custom frontend port.
 const apiTarget = process.env.OPENJARVIS_VITE_PROXY_TARGET
@@ -70,7 +68,10 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
-        navigateFallbackDenylist: [/^\/v1\//, /^\/health/, /^\/dashboard/, /^\/api\//],
+        navigateFallbackDenylist: [
+          /^\/v1\//, /^\/api\//, /^\/health/, /^\/savings/, /^\/comparison/,
+          /^\/docs/, /^\/redoc/, /^\/openapi\.json/,
+        ],
       },
     }),
   ],
@@ -108,6 +109,16 @@ export default defineConfig({
       '/v1': { ...apiProxy, ws: true },
       '/health': apiProxy,
       '/api': apiProxy,
+    },
+  },
+  test: {
+    coverage: {
+      provider: 'v8',
+      include: ['src/**/*.{ts,tsx}'],
+      reporter: ['text-summary'],
+      reportsDirectory: 'node_modules/.cache/coverage',
+      // Floors at the measured coverage; raise them as tests are added.
+      thresholds: { statements: 18, branches: 17, functions: 15, lines: 18 },
     },
   },
 });

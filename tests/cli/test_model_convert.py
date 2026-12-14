@@ -15,6 +15,14 @@ from click.testing import CliRunner
 
 from openjarvis.cli.model import model
 
+
+def _symlink_or_skip(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"symlinks are not permitted here: {exc}")
+
+
 model_module = importlib.import_module("openjarvis.cli.model")
 
 
@@ -235,8 +243,8 @@ class TestModelConvert:
 
         monkeypatch.setattr(model_module, "load_config", lambda: FakeConfig())
 
-        # Run the command
-        result = CliRunner().invoke(
+        # A wide console keeps long temp paths from wrapping the hint.
+        result = CliRunner(env={"COLUMNS": "400"}).invoke(
             model,
             [
                 "convert",
@@ -478,7 +486,7 @@ class TestModelConvert:
         sentinel = target / "keep.txt"
         sentinel.write_text("keep", encoding="utf-8")
         output_dir = tmp_path / "model-link"
-        output_dir.symlink_to(target, target_is_directory=True)
+        _symlink_or_skip(output_dir, target)
 
         class FakeMLXLM:
             @staticmethod
@@ -524,7 +532,7 @@ class TestModelConvert:
         target = tmp_path / "empty-target"
         target.mkdir()
         output_dir = tmp_path / "model-link"
-        output_dir.symlink_to(target, target_is_directory=True)
+        _symlink_or_skip(output_dir, target)
 
         class FakeConfig:
             class Engine:

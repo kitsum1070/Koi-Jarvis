@@ -31,6 +31,11 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from openjarvis.server.chinese_script import finish, google_target, is_chinese
+from openjarvis.server.client_contract import (
+    TRANSLATE_DEFAULT_TARGET,
+    TRANSLATE_MAX_LOOKUP_CHARS,
+    TRANSLATE_MAX_TEXT_CHARS,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -41,9 +46,9 @@ SINGLE_URL = "https://translate.googleapis.com/translate_a/single"
 BATCH_URL = "https://translate.googleapis.com/translate_a/t"
 
 #: Longest text the lookup route takes; longer text goes to ``/text``.
-MAX_LOOKUP_CHARS = 600
+MAX_LOOKUP_CHARS = TRANSLATE_MAX_LOOKUP_CHARS
 #: Longest reply the text route takes.
-MAX_TEXT_CHARS = 20_000
+MAX_TEXT_CHARS = TRANSLATE_MAX_TEXT_CHARS
 #: Dictionary meanings are only asked for up to this length, and not for sentences.
 DICT_MAX_CHARS = 60
 #: Characters per batch request; Google refuses much larger bodies.
@@ -62,7 +67,7 @@ _cache: "OrderedDict[tuple, dict]" = OrderedDict()
 
 class LookupRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=MAX_LOOKUP_CHARS)
-    target: str = Field("zh-HK", pattern=LANG_PATTERN)
+    target: str = Field(TRANSLATE_DEFAULT_TARGET, pattern=LANG_PATTERN)
     source: str = Field("auto", pattern=LANG_PATTERN)
     #: Used instead when the text is already in the target language.
     fallback: str = Field("en", pattern=LANG_PATTERN)
@@ -70,7 +75,7 @@ class LookupRequest(BaseModel):
 
 class TextRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=MAX_TEXT_CHARS)
-    target: str = Field("zh-HK", pattern=LANG_PATTERN)
+    target: str = Field(TRANSLATE_DEFAULT_TARGET, pattern=LANG_PATTERN)
     fallback: str = Field("en", pattern=LANG_PATTERN)
 
 

@@ -484,7 +484,8 @@ enabled = false
 ```
 
 Use `jarvis config set analytics.enabled true` to enable sharing or `false` to
-disable it, then restart the server and reload the frontend. This setting is
+disable it, then restart the server and reload the frontend. Sending also needs
+the `analytics` extra (`uv sync --extra analytics`). This setting is
 independent of local telemetry and leaderboard participation. See
 [Telemetry](../telemetry.md) for the event catalog and sharing details.
 

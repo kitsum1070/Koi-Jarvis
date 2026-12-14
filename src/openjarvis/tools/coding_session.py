@@ -27,8 +27,8 @@ from typing import Any, Callable, Optional
 
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
-from openjarvis.tools import _desktop_process as proc_util
-from openjarvis.tools import _windows
+from openjarvis.platform import processes as proc_util
+from openjarvis.platform import windows as win
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 
 logger = logging.getLogger(__name__)
@@ -37,7 +37,6 @@ TOOL_NAME = "start_coding_session"
 MODELS = ("opus", "sonnet", "haiku", "fable")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _MAX_TASK = 4000
-_CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 
 _HEADER = (
     "(This request was sent from Jarvis, the user's desktop assistant, by "
@@ -51,9 +50,9 @@ class SessionError(RuntimeError):
 
 def _settings() -> tuple[dict[str, Any], list[str]]:
     try:
-        from openjarvis.voiceclip.config import _read_toml, config_file
+        from openjarvis.core.user_config import read_config
 
-        data = _read_toml(config_file())
+        data = read_config()
     except Exception:  # noqa: BLE001
         data = {}
     section = (data.get("tools") or {}).get("coding_session") or {}
@@ -193,7 +192,7 @@ def _launch(args: list[str], folder: Path) -> int:
             args,
             cwd=str(folder),
             env=env,
-            creationflags=flags | _CREATE_BREAKAWAY_FROM_JOB,
+            creationflags=flags | win.CREATE_BREAKAWAY_FROM_JOB,
             close_fds=True,
         )
     except OSError:
@@ -214,11 +213,9 @@ class SessionStarter:
     ) -> None:
         self._launcher = launcher or _launch
         self._raiser = raiser or (
-            lambda before: _windows.raise_new_window(
-                before, wait=10.0, title_hint="claude"
-            )
+            lambda before: win.raise_new_window(before, wait=10.0, title_hint="claude")
         )
-        self._windows = windows or _windows.visible_windows
+        self._windows = windows or win.visible_windows
         self._settings = settings
 
     def start(

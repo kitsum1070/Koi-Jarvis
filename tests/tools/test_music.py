@@ -1,4 +1,4 @@
-"""Tests for the background music tools.
+"""Tests for the background music player and tools.
 
 No test starts yt-dlp or ffplay: the module's ``subprocess`` is replaced by a
 fake and executable lookup is stubbed, so nothing can play audio.
@@ -12,8 +12,9 @@ from types import SimpleNamespace
 import pytest
 
 from openjarvis.core.types import ToolCall
+from openjarvis.media import music_player
+from openjarvis.platform import processes as proc_util
 from openjarvis.security.capabilities import DEFAULT_TOOL_CAPABILITIES
-from openjarvis.tools import _desktop_process as proc_util
 from openjarvis.tools import music
 from openjarvis.tools._stubs import ToolExecutor
 
@@ -67,8 +68,8 @@ class _FakeSubprocess:
 @pytest.fixture
 def fake(monkeypatch):
     fake = _FakeSubprocess()
-    monkeypatch.setattr(music, "subprocess", fake)
-    monkeypatch.setattr(music, "resolve_exe", lambda name: f"C:/fake/{name}.exe")
+    monkeypatch.setattr(music_player, "subprocess", fake)
+    monkeypatch.setattr(music_player, "resolve_exe", lambda name: f"C:/fake/{name}.exe")
     monkeypatch.setattr(proc_util, "bind_to_this_process", lambda pid: True)
     monkeypatch.setattr(proc_util, "process_create_time", lambda pid: 123.0)
     monkeypatch.setattr(
@@ -92,37 +93,37 @@ def fake(monkeypatch):
 
 @pytest.fixture
 def player(tmp_path, fake):
-    return music.MusicPlayer(state_dir=tmp_path)
+    return music_player.MusicPlayer(state_dir=tmp_path)
 
 
 def test_ytdlp_args_search_and_url():
-    assert music.build_ytdlp_args(" rainy jazz ")[-1] == "ytsearch1:rainy jazz"
+    assert music_player.build_ytdlp_args(" rainy jazz ")[-1] == "ytsearch1:rainy jazz"
     url = "https://www.youtube.com/watch?v=abc"
-    assert music.build_ytdlp_args(url)[-1] == url
-    assert "--no-playlist" in music.build_ytdlp_args("x")
+    assert music_player.build_ytdlp_args(url)[-1] == url
+    assert "--no-playlist" in music_player.build_ytdlp_args("x")
 
 
 def test_parse_ytdlp_output_finds_title_and_url():
-    title, url = music.parse_ytdlp_output("Song\r\nhttps://a/b\n")
+    title, url = music_player.parse_ytdlp_output("Song\r\nhttps://a/b\n")
     assert (title, url) == ("Song", "https://a/b")
-    assert music.parse_ytdlp_output("https://a/b")[0] == "Unknown track"
+    assert music_player.parse_ytdlp_output("https://a/b")[0] == "Unknown track"
     with pytest.raises(RuntimeError):
-        music.parse_ytdlp_output("just a title")
+        music_player.parse_ytdlp_output("just a title")
 
 
 def test_ffplay_args_clamp_volume_and_seek():
-    args = music.build_ffplay_args("https://a", 150)
+    args = music_player.build_ffplay_args("https://a", 150)
     assert args[:2] == ["-nodisp", "-autoexit"]
     assert args[args.index("-volume") + 1] == "100"
     assert "-ss" not in args
-    seek = music.build_ffplay_args("https://a", -5, 42.7)
+    seek = music_player.build_ffplay_args("https://a", -5, 42.7)
     assert seek[seek.index("-ss") + 1] == "42"
     assert seek[seek.index("-volume") + 1] == "0"
 
 
 def test_clamp_volume_rejects_text():
     with pytest.raises(ValueError):
-        music.clamp_volume("loud")
+        music_player.clamp_volume("loud")
 
 
 def test_play_uses_hidden_processes_and_records_state(player, fake):
@@ -130,7 +131,7 @@ def test_play_uses_hidden_processes_and_records_state(player, fake):
     assert record["title"] == "Rainy Jazz"
     ((args, kwargs),) = fake.run_calls
     assert args[0] == "C:/fake/yt-dlp.exe"
-    assert kwargs["timeout"] == music._YTDLP_TIMEOUT
+    assert kwargs["timeout"] == music_player.YTDLP_TIMEOUT
     assert kwargs["creationflags"] == proc_util.hidden_flags()
     child = fake.children[0]
     assert child.args[0] == "C:/fake/ffplay.exe"
@@ -139,7 +140,7 @@ def test_play_uses_hidden_processes_and_records_state(player, fake):
     saved = player._record.read()
     assert saved["pid"] == child.pid
     assert saved["query"] == "rainy jazz"
-    assert saved["volume"] == music.DEFAULT_VOLUME
+    assert saved["volume"] == music_player.DEFAULT_VOLUME
 
 
 def test_play_empty_query_uses_saved_default(player, fake):
@@ -160,11 +161,11 @@ def test_only_one_player_at_a_time(player, fake):
 
 
 def test_stop_reaches_player_started_by_another_process(tmp_path, fake):
-    other = music.MusicPlayer(state_dir=tmp_path)
+    other = music_player.MusicPlayer(state_dir=tmp_path)
     other.play("one")
     pid = fake.children[0].pid
     fake.alive.add(pid)
-    this = music.MusicPlayer(state_dir=tmp_path)
+    this = music_player.MusicPlayer(state_dir=tmp_path)
     assert this.stop() is True
     assert pid not in fake.alive
     assert this._record.read() is None
@@ -181,10 +182,10 @@ def test_stale_record_is_cleared(player, fake):
 
 
 def test_set_volume_restarts_current_track_at_same_point(player, fake, monkeypatch):
-    monkeypatch.setattr(music, "_now", lambda: 1000.0)
+    monkeypatch.setattr(music_player, "_now", lambda: 1000.0)
     player.play("one")
     fake.alive.add(fake.children[0].pid)
-    monkeypatch.setattr(music, "_now", lambda: 1030.0)
+    monkeypatch.setattr(music_player, "_now", lambda: 1030.0)
     level, record = player.set_volume(20)
     assert level == 20
     assert record is not None
@@ -223,15 +224,15 @@ def test_resolve_exe_env_override(tmp_path, monkeypatch):
     exe = tmp_path / "ffplay.exe"
     exe.write_text("")
     monkeypatch.setenv("OPENJARVIS_FFPLAY", str(exe))
-    assert music.resolve_exe("ffplay") == str(exe)
+    assert music_player.resolve_exe("ffplay") == str(exe)
 
 
 def test_resolve_exe_missing_gives_hint(monkeypatch):
     monkeypatch.delenv("OPENJARVIS_YTDLP", raising=False)
-    monkeypatch.setattr(music.shutil, "which", lambda name: None)
-    monkeypatch.setattr(music, "_known_locations", lambda name: [])
+    monkeypatch.setattr(music_player.shutil, "which", lambda name: None)
+    monkeypatch.setattr(music_player, "_known_locations", lambda name: [])
     with pytest.raises(FileNotFoundError, match="pip install yt-dlp"):
-        music.resolve_exe("yt-dlp")
+        music_player.resolve_exe("yt-dlp")
 
 
 def test_tools_through_executor(player, fake):
@@ -262,7 +263,7 @@ def test_play_tool_reports_missing_program(player, monkeypatch):
     def missing(name):
         raise FileNotFoundError(f"{name} was not found.")
 
-    monkeypatch.setattr(music, "resolve_exe", missing)
+    monkeypatch.setattr(music_player, "resolve_exe", missing)
     result = music.PlayMusicTool(player=player).execute(query="x")
     assert result.success is False
     assert "yt-dlp was not found" in result.content

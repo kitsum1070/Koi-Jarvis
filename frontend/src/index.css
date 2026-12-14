@@ -19,32 +19,32 @@
     --color-border-subtle: rgba(0, 0, 0, 0.04);
 
     --color-text: #09090b;
-    --color-text-secondary: #71717a;
-    --color-text-tertiary: #a1a1aa;
+    --color-text-secondary: #57575f;
+    --color-text-tertiary: #6e6e76;
     --color-text-inverse: #fafafa;
 
-    --color-accent: #0891b2;
-    --color-accent-hover: #0e7490;
+    --color-accent: #0e7490;
+    --color-accent-hover: #155e75;
     --color-accent-subtle: rgba(8, 145, 178, 0.08);
     --color-accent-glow: rgba(8, 145, 178, 0.25);
 
     --color-accent-amber: #f59e0b;
     --color-accent-amber-hover: #d97706;
     --color-accent-amber-subtle: rgba(245, 158, 11, 0.1);
-    --color-accent-purple: #8b5cf6;
-    --color-accent-purple-hover: #7c3aed;
+    --color-accent-purple: #7c3aed;
+    --color-accent-purple-hover: #6d28d9;
     --color-accent-purple-subtle: rgba(139, 92, 246, 0.1);
     --color-accent-blue-subtle: rgba(8, 145, 178, 0.08);
 
-    --color-success: #16a34a;
-    --color-warning: #ca8a04;
-    --color-error: #dc2626;
+    --color-success: #166534;
+    --color-warning: #b45309;
+    --color-error: #b91c1c;
 
     --color-code-bg: #f4f4f5;
     --color-input-bg: #ffffff;
     --color-input-border: #d4d4d8;
 
-    --color-user-bubble: #0891b2;
+    --color-user-bubble: #0e7490;
     --color-user-bubble-text: #ffffff;
     --color-on-accent: #ffffff;
     --color-disabled-bg: #e4e4e7;
@@ -78,8 +78,8 @@
     --color-border-subtle: rgba(255, 255, 255, 0.05);
 
     --color-text: #ededef;
-    --color-text-secondary: #8d8d93;
-    --color-text-tertiary: #5c5c63;
+    --color-text-secondary: #a1a1aa;
+    --color-text-tertiary: #85858c;
     --color-text-inverse: #0a0a0b;
 
     --color-accent: #22d3ee;
@@ -126,8 +126,8 @@
       --color-border-subtle: rgba(255, 255, 255, 0.05);
 
       --color-text: #ededef;
-      --color-text-secondary: #8d8d93;
-      --color-text-tertiary: #5c5c63;
+      --color-text-secondary: #a1a1aa;
+      --color-text-tertiary: #85858c;
       --color-text-inverse: #0a0a0b;
 
       --color-accent: #22d3ee;
@@ -585,12 +585,12 @@
   }
 
   /* HUD panel header — static hairline (no animation) */
-  .hud-panel > h3,
+  .hud-panel > h2,
   .hud-panel-head {
     position: relative;
   }
 
-  .hud-panel > h3::after,
+  .hud-panel > h2::after,
   .hud-panel-head::after {
     content: '';
     position: absolute;
@@ -608,7 +608,7 @@
     .hud-scan-beam::before,
     .hud-heartbeat,
     .hud-caret,
-    .hud-panel > h3::after,
+    .hud-panel > h2::after,
     .hud-panel-head::after {
       animation: none !important;
     }

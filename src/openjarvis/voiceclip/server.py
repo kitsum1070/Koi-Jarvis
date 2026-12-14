@@ -31,6 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Protocol
 
+from openjarvis.platform.windows import listening_pids, process_command_line
 from openjarvis.voiceclip import PAGE_DIR
 from openjarvis.voiceclip.chat import ChatError, ChatHub, ClaudeLauncher, Target
 from openjarvis.voiceclip.cleanup import (
@@ -645,32 +646,6 @@ def server_context(paths: DataPaths) -> ssl.SSLContext:
 # ---- port conflicts ----
 
 
-def port_listeners(port: int) -> set[int]:
-    """PIDs of processes listening on the TCP port (parsed from netstat)."""
-    out = subprocess.run(
-        ["netstat", "-ano", "-p", "tcp"], capture_output=True, text=True
-    ).stdout
-    pids = set()
-    for line in out.splitlines():
-        parts = line.split()
-        if (
-            len(parts) >= 5
-            and parts[0] == "TCP"
-            and parts[1].endswith(f":{port}")
-            and parts[3] == "LISTENING"
-        ):
-            pids.add(int(parts[4]))
-    return pids
-
-
-def process_cmdline(pid: int) -> str:
-    ps = f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"
-    r = subprocess.run(
-        ["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True
-    )
-    return r.stdout.strip() or f"PID {pid}"
-
-
 def is_stale_voiceclip(cmdline: str) -> bool:
     """A previous ``jarvis voiceclip`` (not some other program) holds the port."""
     low = cmdline.lower()
@@ -688,7 +663,10 @@ def bind_server(cfg: VoiceClipConfig, app: VoiceClipApp) -> VoiceClipServer | No
             pass
         if sys.platform != "win32":
             break
-        holders = {pid: process_cmdline(pid) for pid in port_listeners(port)}
+        holders = {
+            pid: process_command_line(pid) or f"PID {pid}"
+            for pid in listening_pids(port)
+        }
         if not holders:
             time.sleep(0.5)
             continue

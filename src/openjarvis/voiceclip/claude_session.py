@@ -18,11 +18,12 @@ import json
 import logging
 import os
 import subprocess
-import sys
 import threading
 from collections import deque
 from pathlib import Path
 from typing import Any, Callable
+
+from openjarvis.platform.windows import hidden_flags
 
 logger = logging.getLogger(__name__)
 
@@ -110,9 +111,7 @@ class ClaudeSession:
     # ---- life cycle ----
 
     def start(self) -> None:
-        flags = (
-            getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
-        )
+        flags = hidden_flags()
         self._proc = self._popen(
             [self.node, "chat.mjs"],
             cwd=str(self.runner_dir),

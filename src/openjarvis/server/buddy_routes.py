@@ -22,18 +22,11 @@ from typing import Any, Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from openjarvis.server import client_contract
+
 logger = logging.getLogger(__name__)
 
-BUDDY_TOOLS = frozenset(
-    {
-        "add_url_to_startpage",
-        "play_background_music",
-        "set_music_volume",
-        "start_voice_clip",
-        "stop_music",
-        "stop_voice_clip",
-    }
-)
+BUDDY_TOOLS = frozenset(client_contract.BUDDY_TOOLS)
 
 router = APIRouter(prefix="/v1/buddy", tags=["desktop-buddy"])
 
@@ -137,7 +130,7 @@ async def run_tool(tool_name: str, body: ToolRun, request: Request):
 
 @router.get("/music")
 async def music_status():
-    from openjarvis.tools.music import get_player
+    from openjarvis.media.music_player import get_player
 
     player = get_player()
     current = await asyncio.to_thread(player.now_playing)
@@ -153,7 +146,7 @@ async def music_status():
 @router.post("/music/stop")
 async def music_stop(request: Request):
     _require_json(request)
-    from openjarvis.tools.music import get_player
+    from openjarvis.media.music_player import get_player
 
     stopped = await asyncio.to_thread(get_player().stop)
     return {"stopped": stopped}
@@ -162,7 +155,7 @@ async def music_stop(request: Request):
 @router.post("/music/settings")
 async def music_settings(body: MusicSettings, request: Request):
     _require_json(request)
-    from openjarvis.tools.music import get_player
+    from openjarvis.media.music_player import get_player
 
     player = get_player()
     try:

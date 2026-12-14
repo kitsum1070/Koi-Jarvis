@@ -1,0 +1,33 @@
+{
+  "type": "snapshot",
+  "v": 1,
+  "show": true,
+  "fullscreen": false,
+  "available": true,
+  "track": {
+    "key": "8be4fe36b32d",
+    "title": "Quiet Lantern",
+    "artist": "The Test Fixtures",
+    "durationMs": 200000,
+    "player": "Spotify",
+    "source": "windows",
+    "album": "Night Fixtures",
+    "cover": "c0ffee",
+    "site": "open.spotify.com"
+  },
+  "playback": { "status": "playing", "positionMs": 10254, "rate": 1.0, "seq": 3 },
+  "lyrics": {
+    "status": "synced",
+    "lines": [
+      { "startMs": 1000, "endMs": 4000, "text": "one" },
+      { "startMs": 4000, "endMs": 7000, "text": "two" },
+      { "startMs": 7000, "endMs": 15000, "text": "three" }
+    ],
+    "lang": "en",
+    "offsetMs": -250,
+    "songOffsetMs": 120,
+    "provider": "lrclib",
+    "hasPlain": true,
+    "hidden": false
+  }
+}

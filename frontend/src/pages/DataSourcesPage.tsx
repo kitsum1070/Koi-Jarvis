@@ -2025,7 +2025,7 @@ function MemorySection() {
               <Brain size={18} style={{ color: 'var(--color-accent-purple)' }} />
             </div>
             <div className="min-w-0">
-              <h3 className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>Memory</h3>
+              <h2 className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>Memory</h2>
               {statsError ? (
                 <div className="mt-0.5">
                   <p role="alert" className="text-xs break-words" style={{ color: 'var(--color-error)' }}>{statsError}</p>
@@ -2073,7 +2073,7 @@ function MemorySection() {
       >
         <div className="flex items-center gap-2 mb-3">
           <Search size={14} style={{ color: 'var(--color-accent-purple)' }} />
-          <h3 className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>Search Memory</h3>
+          <h2 className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>Search Memory</h2>
         </div>
         <div className="flex gap-2">
           <div className="flex-1 relative">
@@ -2162,7 +2162,7 @@ function MemorySection() {
         >
           <div className="flex items-center gap-2 mb-3">
             <FolderOpen size={14} style={{ color: 'var(--color-accent-purple)' }} />
-            <h3 className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>Index Folder</h3>
+            <h2 className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>Index Folder</h2>
           </div>
           <div className="flex gap-2 mb-2">
             <input
@@ -2205,7 +2205,7 @@ function MemorySection() {
         >
           <div className="flex items-center gap-2 mb-3">
             <FileText size={14} style={{ color: 'var(--color-accent-purple)' }} />
-            <h3 className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>Store Text</h3>
+            <h2 className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>Store Text</h2>
           </div>
           <textarea
             value={storeContent}

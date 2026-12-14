@@ -8,6 +8,8 @@ speech bubble.
 
 A reminder is marked done only once its notification was shown. If showing
 it fails, it stays pending and is tried again after ``retry_delay`` seconds.
+Other systems have no notification to show, so there the ``reminder_due``
+event is the whole delivery.
 
 Reminders that came due while Jarvis was closed are shown when it starts,
 marked with the time they were due, unless they are more than
@@ -23,6 +25,7 @@ import time
 from datetime import datetime
 from typing import Any, Callable, Optional
 
+from openjarvis.platform.windows import IS_WINDOWS
 from openjarvis.reminders.store import DONE, MISSED, Reminder, ReminderStore, get_store
 
 logger = logging.getLogger(__name__)
@@ -44,9 +47,9 @@ def retry_delay(attempts: int) -> float:
 def reminder_sound_on() -> bool:
     """``[reminders] sound`` in config.toml (default on), read at each reminder."""
     try:
-        from openjarvis.voiceclip.config import _read_toml, config_file
+        from openjarvis.core.user_config import config_section
 
-        section = _read_toml(config_file()).get("reminders") or {}
+        section = config_section("reminders")
     except Exception:  # noqa: BLE001 - a broken config must not stop reminders
         return True
     return section.get("sound", True) is not False
@@ -62,6 +65,10 @@ def _default_notifier(reminder: Reminder, footer: str) -> None:
         tag=f"r{reminder.id}",
         silent=not reminder_sound_on(),
     )
+
+
+def _event_only(reminder: Reminder, footer: str) -> None:
+    """No notification off Windows; the buddy event carries the reminder."""
 
 
 def due_footer(reminder: Reminder, now: float) -> str:
@@ -87,7 +94,7 @@ class ReminderService:
         clock: Callable[[], float] = time.time,
     ) -> None:
         self._store = store
-        self._notifier = notifier or _default_notifier
+        self._notifier = notifier or (_default_notifier if IS_WINDOWS else _event_only)
         self._bus = bus
         self._clock = clock
         self._wake = threading.Event()

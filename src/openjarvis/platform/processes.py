@@ -1,10 +1,11 @@
-"""Process helpers for desktop tools that launch long-running local programs.
+"""Helpers for programs that outlive the call that started them.
 
-The music and Voice Clip tools start programs that outlive a single tool
-call. These helpers keep that safe on Windows: hidden or separate console
-windows, a Job Object that ends children when Jarvis exits, a small JSON
-record so any Jarvis process can find and stop what another one started,
-and process checks that never kill an unrelated program that reused a PID.
+The music and Voice Clip tools and the media reader start programs that
+outlive a single tool call. These helpers keep that safe on Windows: a Job
+Object that ends children when Jarvis exits, a small JSON record so any
+Jarvis process can find and stop what another one started, and process
+checks that never kill an unrelated program that reused a PID. The creation
+flags come from :mod:`openjarvis.platform.windows`.
 """
 
 from __future__ import annotations
@@ -14,27 +15,22 @@ import logging
 import os
 import socket
 import subprocess
-import sys
 import threading
 from pathlib import Path
 from typing import Any, Optional
 
+from openjarvis.platform.windows import (
+    CREATE_NEW_CONSOLE,
+    CREATE_NEW_PROCESS_GROUP,
+    CREATE_NO_WINDOW,
+    IS_WINDOWS,
+    hidden_flags,
+)
+
 logger = logging.getLogger(__name__)
-
-IS_WINDOWS = sys.platform == "win32"
-
-# subprocess creation flags (Windows only; zero elsewhere).
-CREATE_NO_WINDOW = 0x08000000 if IS_WINDOWS else 0
-CREATE_NEW_CONSOLE = 0x00000010 if IS_WINDOWS else 0
-CREATE_NEW_PROCESS_GROUP = 0x00000200 if IS_WINDOWS else 0
 
 # A recorded start time may differ from psutil's by rounding.
 _CREATE_TIME_TOLERANCE = 2.0
-
-
-def hidden_flags() -> int:
-    """Creation flags for a background program with no console window."""
-    return CREATE_NO_WINDOW
 
 
 def port_open(port: int, host: str = "127.0.0.1", timeout: float = 0.5) -> bool:

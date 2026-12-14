@@ -76,7 +76,7 @@ describe('sidebar shortcut hints', () => {
     expect(html).toContain('aria-label="New chat"');
     expect(html).toContain('aria-label="Keyboard shortcuts"');
     expect(html).toContain('aria-label="Search chats"');
-    expect(html).toContain('aria-label="qwen3.5:4b, choose a model"');
+    expect(html).toMatch(/qwen3\.5:4b<\/span><\/div><span class="sr-only">, choose a model<\/span>/);
   });
 
   it('hides the badges, tooltips and aria-keyshortcuts when shortcuts are off', () => {

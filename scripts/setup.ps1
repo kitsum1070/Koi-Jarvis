@@ -45,6 +45,7 @@ $DashboardNpm = 'npm@11.19.0'
 $MinimumNode = [version]'22.22'
 $OllamaUrl = 'http://127.0.0.1:11434/api/version'
 $Vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+$FilesInUseHint = 'If a file was in use, stop Jarvis (Quit Jarvis in the buddy''s tray menu) and run this script again.'
 
 function Write-Step([string]$Text) {
     Write-Host ''
@@ -58,7 +59,7 @@ function Stop-Setup([string]$Text) {
 }
 
 # Runs a program and stops the setup when it fails.
-function Invoke-Native([string]$FilePath, [string[]]$Arguments, [string]$WorkingDirectory = $Repo) {
+function Invoke-Native([string]$FilePath, [string[]]$Arguments, [string]$WorkingDirectory = $Repo, [string]$Hint = '') {
     Push-Location $WorkingDirectory
     try {
         & $FilePath @Arguments
@@ -67,7 +68,9 @@ function Invoke-Native([string]$FilePath, [string[]]$Arguments, [string]$Working
         Pop-Location
     }
     if ($code -ne 0) {
-        Stop-Setup "'$FilePath $($Arguments -join ' ')' failed with exit code $code."
+        $message = "'$FilePath $($Arguments -join ' ')' failed with exit code $code."
+        if ($Hint) { $message += " $Hint" }
+        Stop-Setup $message
     }
 }
 
@@ -114,7 +117,7 @@ function Install-NodePackages([string]$Folder, [string[]]$Npm) {
     if (-not (Test-Path (Join-Path $Folder 'node_modules'))) { $verb = 'ci' }
     $program = $Npm[0]
     $arguments = @($Npm | Select-Object -Skip 1) + @($verb, '--no-audit', '--no-fund')
-    Invoke-Native $program $arguments $Folder
+    Invoke-Native $program $arguments $Folder $FilesInUseHint
 }
 
 Write-Step 'Checking what is installed'
@@ -152,9 +155,9 @@ Write-Host 'Everything needed is installed.'
 Write-Step 'Installing the Python packages into .venv'
 # --inexact keeps extras that were added by hand on an earlier run.
 # desktop-native builds the Rust extension, which takes a few minutes the first time.
-$sync = @('sync', '--inexact', '--group', 'desktop-native', '--extra', 'desktop', '--extra', 'lyrics', '--extra', 'voiceclip')
+$sync = @('sync', '--inexact', '--group', 'desktop-native', '--extra', 'desktop', '--extra', 'lyrics', '--extra', 'voiceclip', '--extra', 'channel-telegram')
 foreach ($extra in $Extras) { $sync += @('--extra', $extra) }
-Invoke-Native 'uv' $sync
+Invoke-Native 'uv' $sync $Repo $FilesInUseHint
 
 # npm.cmd and npx.cmd, not the .ps1 versions: those re-read the calling line
 # and get the variable names instead of the arguments.
@@ -164,7 +167,7 @@ Install-NodePackages (Join-Path $Repo 'frontend') @('npx.cmd', '-y', $DashboardN
 Write-Step 'Installing and building the desktop buddy'
 $buddy = Join-Path $Repo 'apps\desktop-buddy'
 Install-NodePackages $buddy @('npm.cmd')
-Invoke-Native 'npm.cmd' @('run', 'build') $buddy
+Invoke-Native 'npm.cmd' @('run', 'build') $buddy $FilesInUseHint
 
 if (-not $SkipModel) {
     Write-Step "Downloading $Model"

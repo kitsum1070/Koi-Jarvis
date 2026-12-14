@@ -111,9 +111,9 @@ class TelegramChannel(BaseChannel):
                 listener.start()
                 logger.info("Telegram channel connected (long polling)")
             except ImportError:
-                # python-telegram-bot not installed — send-only mode
-                logger.info(
-                    "python-telegram-bot not installed; send-only mode",
+                logger.warning(
+                    "python-telegram-bot not installed, so Telegram can send but "
+                    "not receive. Install with: uv sync --extra channel-telegram",
                 )
                 self._status = ChannelStatus.CONNECTED
             except Exception:

@@ -1,0 +1,98 @@
+{
+  "wsAuthProtocol": "openjarvis.auth.v1",
+  "buddyTools": [
+    "play_background_music",
+    "stop_music",
+    "set_music_volume",
+    "start_voice_clip",
+    "stop_voice_clip",
+    "add_url_to_startpage"
+  ],
+  "translate": {
+    "defaultTarget": "zh-HK",
+    "maxLookupChars": 600,
+    "maxTextChars": 20000,
+    "languages": [
+      {
+        "code": "zh-HK",
+        "name": "Chinese (Hong Kong)"
+      },
+      {
+        "code": "yue",
+        "name": "Cantonese (spoken)"
+      },
+      {
+        "code": "zh-TW",
+        "name": "Chinese (Taiwan)"
+      },
+      {
+        "code": "zh-CN",
+        "name": "Chinese (Simplified)"
+      },
+      {
+        "code": "en",
+        "name": "English"
+      },
+      {
+        "code": "ja",
+        "name": "Japanese"
+      },
+      {
+        "code": "ko",
+        "name": "Korean"
+      },
+      {
+        "code": "fr",
+        "name": "French"
+      },
+      {
+        "code": "de",
+        "name": "German"
+      },
+      {
+        "code": "es",
+        "name": "Spanish"
+      },
+      {
+        "code": "it",
+        "name": "Italian"
+      },
+      {
+        "code": "pt",
+        "name": "Portuguese"
+      },
+      {
+        "code": "ru",
+        "name": "Russian"
+      },
+      {
+        "code": "ar",
+        "name": "Arabic"
+      },
+      {
+        "code": "hi",
+        "name": "Hindi"
+      },
+      {
+        "code": "th",
+        "name": "Thai"
+      },
+      {
+        "code": "vi",
+        "name": "Vietnamese"
+      },
+      {
+        "code": "id",
+        "name": "Indonesian"
+      },
+      {
+        "code": "ms",
+        "name": "Malay"
+      },
+      {
+        "code": "tl",
+        "name": "Filipino"
+      }
+    ]
+  }
+}

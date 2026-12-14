@@ -18,13 +18,13 @@ The OpenJarvis evaluation framework (`openjarvis.evals`) measures model **correc
 
 ## Installation
 
-The evaluation framework is part of the main `openjarvis` package — no separate install or extra is required. The standard dev setup is enough:
+The evaluation framework is part of the main `openjarvis` package. Benchmarks that download data from the HuggingFace Hub need the `evals` extra, which installs `datasets`:
 
 ```bash
-uv sync --extra dev
+uv sync --extra dev --extra evals
 ```
 
-The framework's core dependencies (`click`, `datasets`, `rich`) are base dependencies of `openjarvis`. Two optional extras enable experiment tracking integrations:
+Two optional extras enable experiment tracking integrations:
 
 ```bash
 uv sync --extra dev --extra eval-wandb     # Weights & Biases run tracking

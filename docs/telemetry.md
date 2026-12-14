@@ -57,7 +57,7 @@ feature names.
 
 The canonical, authoritative list with every property name and its
 type validator lives in
-[`src/openjarvis/analytics/events.py`](../src/openjarvis/analytics/events.py).
+`src/openjarvis/analytics/events.py`.
 That file is the only place new events can be added; PR review is
 the gate.
 
@@ -82,11 +82,11 @@ Backend events use a property allowlist and value-level redaction:
 
 Two independent filters run before backend event properties are sent:
 
-1. [`src/openjarvis/analytics/redaction.py`](../src/openjarvis/analytics/redaction.py): value-level pattern matching (20+ regexes for PII).
-2. [`src/openjarvis/analytics/events.py`](../src/openjarvis/analytics/events.py): structural allowlist (event name + property name + type validator).
+1. `src/openjarvis/analytics/redaction.py`: value-level pattern matching (20+ regexes for PII).
+2. `src/openjarvis/analytics/events.py`: structural allowlist (event name + property name + type validator).
 
 Any failure at either layer → the event or property is silently
-dropped. Tests covering the patterns: [`tests/analytics/test_redaction.py`](../tests/analytics/test_redaction.py).
+dropped. Tests covering the patterns: `tests/analytics/test_redaction.py`.
 
 The web app sends no events of its own.
 
@@ -120,6 +120,6 @@ previous UUID remain on the receiving service until deleted there.
 
 - Local telemetry (FLOPs, energy, latency stored in
   `~/.openjarvis/telemetry.db`) is a **separate** subsystem documented
-  in [`src/openjarvis/telemetry/`](../src/openjarvis/telemetry/). It
+  in `src/openjarvis/telemetry/`. It
   never leaves the machine and is controlled by `[telemetry]` (not
   `[analytics]`) in `config.toml`.

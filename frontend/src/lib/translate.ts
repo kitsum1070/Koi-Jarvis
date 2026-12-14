@@ -1,4 +1,5 @@
 import { apiFetch } from './api';
+import contract from './client-contract.json';
 
 /**
  * Word lookup and reply translation through the server's /v1/translate
@@ -12,30 +13,9 @@ export interface TranslateLanguage {
 }
 
 /** Languages offered for translation, in the order the pickers show them. */
-export const TRANSLATE_LANGUAGES: readonly TranslateLanguage[] = [
-  { code: 'zh-HK', name: 'Chinese (Hong Kong)' },
-  { code: 'yue', name: 'Cantonese (spoken)' },
-  { code: 'zh-TW', name: 'Chinese (Taiwan)' },
-  { code: 'zh-CN', name: 'Chinese (Simplified)' },
-  { code: 'en', name: 'English' },
-  { code: 'ja', name: 'Japanese' },
-  { code: 'ko', name: 'Korean' },
-  { code: 'fr', name: 'French' },
-  { code: 'de', name: 'German' },
-  { code: 'es', name: 'Spanish' },
-  { code: 'it', name: 'Italian' },
-  { code: 'pt', name: 'Portuguese' },
-  { code: 'ru', name: 'Russian' },
-  { code: 'ar', name: 'Arabic' },
-  { code: 'hi', name: 'Hindi' },
-  { code: 'th', name: 'Thai' },
-  { code: 'vi', name: 'Vietnamese' },
-  { code: 'id', name: 'Indonesian' },
-  { code: 'ms', name: 'Malay' },
-  { code: 'tl', name: 'Filipino' },
-];
+export const TRANSLATE_LANGUAGES: readonly TranslateLanguage[] = contract.translate.languages;
 
-export const DEFAULT_TRANSLATE_TARGET = 'zh-HK';
+export const DEFAULT_TRANSLATE_TARGET: string = contract.translate.defaultTarget;
 
 /** Name of a language code for people, e.g. "Chinese (Traditional)". */
 export function languageName(code: string): string {
@@ -80,8 +60,8 @@ export interface TextResult {
 }
 
 /** Longest text the lookup route takes; longer picks are translated as text. */
-export const MAX_LOOKUP_CHARS = 600;
-export const MAX_TEXT_CHARS = 20_000;
+export const MAX_LOOKUP_CHARS: number = contract.translate.maxLookupChars;
+export const MAX_TEXT_CHARS: number = contract.translate.maxTextChars;
 
 const cache = new Map<string, Promise<unknown>>();
 const CACHE_MAX = 200;

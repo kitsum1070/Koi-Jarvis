@@ -14,14 +14,9 @@ from typing import Optional
 import click
 from rich.console import Console
 
-BUDDY_TOOLS = (
-    "play_background_music",
-    "stop_music",
-    "set_music_volume",
-    "start_voice_clip",
-    "stop_voice_clip",
-    "add_url_to_startpage",
-)
+from openjarvis.cli._build_freshness import build_is_stale
+from openjarvis.server.client_contract import BUDDY_TOOLS
+
 _SERVER_WAIT_SECONDS = 120
 
 
@@ -129,6 +124,29 @@ def electron_binary(folder: Path) -> Optional[Path]:
     return binary if relative and binary.is_file() else None
 
 
+def build_is_outdated(folder: Path) -> bool:
+    """True when the buddy's source or packages changed after its last build."""
+    out = folder / "out"
+    outputs = [
+        out / "main" / "index.js",
+        out / "preload" / "index.js",
+        out / "renderer" / "index.html",
+    ]
+    extra = [folder / "package-lock.json", folder / "electron.vite.config.ts"]
+    return build_is_stale(outputs, folder / "src", [p for p in extra if p.is_file()])
+
+
+def rebuild_if_outdated(folder: Path, console: Console) -> None:
+    """Rebuild a built buddy whose source is newer, so edits are not ignored."""
+    if not (folder / "out" / "main" / "index.js").is_file():
+        return
+    if not build_is_outdated(folder):
+        return
+    console.print("The buddy changed since its last build. Rebuilding ...")
+    if subprocess.run([_npm(), "run", "build"], cwd=folder).returncode != 0:
+        console.print("[yellow]The build failed; starting the previous build.[/yellow]")
+
+
 def launch_command(folder: Path, dev: bool) -> list[str]:
     """Use a built app when there is one, otherwise the live-reload dev mode.
 
@@ -183,6 +201,7 @@ def buddy(
 
     reach_host, reach_port = _server_address(host, port)
     url = f"http://{reach_host}:{reach_port}"
+    server_started = False
     if no_server:
         # Nothing depends on the answer, and on Windows asking a port that is
         # not open yet takes two seconds before the buddy can start.
@@ -192,6 +211,12 @@ def buddy(
     else:
         console.print(f"Starting Jarvis at {url} ...")
         start_server(reach_host, reach_port)
+        server_started = True
+
+    if not dev:
+        rebuild_if_outdated(folder, console)
+
+    if server_started:
         if wait_for_server(url):
             console.print("[green]Jarvis is ready.[/green]")
         else:
@@ -220,11 +245,10 @@ def enable_tools() -> None:
     """Switch on the buddy's tools for the Jarvis agent (edits config.toml)."""
     import tomlkit
 
-    from openjarvis.core.paths import get_config_path
+    from openjarvis.core.user_config import config_file
 
     console = Console(stderr=True)
-    env_path = os.environ.get("OPENJARVIS_CONFIG")
-    path = Path(env_path).expanduser() if env_path else get_config_path()
+    path = config_file()
     document = (
         tomlkit.parse(path.read_text(encoding="utf-8"))
         if path.exists()

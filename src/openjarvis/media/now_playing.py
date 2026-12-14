@@ -33,6 +33,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Optional, Protocol
 
+from openjarvis.media.players import app_name
+
 logger = logging.getLogger(__name__)
 
 IS_WINDOWS = sys.platform == "win32"
@@ -129,12 +131,7 @@ def is_browser(app_id: str) -> bool:
 def player_name(app_id: str) -> str:
     if app_id == JARVIS_MUSIC_APP:
         return "Jarvis music"
-    try:
-        from openjarvis.tools.media_control import app_name
-
-        return app_name(app_id) or app_id.split("!")[0]
-    except Exception:  # noqa: BLE001 - a name is only for show
-        return app_id
+    return app_name(app_id) or app_id.split("!")[0]
 
 
 # ---------------------------------------------------------------------------
@@ -508,18 +505,11 @@ class PowerShellSource:
     """Fallback: one long lived PowerShell that prints every session as JSON lines."""
 
     def __init__(self, script: Path = _WATCH_SCRIPT) -> None:
-        from openjarvis.tools import _desktop_process as proc_util
+        from openjarvis.platform import processes as proc_util
+        from openjarvis.platform.windows import POWERSHELL
 
         self._proc = subprocess.Popen(
-            [
-                "powershell.exe",
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                str(script),
-            ],
+            [*POWERSHELL, "-File", str(script)],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -556,7 +546,7 @@ class PowerShellSource:
             return list(self._latest or [])
 
     def close(self) -> None:
-        from openjarvis.tools import _desktop_process as proc_util
+        from openjarvis.platform import processes as proc_util
 
         proc_util.stop_popen(self._proc)
 
@@ -620,7 +610,7 @@ class JarvisMusicSource:
             self._read_at = now
             try:
                 if self._player is None:
-                    from openjarvis.tools.music import get_player
+                    from openjarvis.media.music_player import get_player
 
                     self._player = get_player()
                 self._cached = self._player.now_playing()
@@ -734,23 +724,9 @@ def window_titles() -> list[str]:
     """Titles of the visible top level windows."""
     if not IS_WINDOWS:
         return []
-    from ctypes import wintypes
+    from openjarvis.platform.windows import top_windows
 
-    user32 = ctypes.windll.user32
-    titles: list[str] = []
-
-    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    def collect(hwnd: Any, _param: Any) -> bool:
-        if user32.IsWindowVisible(hwnd):
-            n = user32.GetWindowTextLengthW(hwnd)
-            if n:
-                b = ctypes.create_unicode_buffer(n + 1)
-                user32.GetWindowTextW(hwnd, b, n + 1)
-                titles.append(b.value)
-        return True
-
-    user32.EnumWindows(collect, 0)
-    return titles
+    return [w.title for w in top_windows()]
 
 
 def site_from_window_titles(media_title: str, titles: list[str]) -> str:

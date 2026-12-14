@@ -13,10 +13,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Dict, List
 
-try:
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
-    import tomli as tomllib  # type: ignore[no-redef]
+from openjarvis.core.user_config import config_section
 
 VERDICTS = ("Gold", "Silver", "Bronze", "Trash")
 KEPT_VERDICTS = ("Gold", "Silver", "Bronze")
@@ -172,25 +169,9 @@ class IgDigestSettings:
         return out
 
 
-def _config_path() -> Path:
-    env = os.environ.get("OPENJARVIS_CONFIG")
-    if env:
-        return Path(env)
-    from openjarvis.core.paths import get_config_path
-
-    return get_config_path()
-
-
 def load_settings(overrides: Dict[str, Any] | None = None) -> IgDigestSettings:
     """Build settings from ``[igdigest]`` in config.toml plus *overrides*."""
-    raw: Dict[str, Any] = {}
-    path = _config_path()
-    if path.is_file():
-        try:
-            with open(path, "rb") as fh:
-                raw = dict(tomllib.load(fh).get("igdigest", {}) or {})
-        except (OSError, tomllib.TOMLDecodeError):
-            raw = {}
+    raw: Dict[str, Any] = dict(config_section("igdigest"))
     raw.update(overrides or {})
     known = {f.name for f in fields(IgDigestSettings)}
     return IgDigestSettings(**{k: v for k, v in raw.items() if k in known})

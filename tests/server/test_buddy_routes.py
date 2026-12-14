@@ -9,6 +9,7 @@ from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from openjarvis.core.events import EventBus, EventType  # noqa: E402
+from openjarvis.media import music_player  # noqa: E402
 from openjarvis.server import buddy_routes  # noqa: E402
 from openjarvis.tools import music  # noqa: E402
 
@@ -17,7 +18,7 @@ class _FakePlayer:
     def __init__(self):
         self.stopped = 0
         self.volume = 50
-        self.query = music.DEFAULT_QUERY
+        self.query = music_player.DEFAULT_QUERY
 
     def now_playing(self):
         return {"title": "Lofi"}
@@ -42,7 +43,7 @@ class _FakePlayer:
 @pytest.fixture
 def player(monkeypatch):
     fake = _FakePlayer()
-    monkeypatch.setattr(music, "get_player", lambda: fake)
+    monkeypatch.setattr(music_player, "get_player", lambda: fake)
     return fake
 
 
@@ -59,7 +60,7 @@ def test_music_status_and_stop(client, player):
         "playing": True,
         "title": "Lofi",
         "volume": 50,
-        "defaultQuery": music.DEFAULT_QUERY,
+        "defaultQuery": music_player.DEFAULT_QUERY,
     }
     assert client.post("/v1/buddy/music/stop", json={}).json() == {"stopped": True}
     assert player.stopped == 1

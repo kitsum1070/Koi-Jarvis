@@ -21,10 +21,10 @@ export function IgDigestHighlights({ reels, total, failed, onOpenAll, onSelect }
   return (
     <div className="hud-panel p-6">
       <div className="flex items-center justify-between mb-4">
-        <h3 className="hud-label flex items-center gap-2">
+        <h2 className="hud-label flex items-center gap-2">
           <Clapperboard size={12} aria-hidden="true" style={{ color: 'var(--color-accent-amber)' }} />
           Reels to watch
-        </h3>
+        </h2>
         {onOpenAll && (
           <button
             type="button"

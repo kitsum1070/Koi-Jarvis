@@ -127,10 +127,10 @@ export function TraceDebugger() {
   if (error) {
     return (
       <div className="hud-panel p-6">
-        <h3 className="hud-label flex items-center gap-2 mb-4">
+        <h2 className="hud-label flex items-center gap-2 mb-4">
           <GitBranch size={12} style={{ color: 'var(--color-accent)' }} />
           Traces
-        </h3>
+        </h2>
         <div className="h-48 flex items-center justify-center text-sm" style={{ color: 'var(--color-text-tertiary)' }}>
           <span className="hud-mono">{error}</span>
         </div>
@@ -140,10 +140,10 @@ export function TraceDebugger() {
 
   return (
     <div className="hud-panel p-6">
-      <h3 className="hud-label flex items-center gap-2 mb-4">
+      <h2 className="hud-label flex items-center gap-2 mb-4">
         <GitBranch size={12} style={{ color: 'var(--color-accent)' }} />
         Traces
-      </h3>
+      </h2>
 
       {traces.length === 0 ? (
         <div className="h-48 flex items-center justify-center text-sm" style={{ color: 'var(--color-text-tertiary)' }}>

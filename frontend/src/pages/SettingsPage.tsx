@@ -5,6 +5,8 @@ import {
   useRef,
   useId,
   useContext,
+  useLayoutEffect,
+  useMemo,
   createContext,
   cloneElement,
   isValidElement,
@@ -31,6 +33,7 @@ import { useAppStore, type ThemeMode } from '../lib/store';
 import { TRANSLATE_LANGUAGES } from '../lib/translate';
 import {
   checkHealth,
+  fetchModels,
   fetchSpeechHealth,
   fetchTtsHealth,
   getMemoryStats,
@@ -43,21 +46,20 @@ import {
 const CREDENTIAL_STATUS_CHANGED = 'openjarvis-credential-status-changed';
 
 function OllamaModelList() {
-  const [models, setModels] = useState<Array<{ name: string; size: number }>>([]);
+  const [models, setModels] = useState<string[]>([]);
   useEffect(() => {
-    fetch('http://localhost:11434/api/tags')
-      .then(r => r.json())
-      .then(data => setModels((data.models || []).map((m: any) => ({ name: m.name, size: m.size }))))
+    fetchModels()
+      .then(list => setModels(list.filter(m => m.owned_by !== 'litellm').map(m => m.id)))
       .catch(() => setModels([]));
   }, []);
-  if (models.length === 0) return <span className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>No models loaded</span>;
+  if (models.length === 0) return <span className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>No models found</span>;
   return (
     <div className="flex flex-wrap gap-1">
-      {models.map(m => (
-        <span key={m.name} className="flex items-center gap-1 px-2 py-0.5 rounded text-[10px]"
+      {models.map(name => (
+        <span key={name} className="flex items-center gap-1 px-2 py-0.5 rounded text-[10px]"
           style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text)' }}>
           <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--color-success)', display: 'inline-block' }} />
-          {m.name} ({(m.size / 1e9).toFixed(1)} GB)
+          {name}
         </span>
       ))}
     </div>
@@ -124,12 +126,14 @@ function ApiKeyInput({
   };
 
   const row = useContext(SettingRowContext);
+  const claimLabel = row?.claimLabel;
+  useLayoutEffect(() => claimLabel?.(), [claimLabel]);
 
   return (
     <div className="flex items-center gap-2">
       <input
         type="password"
-        aria-labelledby={row?.labelId}
+        id={row?.controlId}
         aria-describedby={row?.descriptionId}
         value={value}
         onChange={e => setValue(e.target.value)}
@@ -158,16 +162,24 @@ function Section({ title, children }: { title: string; children: React.ReactNode
       className="rounded-xl p-5"
       style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}
     >
-      <h3 className="text-sm font-semibold mb-4" style={{ color: 'var(--color-text)' }}>
+      <h2 className="text-sm font-semibold mb-4" style={{ color: 'var(--color-text)' }}>
         {title}
-      </h3>
+      </h2>
       {children}
     </div>
   );
 }
 
-/** Ids of the row's label and description, for the control inside it. */
-const SettingRowContext = createContext<{ labelId?: string; descriptionId?: string } | null>(null);
+/**
+ * Ids of the row's label and description, for the control inside it. A text
+ * field that takes `controlId` calls `claimLabel` so the label points at it.
+ */
+const SettingRowContext = createContext<{
+  labelId?: string;
+  descriptionId?: string;
+  controlId?: string;
+  claimLabel?: () => void;
+} | null>(null);
 
 /** An on/off switch named by the row it sits in, or by `label`. */
 export function Switch({
@@ -222,12 +234,26 @@ const FORM_TAGS = new Set(['input', 'select', 'textarea']);
 function SettingRow({ label, description, children }: { label: string; description?: string; children: React.ReactNode }) {
   const labelId = useId();
   const descriptionId = useId();
-  const ids = { labelId: label ? labelId : undefined, descriptionId: description ? descriptionId : undefined };
+  const controlId = useId();
+  const [claimed, setClaimed] = useState(false);
+  const claimLabel = useCallback(() => setClaimed(true), []);
+  const ids = useMemo(
+    () => ({
+      labelId: label ? labelId : undefined,
+      descriptionId: description ? descriptionId : undefined,
+      controlId: label ? controlId : undefined,
+      claimLabel: label ? claimLabel : undefined,
+    }),
+    [label, description, labelId, descriptionId, controlId, claimLabel],
+  );
   let control = children;
+  let labelFor = claimed ? ids.controlId : undefined;
   if (label && isValidElement<Record<string, unknown>>(children) && typeof children.type === 'string') {
     const named = children.props['aria-label'] || children.props['aria-labelledby'];
     if (!named && FORM_TAGS.has(children.type)) {
-      control = cloneElement(children, { 'aria-labelledby': ids.labelId, 'aria-describedby': ids.descriptionId });
+      const id = (children.props.id as string | undefined) || controlId;
+      control = cloneElement(children, { id, 'aria-describedby': ids.descriptionId });
+      labelFor = id;
     } else if (!named && children.type === 'div') {
       control = cloneElement(children, { role: 'group', 'aria-labelledby': ids.labelId });
     }
@@ -235,7 +261,11 @@ function SettingRow({ label, description, children }: { label: string; descripti
   return (
     <div className="flex items-center justify-between py-3" style={{ borderBottom: '1px solid var(--color-border-subtle)' }}>
       <div className="min-w-0">
-        <div id={ids.labelId} className="text-sm" style={{ color: 'var(--color-text)' }}>{label}</div>
+        {labelFor ? (
+          <label id={ids.labelId} htmlFor={labelFor} className="block text-sm" style={{ color: 'var(--color-text)' }}>{label}</label>
+        ) : (
+          <div id={ids.labelId} className="text-sm" style={{ color: 'var(--color-text)' }}>{label}</div>
+        )}
         {description && (
           <div id={ids.descriptionId} className="text-xs mt-0.5 break-words" style={{ color: 'var(--color-text-secondary)' }}>{description}</div>
         )}

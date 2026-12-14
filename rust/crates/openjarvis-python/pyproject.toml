@@ -10,3 +10,47 @@ requires-python = ">=3.10"
 
 [tool.maturin]
 manifest-path = "Cargo.toml"
+
+# uv rebuilds the extension when any of these change. Its globs cannot start
+# with "../*", so each workspace crate is listed by name.
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "src/**/*.rs" },
+    { file = "../../Cargo.toml" },
+    { file = "../../Cargo.lock" },
+    { file = "../../rust-toolchain.toml" },
+    { file = "../openjarvis-a2a/Cargo.toml" },
+    { file = "../openjarvis-a2a/src/**/*.rs" },
+    { file = "../openjarvis-agents/Cargo.toml" },
+    { file = "../openjarvis-agents/src/**/*.rs" },
+    { file = "../openjarvis-core/Cargo.toml" },
+    { file = "../openjarvis-core/src/**/*.rs" },
+    { file = "../openjarvis-engine/Cargo.toml" },
+    { file = "../openjarvis-engine/src/**/*.rs" },
+    { file = "../openjarvis-learning/Cargo.toml" },
+    { file = "../openjarvis-learning/src/**/*.rs" },
+    { file = "../openjarvis-mcp/Cargo.toml" },
+    { file = "../openjarvis-mcp/src/**/*.rs" },
+    { file = "../openjarvis-recipes/Cargo.toml" },
+    { file = "../openjarvis-recipes/src/**/*.rs" },
+    { file = "../openjarvis-scheduler/Cargo.toml" },
+    { file = "../openjarvis-scheduler/src/**/*.rs" },
+    { file = "../openjarvis-security/Cargo.toml" },
+    { file = "../openjarvis-security/src/**/*.rs" },
+    { file = "../openjarvis-sessions/Cargo.toml" },
+    { file = "../openjarvis-sessions/src/**/*.rs" },
+    { file = "../openjarvis-skills/Cargo.toml" },
+    { file = "../openjarvis-skills/src/**/*.rs" },
+    { file = "../openjarvis-telemetry/Cargo.toml" },
+    { file = "../openjarvis-telemetry/src/**/*.rs" },
+    { file = "../openjarvis-templates/Cargo.toml" },
+    { file = "../openjarvis-templates/src/**/*.rs" },
+    { file = "../openjarvis-tools/Cargo.toml" },
+    { file = "../openjarvis-tools/src/**/*.rs" },
+    { file = "../openjarvis-traces/Cargo.toml" },
+    { file = "../openjarvis-traces/src/**/*.rs" },
+    { file = "../openjarvis-workflow/Cargo.toml" },
+    { file = "../openjarvis-workflow/src/**/*.rs" },
+]

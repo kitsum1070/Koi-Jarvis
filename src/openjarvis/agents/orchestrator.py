@@ -252,6 +252,14 @@ class OrchestratorAgent(ToolUsingAgent):
             },
         )
 
+    def _complete_arguments(self, name: str, arguments: Any, input: str) -> Any:
+        """Fill tool settings the user named but the model left out."""
+        if not self._quick_commands or not isinstance(arguments, str):
+            return arguments
+        from openjarvis.agents.quick_commands import complete_arguments
+
+        return complete_arguments(name, arguments, input)
+
     def _prefetch(self, input: str) -> Optional[tuple[ToolCall, ToolResult]]:
         """Run the tool a question plainly depends on before the model answers.
 
@@ -628,7 +636,9 @@ class OrchestratorAgent(ToolUsingAgent):
                 ToolCall(
                     id=tc.get("id", f"call_{i}"),
                     name=tc.get("name", ""),
-                    arguments=tc.get("arguments", "{}"),
+                    arguments=self._complete_arguments(
+                        tc.get("name", ""), tc.get("arguments", "{}"), input
+                    ),
                 )
                 for i, tc in enumerate(raw_tool_calls)
             ]

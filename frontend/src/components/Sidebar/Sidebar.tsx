@@ -170,7 +170,6 @@ export function Sidebar() {
           {/* Model badge */}
           <button
             onClick={() => setCommandPaletteOpen(true)}
-            aria-label={`${modelName}, choose a model`}
             aria-keyshortcuts="Control+K"
             className="mx-3 mb-2 flex items-center gap-2 px-3 py-2 rounded-lg text-xs transition-colors cursor-pointer"
             style={{
@@ -199,8 +198,9 @@ export function Sidebar() {
                 </span>
               )}
             </div>
+            <span className="sr-only">, choose a model</span>
             {!modelLoading && (
-              <kbd className="text-[10px] px-1.5 py-0.5 rounded font-mono" style={KBD_STYLE}>
+              <kbd aria-hidden="true" className="text-[10px] px-1.5 py-0.5 rounded font-mono" style={KBD_STYLE}>
                 {modShortcutLabel('k')}
               </kbd>
             )}

@@ -82,12 +82,11 @@ Send = Callable[[dict[str, Any]], None]
 def lyrics_config() -> dict[str, Any]:
     """``[lyrics]`` in config.toml: enabled, providers, folder."""
     try:
-        from openjarvis.voiceclip.config import _read_toml, config_file
+        from openjarvis.core.user_config import config_section
 
-        section = _read_toml(config_file()).get("lyrics") or {}
+        return config_section("lyrics")
     except Exception:  # noqa: BLE001 - a broken config must not stop the server
-        section = {}
-    return section if isinstance(section, dict) else {}
+        return {}
 
 
 def default_folder() -> Path:

@@ -15,7 +15,6 @@ player with no media session, so pause and stop also end it.
 
 from __future__ import annotations
 
-import base64
 import json
 import logging
 import subprocess
@@ -24,7 +23,9 @@ from typing import Any, Callable, Optional
 
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
-from openjarvis.tools import _desktop_process as proc_util
+from openjarvis.media.players import app_name
+from openjarvis.platform import processes as proc_util
+from openjarvis.platform import windows as win
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 
 logger = logging.getLogger(__name__)
@@ -48,18 +49,6 @@ _VK = {
     "stop": 0xB2,
 }
 
-# Windows identifies players by app id; these are the ones worth naming.
-_APP_NAMES = (
-    ("cinhimbnkkaeohfgghhklpknlkffjgod", "YouTube Music"),
-    ("spotify", "Spotify"),
-    ("308046b0af4a39cb", "Firefox"),
-    ("firefox", "Firefox"),
-    ("msedge", "Edge"),
-    ("chrome", "Chrome"),
-    ("zunemusic", "Media Player"),
-    ("vlc", "VLC"),
-)
-
 # Runs one action on a media session and prints JSON (see the file).
 _SESSION_SCRIPT_PATH = Path(__file__).parent / "data" / "media_session.ps1"
 
@@ -71,18 +60,6 @@ class MediaError(RuntimeError):
 # ---------------------------------------------------------------------------
 # Pure helpers
 # ---------------------------------------------------------------------------
-
-
-def app_name(app_id: str) -> str:
-    """A readable player name for a Windows app id (empty when unknown)."""
-    low = (app_id or "").lower()
-    for needle, name in _APP_NAMES:
-        if needle in low:
-            return name
-    base = low.split("!")[0].rsplit("\\", 1)[-1]
-    if base.endswith(".exe"):
-        return base[:-4].capitalize()
-    return ""
 
 
 def describe_track(info: Optional[dict[str, Any]]) -> str:
@@ -167,27 +144,12 @@ def run_session_script(action: str) -> dict[str, Any]:
     if action not in PLAYER_ACTIONS:
         raise ValueError(f"unknown player action: {action}")
     template = _SESSION_SCRIPT_PATH.read_text(encoding="utf-8")
-    script = template.replace("__ACTION__", action)
-    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-    done = subprocess.run(
-        [
-            "powershell.exe",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-EncodedCommand",
-            encoded,
-        ],
-        capture_output=True,
-        timeout=_SCRIPT_TIMEOUT,
-        stdin=subprocess.DEVNULL,
-        creationflags=proc_util.hidden_flags(),
+    done = win.run_powershell(
+        template.replace("__ACTION__", action), timeout=_SCRIPT_TIMEOUT
     )
     out = done.stdout.decode("utf-8", errors="replace").strip()
     if done.returncode != 0 or not out:
-        err = done.stderr.decode("utf-8", errors="replace").strip().splitlines()
-        raise MediaError(err[0] if err else "the media session script failed")
+        raise MediaError(win.first_error_line(done, "the media session script failed"))
     data = json.loads(out.splitlines()[-1])
     if not isinstance(data, dict):
         raise MediaError("the media session script returned something unexpected")
@@ -362,7 +324,7 @@ class MediaController:
     @property
     def music(self) -> Any:
         if self._music is None:
-            from openjarvis.tools.music import get_player
+            from openjarvis.media.music_player import get_player
 
             self._music = get_player()
         return self._music

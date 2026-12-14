@@ -46,7 +46,7 @@ Telemetry and traces of every request are written to SQLite files in `~/.openjar
 | Buddy | `/v1/chat/completions`, `/v1/agents/events`, `/v1/lyrics` and its `/v1/lyrics/stream` WebSocket, `/v1/buddy`, `/v1/translate` |
 | Voice Clip | `/v1/info`, `/v1/models`, `/v1/chat/completions` |
 
-When an API key is set (`OPENJARVIS_API_KEY` or `[server.auth] api_key`), every client sends it as a Bearer token, and WebSockets pass it in the `openjarvis.auth.v1` subprotocol. These shapes are written by hand on both sides, so a change to a route or event has to be made in the server, `frontend/src/lib/api.ts` and `apps/desktop-buddy/src/main/jarvis/client.ts` together.
+When an API key is set (`OPENJARVIS_API_KEY` or `[server.auth] api_key`), every client sends it as a Bearer token, and WebSockets pass it in the `openjarvis.auth.v1` subprotocol. Most request and event shapes are written by hand on both sides, so a change to a route or event has to be made in the server, `frontend/src/lib/api.ts` and `apps/desktop-buddy/src/main/jarvis/client.ts` together. The values all three must agree on (the WebSocket subprotocol, the tools the buddy may call, the translation languages and limits) live in `client-contract.json`, copied byte for byte into `src/openjarvis/server`, `frontend/src/lib` and `apps/desktop-buddy/src/shared`; `tests/server/test_client_contract.py` fails when the copies drift. The lyrics snapshot the buddy reads is pinned by `apps/desktop-buddy/src/shared/lyrics-snapshot.example.json`, checked from both sides.
 
 ## Settings and data
 
@@ -58,7 +58,7 @@ When an API key is set (`OPENJARVIS_API_KEY` or `[server.auth] api_key`), every 
 | `~/.openjarvis/voiceclip`, `~/.openjarvis/igdigest` | Voice Clip certificates, token and clips; IG Digest collection and thumbnails. |
 | `%APPDATA%\desktop-assistant` | The buddy's own settings and its encrypted keys for fallback models. |
 
-Sections that only one feature reads, such as `[voiceclip]`, `[lyrics]`, `[reminders]`, `[tools.open_on_pc]` and `[tools.coding_session]`, are read by that feature directly and are not part of `JarvisConfig` in `core/config.py`.
+Sections that only one feature reads, such as `[voiceclip]`, `[lyrics]`, `[reminders]`, `[tools.open_on_pc]` and `[tools.coding_session]`, are read by that feature through `core/user_config.py` and are not part of `JarvisConfig` in `core/config.py`.
 
 ## Code added by Koi-Jarvis
 
@@ -67,19 +67,23 @@ Everything else in `src/openjarvis` comes from OpenJarvis. Keeping changes to th
 | Area | Files |
 |---|---|
 | Feature packages | `voiceclip`, `igdigest`, `lyrics`, `media`, `reminders`, `quick_lists` |
-| Tools | `tools/open_on_pc.py`, `coding_session.py`, `media_control.py`, `music.py`, `lyrics.py`, `reminders.py`, `quick_lists.py`, `voice_clip.py`, `startpage.py`, `google_calendar.py`, `open_meteo_weather.py`, `igdigest_tools.py`, `record_metric.py`, with Windows helpers in `_windows.py` and `_desktop_process.py` |
+| Windows helpers | `platform/windows.py` (windows, PowerShell, ports, Start menu apps) and `platform/processes.py` (Job Object, process records) |
+| Settings | `core/user_config.py` |
+| Tools | `tools/open_on_pc.py`, `coding_session.py`, `media_control.py`, `music.py`, `lyrics.py`, `reminders.py`, `quick_lists.py`, `voice_clip.py`, `startpage.py`, `google_calendar.py`, `open_meteo_weather.py`, `igdigest_tools.py`, `record_metric.py` |
 | Server | `server/buddy_routes.py`, `lyrics_routes.py`, `translate_routes.py`, `chinese_script.py`, `igdigest_routes.py`, `channel_restore.py`, `origin_guard.py` |
 | Agents | `agents/quick_commands.py`, `reply_evidence.py`, `claude_code_runner/chat.mjs` |
 | Operators and scheduling | `operators/runtime.py`, `telemetry/operator_metrics.py`, `scheduler/service.py`, `scheduler/timezones.py` |
 | Command line | `cli/buddy_cmd.py`, `voiceclip_cmd.py`, `igdigest_cmd.py`, `server_log.py` |
 | Speech | `speech/sensevoice.py` |
 
+The feature packages and `platform` sit below the tools, server and CLI and never import them (`tests/test_layering.py` checks this). Shared services therefore live in the feature packages: the background music player is `media/music_player.py`, and `tools/music.py` only exposes it as tools. `speech/sensevoice.py` is a thin backend over Voice Clip's recogniser, so both use one model, dictionary and `[voiceclip]` settings.
+
 ## Adding a tool
 
 1. Write the tool in `src/openjarvis/tools/` and register it with `@ToolRegistry.register("tool_name")`. Use a string literal: `tests/security/test_capabilities.py` finds tools by reading the decorators.
 2. Import the module in `src/openjarvis/tools/__init__.py`.
 3. Add its capabilities to `DEFAULT_TOOL_CAPABILITIES` in `src/openjarvis/security/capabilities.py`.
-4. If the buddy should call it, add the name to `BUDDY_TOOLS` in both `cli/buddy_cmd.py` and `server/buddy_routes.py`, and to `apps/desktop-buddy/src/main/tools/registry.ts`.
+4. If the buddy should call it, add the name to `buddyTools` in the three copies of `client-contract.json` and to `apps/desktop-buddy/src/main/tools/registry.ts`.
 5. Add unit tests under `tests/tools/`, and add the conversations that should use it to `scripts/jarvis_scenarios.toml`.
 
 ## Tests and checks

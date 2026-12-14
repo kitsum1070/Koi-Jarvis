@@ -3,6 +3,7 @@
  * for the buddy's moods, the lyrics of the song playing, and the small
  * `/v1/buddy` routes for music, start page sign-in and running a buddy tool directly.
  */
+import contract from '@shared/client-contract.json';
 import { LYRICS_PROTOCOL } from '@shared/lyrics';
 import { MAX_LOOKUP_CHARS, type LookupResult, type TextResult } from '@shared/translate';
 import type { LyricsConnection, LyricsSettings, SongDetails, StartpageStatus } from '@shared/types';
@@ -106,7 +107,7 @@ export function isServerErrorText(text: string): boolean {
 export function webSocketProtocols(apiKey: string): string[] {
   if (!apiKey) return [];
   const encoded = Buffer.from(apiKey, 'utf8').toString('base64url');
-  return ['openjarvis.auth.v1', `openjarvis.key.b64url.${encoded}`];
+  return [contract.wsAuthProtocol, `openjarvis.key.b64url.${encoded}`];
 }
 
 /** The subset of the WebSocket API the client needs, so tests can fake it. */

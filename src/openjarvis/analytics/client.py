@@ -69,6 +69,13 @@ class AnalyticsClient:
                 self.config.host,
                 self.anon_id[:8],
             )
+        except ImportError:
+            logger.warning(
+                "Analytics is on but posthog is not installed. "
+                "Install with: uv sync --extra analytics"
+            )
+            self._posthog = None
+            self._enabled = False
         except Exception as exc:
             logger.debug("Analytics SDK init failed (%s); analytics disabled", exc)
             self._posthog = None

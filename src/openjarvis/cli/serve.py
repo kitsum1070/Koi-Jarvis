@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+from pathlib import Path
 
 import click
 from rich.console import Console
@@ -142,6 +143,21 @@ def _preload_chat_modules() -> None:
         import openjarvis.learning.routing.complexity  # noqa: F401
     except Exception as exc:  # noqa: BLE001 - the route imports it again
         logger.debug("Preloading the chat modules failed: %s", exc)
+
+
+def _warn_if_web_build_outdated(console: Console, port: int) -> None:
+    """Say so when the built web app predates the dashboard source beside it."""
+    import openjarvis
+    from openjarvis.cli._build_freshness import build_is_stale
+
+    package = Path(openjarvis.__file__).resolve().parent
+    index = package / "server" / "static" / "index.html"
+    source = package.parents[1] / "frontend" / "src"
+    if index.is_file() and build_is_stale([index], source):
+        console.print(
+            f"  [yellow]The web app on port {port} is older than frontend/src. "
+            "Run 'npm run build' in frontend to update it.[/yellow]"
+        )
 
 
 def _load_speech_in_background(app: object, config: object, console: Console) -> None:
@@ -864,6 +880,7 @@ def serve(
         f"  Agent:  [cyan]{agent_key or 'none'}[/cyan]\n"
         f"  URL:    [cyan]http://{bind_host}:{bind_port}[/cyan]"
     )
+    _warn_if_web_build_outdated(console, bind_port)
 
     # Warn about wildcard CORS on non-loopback
     import ipaddress as _ipa

@@ -49,6 +49,6 @@ jobs:
             exit "$audit_status"
           fi
           node scripts/check-audit.mjs "$RUNNER_TEMP/npm-audit.json"
-      - run: npm test
+      - run: npm run test:coverage
       - run: npx tsc --noEmit
       - run: npm run build

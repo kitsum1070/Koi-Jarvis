@@ -12,11 +12,12 @@ from __future__ import annotations
 
 import base64
 import logging
-import subprocess
 import sys
 from pathlib import Path
 from typing import Optional
 from xml.sax.saxutils import escape
+
+from openjarvis.platform import windows as win
 
 logger = logging.getLogger(__name__)
 
@@ -93,25 +94,9 @@ def show_toast(
             "__TAG__", "".join(ch for ch in tag if ch.isalnum())[:16] or "reminder"
         )
     )
-    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-    done = subprocess.run(
-        [
-            "powershell.exe",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-EncodedCommand",
-            encoded,
-        ],
-        capture_output=True,
-        timeout=_TIMEOUT,
-        stdin=subprocess.DEVNULL,
-        creationflags=0x08000000,  # CREATE_NO_WINDOW
-    )
+    done = win.run_powershell(script, timeout=_TIMEOUT)
     if done.returncode != 0 or b"shown" not in done.stdout:
-        err = done.stderr.decode("utf-8", errors="replace").strip().splitlines()
-        raise RuntimeError(err[0] if err else "the notification script failed")
+        raise RuntimeError(win.first_error_line(done, "the notification script failed"))
 
 
 __all__ = ["APP_ID", "build_toast_xml", "register_app_id", "show_toast"]

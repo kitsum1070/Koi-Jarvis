@@ -9,8 +9,8 @@ from types import SimpleNamespace
 import pytest
 
 from openjarvis.core.types import ToolCall
+from openjarvis.platform import processes as proc_util
 from openjarvis.security.capabilities import DEFAULT_TOOL_CAPABILITIES
-from openjarvis.tools import _desktop_process as proc_util
 from openjarvis.tools import voice_clip
 from openjarvis.tools._stubs import ToolExecutor
 from openjarvis.voiceclip import security as vc_security
@@ -275,7 +275,9 @@ def test_bring_window_to_front_waits_for_the_window(monkeypatch):
         return 42 if calls["n"] >= 3 else 0
 
     monkeypatch.setattr(voice_clip, "_find_console_window", find)
-    monkeypatch.setattr(voice_clip, "_raise_window", lambda h: raised.append(h) or True)
+    monkeypatch.setattr(
+        voice_clip.win, "raise_window", lambda h: raised.append(h) or True
+    )
     monkeypatch.setattr(voice_clip.time, "sleep", lambda s: None)
     assert voice_clip.bring_window_to_front(wait=5.0) is True
     assert raised == [42]

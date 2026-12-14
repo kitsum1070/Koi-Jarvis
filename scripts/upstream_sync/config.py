@@ -105,7 +105,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Files this copy writes itself (exact paths). Upstream changes to them
     # are left out when a commit is applied, as are upstream changes to
     # irrelevant paths that do not exist here.
-    "keep_local": ["README.md", "CHANGELOG.md", "NOTICE"],
+    "keep_local": [
+        "README.md",
+        "CHANGELOG.md",
+        "NOTICE",
+        "docs/index.md",
+        "mkdocs.yml",
+    ],
     # Files a pure release version bump touches.
     "version_files": [
         "pyproject.toml",

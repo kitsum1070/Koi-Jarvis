@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import example from './lyrics-snapshot.example.json';
 import {
   applyLyricsMessage,
   cssTiming,
@@ -413,5 +414,16 @@ describe('rows around the moment', () => {
       '2:past',
       '3:past',
     ]);
+  });
+});
+
+describe('the snapshot Jarvis sends', () => {
+  it('fills every field of the view from the example snapshot', () => {
+    const view = applyLyricsMessage(initialLyricsView('offline'), example, 5000);
+    expect(view.connection).toBe('live');
+    expect(view.track).toEqual(example.track);
+    expect(view.playback).toEqual(example.playback);
+    expect(view.lyrics).toEqual(example.lyrics);
+    expect(view.anchorAt).toBe(5000);
   });
 });

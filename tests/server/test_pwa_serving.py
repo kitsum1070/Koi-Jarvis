@@ -104,3 +104,14 @@ class TestPWAServing:
         assert resp.status_code == 200
         # Should get index.html, not the passwd file
         assert "SPA" in resp.text
+
+    def test_dashboard_reaches_the_web_app(self, client_with_static):
+        """A refresh on /dashboard must load the app, not a separate page."""
+        resp = client_with_static.get("/dashboard")
+        assert resp.status_code == 200
+        assert "SPA" in resp.text
+
+    def test_savings_page_moved_aside(self, client_with_static):
+        resp = client_with_static.get("/savings")
+        assert resp.status_code == 200
+        assert "/v1/savings" in resp.text

@@ -303,7 +303,9 @@ def main() -> int:
             for said in sc.lead_up:
                 earlier = agent.run(said, context=ctx)
                 ctx.conversation.add(Message(role=Role.USER, content=said))
-                ctx.conversation.add(Message(role=Role.ASSISTANT, content=earlier.content))
+                ctx.conversation.add(
+                    Message(role=Role.ASSISTANT, content=earlier.content)
+                )
             run_problems: list[str] = []
             for request in range(max(sc.repeat, 1)):
                 label = f"run {run + 1}"
@@ -318,10 +320,15 @@ def main() -> int:
                 called = [name for name, _ in calls]
                 problems = check(sc, called, result.content, calls)
                 if args.show or problems:
-                    tools_note = ", ".join(
-                        f"{name}({json.dumps(a, ensure_ascii=False)})" if a else name
-                        for name, a in calls
-                    ) or "no tools"
+                    tools_note = (
+                        ", ".join(
+                            f"{name}({json.dumps(a, ensure_ascii=False)})"
+                            if a
+                            else name
+                            for name, a in calls
+                        )
+                        or "no tools"
+                    )
                     print(f"    {label} [{tools_note}] {result.content[:300]!r}")
                 if problems:
                     prefix = f"request {request + 1}: " if sc.repeat > 1 else ""

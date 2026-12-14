@@ -20,12 +20,12 @@ from __future__ import annotations
 import dataclasses
 import logging
 import os
-import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
-from openjarvis.core.paths import get_config_path, get_data_dir
+from openjarvis.core.paths import get_data_dir
+from openjarvis.core.user_config import read_config
 
 logger = logging.getLogger(__name__)
 
@@ -76,34 +76,13 @@ class VoiceClipConfig:
 _FIELDS = {f.name for f in dataclasses.fields(VoiceClipConfig)} - {"jarvis_api_key"}
 
 
-def _read_toml(path: Path) -> dict[str, Any]:
-    if sys.version_info >= (3, 11):
-        import tomllib
-    else:  # pragma: no cover - Python 3.10
-        import tomli as tomllib
-    try:
-        with open(path, "rb") as fh:
-            return tomllib.load(fh)
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError) as exc:
-        logger.warning("Could not read %s: %s", path, exc)
-        return {}
-
-
-def config_file() -> Path:
-    """The Jarvis config.toml, honouring ``OPENJARVIS_CONFIG``."""
-    env = os.environ.get("OPENJARVIS_CONFIG")
-    return Path(env).expanduser() if env else get_config_path()
-
-
 def load_config(
     overrides: Mapping[str, Any] | None = None,
     *,
     path: Path | None = None,
 ) -> VoiceClipConfig:
     """Build the settings from config.toml, then apply non-None ``overrides``."""
-    raw = _read_toml(path or config_file())
+    raw = read_config(path)
     section = raw.get("voiceclip", {}) or {}
     cfg = VoiceClipConfig()
     for key, value in section.items():

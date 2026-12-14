@@ -1,6 +1,7 @@
 #!/bin/sh
 # Refuses any push to the public remote that would publish the personal branch
-# or commits that exist only on it. Covers plain git, editors and scripts.
+# or commits made on it. Commits from main that personal merged in still pass.
+# Covers plain git, editors and scripts.
 # Enable with:  git config core.hooksPath scripts/git-hooks
 
 public_remote=origin
@@ -9,6 +10,14 @@ personal=refs/heads/personal
 public_url=$(git remote get-url "$public_remote" 2>/dev/null)
 [ "$1" = "$public_remote" ] || { [ -n "$public_url" ] && [ "$2" = "$public_url" ]; } || exit 0
 git show-ref --verify --quiet "$personal" || exit 0
+
+# Commits made on personal form the first-parent line of its local and remote
+# copies. On each line the oldest unpublished commit is an ancestor of every
+# newer one, so a push carries personal commits exactly when it carries that one.
+own_lines=$(git for-each-ref --format='%(refname)' "$personal" "refs/remotes/*/${personal#refs/heads/}")
+unpublished() {
+  git rev-list --first-parent --topo-order --reverse "$1" --not --remotes="$public_remote"
+}
 
 zero=0000000000000000000000000000000000000000
 status=0
@@ -20,13 +29,21 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     status=1
     continue
   fi
-  for base in $(git merge-base --all "$local_sha" "$personal"); do
-    if [ -n "$(git rev-list -n 1 "$base" --not --remotes="$public_remote")" ]; then
-      echo "pre-push: $local_ref contains commits from personal that $public_remote does not have:" >&2
-      git log --oneline -n 10 "$base" --not --remotes="$public_remote" >&2
-      status=1
-    fi
+  for line in $own_lines; do
+    oldest=$(unpublished "$line" | head -n 1)
+    [ -n "$oldest" ] || continue
+    git merge-base --is-ancestor "$oldest" "$local_sha" || continue
+    echo "pre-push: $local_ref contains commits made on personal that $public_remote does not have:" >&2
+    shown=0
+    unpublished "$line" | while read -r commit; do
+      [ $shown -lt 10 ] || break
+      git merge-base --is-ancestor "$commit" "$local_sha" || break
+      git log -1 --format='  %h %s' "$commit" >&2
+      shown=$((shown + 1))
+    done
+    status=1
+    break
   done
 done
-[ $status -eq 0 ] || echo "Nothing was pushed. If those commits really are public, run: git push --no-verify" >&2
+[ $status -eq 0 ] || echo "Nothing was pushed. Copy only the commits you want public onto main with git cherry-pick." >&2
 exit $status
