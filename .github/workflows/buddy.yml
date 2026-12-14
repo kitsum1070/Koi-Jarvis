@@ -6,11 +6,13 @@ on:
     paths:
       - 'apps/desktop-buddy/**'
       - '.github/workflows/buddy.yml'
+      - '.gitattributes'
   pull_request:
     branches: [main]
     paths:
       - 'apps/desktop-buddy/**'
       - '.github/workflows/buddy.yml'
+      - '.gitattributes'
   workflow_dispatch:
 
 permissions:

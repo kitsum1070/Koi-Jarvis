@@ -7,24 +7,50 @@ updates:
       interval: "monthly"
     groups:
       frontend-minor-patch:
+        applies-to: version-updates
         patterns:
           - "*"
         update-types:
           - "minor"
           - "patch"
+      frontend-major:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - "major"
+      frontend-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
 
   - package-ecosystem: "npm"
     directory: "/apps/desktop-buddy"
+    # The types follow the Node version inside Electron (Node 24 in Electron 45).
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 2
     schedule:
       interval: "monthly"
     groups:
       buddy-minor-patch:
+        applies-to: version-updates
         patterns:
           - "*"
         update-types:
           - "minor"
           - "patch"
+      buddy-major:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - "major"
+      buddy-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
 
   - package-ecosystem: "cargo"
     directory: "/rust"
@@ -32,29 +58,72 @@ updates:
     ignore:
       - dependency-name: "rig-core"
         update-types: ["version-update:semver-major"]
+      # 0.13 needs Rust 1.95; rust-toolchain.toml pins 1.89.
+      - dependency-name: "parking_lot"
+        versions: [">=0.13"]
     open-pull-requests-limit: 2
     schedule:
       interval: "monthly"
     groups:
       rust-minor-patch:
+        applies-to: version-updates
         patterns:
           - "*"
         update-types:
           - "minor"
           - "patch"
+      rust-major:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - "major"
+      rust-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
 
   - package-ecosystem: "uv"
     directory: "/"
+    # Update uv.lock only; the minimums in pyproject.toml stay as they are.
+    versioning-strategy: lockfile-only
+    # Capped by vllm, litellm and python-telegram-bot. Security updates still apply.
+    ignore:
+      - dependency-name: "fastapi"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "httpx"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "numpy"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "openai"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "torch"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "transformers"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "vllm"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
     open-pull-requests-limit: 2
     schedule:
       interval: "monthly"
     groups:
       python-minor-patch:
+        applies-to: version-updates
         patterns:
           - "*"
         update-types:
           - "minor"
           - "patch"
+      python-major:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - "major"
+      python-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
 
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -63,8 +132,31 @@ updates:
       interval: "monthly"
     groups:
       actions-minor-patch:
+        applies-to: version-updates
         patterns:
           - "*"
         update-types:
           - "minor"
           - "patch"
+      actions-major:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - "major"
+      actions-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+
+  - package-ecosystem: "npm"
+    directory: "/src/openjarvis/channels/whatsapp_baileys_bridge"
+    # Security fixes only, grouped into one pull request.
+    open-pull-requests-limit: 0
+    schedule:
+      interval: "monthly"
+    groups:
+      whatsapp-bridge-security:
+        applies-to: security-updates
+        patterns:
+          - "*"

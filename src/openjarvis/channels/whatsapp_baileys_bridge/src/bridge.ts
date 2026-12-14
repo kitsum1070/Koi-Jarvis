@@ -73,9 +73,8 @@ async function main(): Promise<void> {
       }
 
       if (connection === "close") {
-        const statusCode =
-          (lastDisconnect?.error as any)?.output?.statusCode ??
-          DisconnectReason.unknown;
+        const statusCode: number | undefined = (lastDisconnect?.error as any)
+          ?.output?.statusCode;
 
         if (statusCode === DisconnectReason.loggedOut) {
           emit({ type: "status", status: "disconnected" });

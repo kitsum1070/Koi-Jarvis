@@ -103,8 +103,11 @@ mod tests {
         #[cfg(windows)]
         let result = std::os::windows::fs::symlink_file(target, alias);
         if let Err(error) = result {
+            // ERROR_PRIVILEGE_NOT_HELD (1314): symlinks need Developer Mode or admin rights.
             #[cfg(windows)]
-            if error.kind() == std::io::ErrorKind::PermissionDenied {
+            if error.kind() == std::io::ErrorKind::PermissionDenied
+                || error.raw_os_error() == Some(1314)
+            {
                 return false;
             }
             panic!("failed to create test symlink: {error}");

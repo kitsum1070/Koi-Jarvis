@@ -10,8 +10,8 @@ readme = "README.md"
 # Upper bound: the locked numpy 2.2.x ships no cp314 Windows wheel, so under
 # Python 3.14 uv would compile numpy from source (Meson) and fail on Windows
 # boxes without a C toolchain (#350). Cap to the range that has prebuilt
-# wheels; matches the classifiers (3.10 to 3.13).
-requires-python = ">=3.10,<3.14"
+# wheels; matches the classifiers (3.11 to 3.13).
+requires-python = ">=3.11,<3.14"
 license = {text = "Apache-2.0"}
 authors = [
     {name = "Kit Sum Chan"},
@@ -22,7 +22,6 @@ classifiers = [
     "Intended Audience :: Developers",
     "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -214,8 +213,7 @@ lyrics = [
     "winrt-Windows.Media>=3.0; sys_platform == 'win32'",
     "winrt-Windows.Media.Control>=3.0; sys_platform == 'win32'",
     "winrt-Windows.Storage.Streams>=3.0; sys_platform == 'win32'",
-    "pillow>=13.0; python_version >= '3.11'",
-    "pillow>=10.0; python_version < '3.11'",
+    "pillow>=13.0",
     "opencc-python-reimplemented>=0.1.7",
     "pyyaml>=6.0",
     "ytmusicapi>=1.10",
@@ -237,7 +235,7 @@ framework-comparison = ["polars>=1.0"]
 docs = [
     "mkdocs>=1.6",
     "mkdocs-material>=9.5",
-    "mkdocstrings[python]>=0.25",
+    "mkdocstrings[python]>=1.0.6",
     "mkdocs-gen-files>=0.5",
     "mkdocs-literate-nav>=0.6",
 ]

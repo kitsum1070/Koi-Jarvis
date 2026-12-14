@@ -266,6 +266,7 @@ def ensure_cert(paths: DataPaths, ips: list[str] | None = None) -> bool:
             "-days", "3650", "-subj", f"/CN={CA_NAME}",
             "-addext", "basicConstraints=critical,CA:TRUE",
             "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+            "-addext", "subjectKeyIdentifier=hash",
             # A leaked ca.key must not be able to forge certificates for public
             # websites on the phone.
             "-addext", NAME_CONSTRAINTS,
@@ -273,9 +274,12 @@ def ensure_cert(paths: DataPaths, ips: list[str] | None = None) -> bool:
         print(f"Created a private CA: {paths.ca_crt}  (install it once on the phone)")
     csr = paths.root / "server.csr"
     ext = paths.root / "server.ext"
+    # Python 3.13 clients reject a certificate without key identifiers, and only
+    # newer OpenSSL builds add them unasked.
     ext.write_text(
         "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\n"
-        "extendedKeyUsage=serverAuth\nsubjectAltName=" + sans + "\n",
+        "extendedKeyUsage=serverAuth\nsubjectKeyIdentifier=hash\n"
+        "authorityKeyIdentifier=keyid,issuer\nsubjectAltName=" + sans + "\n",
         encoding="utf-8",
     )
     try:
