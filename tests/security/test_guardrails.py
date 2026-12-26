@@ -508,3 +508,59 @@ class TestGuardrailsEngineStream:
 
         alerts = [e for e in bus.history if e.event_type == EventType.SECURITY_ALERT]
         assert len(alerts) == 0
+
+
+class TestTextWhileItIsWritten:
+    """The preview of a reply shows nothing the finished reply would not."""
+
+    @staticmethod
+    def _heard(text: str, mode: RedactionMode, size: int = 1) -> tuple[str, str]:
+        from openjarvis.core.reply_text import listen_to_text, text_listener
+
+        def generate(messages, **kwargs):
+            listener = text_listener()
+            for start in range(0, len(text), size):
+                listener(text[start : start + size])
+            return {"content": text}
+
+        engine = _make_mock_engine()
+        engine.generate.side_effect = generate
+        heard: list[str] = []
+        guarded = GuardrailsEngine(engine, mode=mode)
+        with listen_to_text(heard.append):
+            reply = guarded.generate([Message(role=Role.USER, content="hi")], model="m")
+        return "".join(heard), reply["content"]
+
+    @pytest.mark.parametrize("size", [1, 3, 7])
+    @pytest.mark.parametrize(
+        "secret",
+        [
+            "sk-abc123def456ghi789jkl012",
+            "someone.new@example.com",
+            "4111 1111 1111 1111",
+            "(212) 555-0123",
+            "8.8.4.4",
+            'password = "correct horse battery"',
+        ],
+    )
+    def test_no_part_of_a_finding_is_heard(self, secret: str, size: int) -> None:
+        before = "Here is what I found: "
+        heard, reply = self._heard(
+            f"{before}{secret} and more words.", RedactionMode.REDACT, size
+        )
+
+        assert secret not in reply
+        assert before.startswith(heard)
+
+    def test_ordinary_text_is_heard_up_to_the_last_word(self) -> None:
+        text = "In 2026 there were 3 of them, see https://example.com today."
+
+        heard, reply = self._heard(text, RedactionMode.REDACT)
+
+        assert reply == text
+        assert heard == "In 2026 there were 3 of them, see https://example.com"
+
+    def test_everything_is_heard_when_findings_only_warn(self) -> None:
+        text = "Write to someone.new@example.com"
+
+        assert self._heard(text, RedactionMode.WARN) == (text, text)

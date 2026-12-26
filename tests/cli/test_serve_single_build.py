@@ -23,6 +23,7 @@ import pytest
 from click.testing import CliRunner
 
 from openjarvis.cli import cli
+from tests.registering import register_again
 
 pytest.importorskip("fastapi")
 pytest.importorskip("uvicorn")
@@ -49,9 +50,6 @@ def _repopulate_registries() -> None:
     as they would be on a fresh process — otherwise serve would resolve an
     empty tool list and no memory backend, masking the very wiring under test.
     """
-    import importlib
-    import sys
-
     import openjarvis.agents  # noqa: F401
     import openjarvis.tools  # noqa: F401
     import openjarvis.tools.storage  # noqa: F401
@@ -62,36 +60,13 @@ def _repopulate_registries() -> None:
     )
 
     if not AgentRegistry.keys():
-        for mod_name in list(sys.modules):
-            if mod_name.startswith("openjarvis.agents.") and not mod_name.endswith(
-                "_stubs"
-            ):
-                try:
-                    importlib.reload(sys.modules[mod_name])
-                except Exception:
-                    pass
+        register_again("openjarvis.agents")
 
     if not ToolRegistry.keys():
-        for mod_name in list(sys.modules):
-            if (
-                mod_name.startswith("openjarvis.tools.")
-                and not mod_name.endswith("_stubs")
-                and not mod_name.endswith("agent_tools")
-            ):
-                try:
-                    importlib.reload(sys.modules[mod_name])
-                except Exception:
-                    pass
+        register_again("openjarvis.tools")
 
     if not MemoryRegistry.keys():
-        for mod_name in list(sys.modules):
-            if mod_name.startswith(
-                "openjarvis.tools.storage."
-            ) and not mod_name.endswith("_stubs"):
-                try:
-                    importlib.reload(sys.modules[mod_name])
-                except Exception:
-                    pass
+        register_again("openjarvis.tools.storage")
 
 
 def _run_serve(
@@ -202,6 +177,34 @@ def test_serve_does_not_call_systembuilder_build(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     build_spy.assert_not_called()
     inject_spy.assert_called_once_with()
+
+
+def test_serve_schedules_the_agents_that_can_run(tmp_path, monkeypatch):
+    """A failed agent keeps its schedule, and an unreadable one stops nobody else."""
+    _repopulate_registries()
+    from openjarvis.agents.manager import AgentManager
+    from openjarvis.agents.scheduler import AgentScheduler
+
+    manager = AgentManager(str(tmp_path / "agents.db"))
+    every_hour = {"schedule_type": "interval", "schedule_value": 3600}
+    unreadable = {"schedule_type": "cron", "schedule_value": "9am every day"}
+    healthy = manager.create_agent("Healthy", config=every_hour)["id"]
+    manager.create_agent("Unreadable", config=unreadable)
+    failed = manager.create_agent("Failed", config=every_hour)["id"]
+    manager.update_agent(failed, status="error")
+    manager.close()
+
+    started: list[set[str]] = []
+    monkeypatch.setattr(
+        AgentScheduler,
+        "start",
+        lambda self: started.append(self.registered_agents),
+    )
+    result = _run_serve(
+        tmp_path, monkeypatch, build_spy=MagicMock(), set_system_spy=MagicMock()
+    )
+    assert result.exit_code == 0, result.output
+    assert started == [{healthy, failed}]
 
 
 def test_serve_passes_environment_cors_origins(tmp_path, monkeypatch):

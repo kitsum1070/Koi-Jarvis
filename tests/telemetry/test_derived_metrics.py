@@ -149,6 +149,50 @@ class TestDerivedMetricsInGenerate:
         assert t["throughput_per_watt"] > 0
 
 
+class TestRecordTimestamp:
+    """Records keep the date and time, while latency uses a finer clock."""
+
+    def test_generate_records_the_wall_clock_time(self):
+        bus = EventBus()
+        records = []
+        bus.subscribe(
+            EventType.TELEMETRY_RECORD,
+            lambda e: records.append(e.data["record"]),
+        )
+
+        before = time.time()
+        InstrumentedEngine(_mock_engine(), bus).generate(
+            [Message(role=Role.USER, content="hi")], model="m"
+        )
+
+        assert before <= records[0].timestamp <= time.time()
+        assert 0 < records[0].latency_seconds < 5
+
+    @pytest.mark.asyncio
+    async def test_stream_records_the_wall_clock_time(self):
+        async def tokens(*args, **kwargs):
+            yield "a"
+            yield "b"
+
+        bus = EventBus()
+        engine = _mock_engine()
+        engine.stream = tokens
+        records = []
+        bus.subscribe(
+            EventType.TELEMETRY_RECORD,
+            lambda e: records.append(e.data["record"]),
+        )
+
+        before = time.time()
+        stream = InstrumentedEngine(engine, bus).stream(
+            [Message(role=Role.USER, content="hi")], model="m"
+        )
+        assert [token async for token in stream] == ["a", "b"]
+
+        assert before <= records[0].timestamp <= time.time()
+        assert 0 < records[0].ttft <= records[0].latency_seconds < 5
+
+
 class TestDerivedMetricsInStore:
     """Derived metrics are stored and queryable."""
 

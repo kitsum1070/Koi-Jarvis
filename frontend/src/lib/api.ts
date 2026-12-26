@@ -75,6 +75,39 @@ export async function fetchModels(): Promise<ModelInfo[]> {
   return data.data || [];
 }
 
+/** Whether a chat with `model` can hold pictures. The server knows if it runs on this PC and can see. */
+export async function fetchPictureSupport(
+  model: string,
+  signal?: AbortSignal,
+): Promise<{ accepted: boolean; reason: string | null }> {
+  const res = await apiFetch(`/v1/chat/pictures?model=${encodeURIComponent(model)}`, { signal });
+  if (!res.ok) throw new Error(`Failed to check for pictures: ${res.status}`);
+  return res.json();
+}
+
+/** Whether a chat with `model` can hold files. They only go to a model on this PC. */
+export async function fetchDocumentSupport(
+  model: string,
+  signal?: AbortSignal,
+): Promise<{ accepted: boolean; reason: string | null }> {
+  const res = await apiFetch(`/v1/chat/documents?model=${encodeURIComponent(model)}`, { signal });
+  if (!res.ok) throw new Error(`Failed to check for files: ${res.status}`);
+  return res.json();
+}
+
+/** The text of a file to attach in Chat. Jarvis reads it and keeps nothing. Rejects with the reason it cannot be read. */
+export async function readChatDocument(file: File): Promise<{ name: string; text: string }> {
+  const body = new FormData();
+  body.append('file', file);
+  const res = await apiFetch('/v1/chat/documents', { method: 'POST', body });
+  if (!res.ok) {
+    const problem = await res.json().catch(() => null);
+    const detail = typeof problem?.detail === 'string' ? problem.detail : '';
+    throw new Error(detail || `${file.name} could not be read (error ${res.status}).`);
+  }
+  return res.json();
+}
+
 export async function fetchRecommendedModel(): Promise<{ model: string; reason: string }> {
   const res = await apiFetch(`/v1/recommended-model`);
   if (!res.ok) return { model: '', reason: 'Failed to fetch' };
@@ -295,6 +328,8 @@ export interface ManagedAgent {
   input_tokens?: number;
   output_tokens?: number;
   last_run_at?: number | null;
+  /** Why the saved schedule cannot run; empty when it can. */
+  schedule_problem?: string;
   // Budget
   budget?: number;
   // Learning
@@ -320,6 +355,14 @@ export interface ChannelBinding {
   config: Record<string, unknown>;
   session_id: string;
   routing_mode: string;
+  /** Start result, only on the reply to a new binding. */
+  runtime?: ChannelStatus;
+}
+
+export interface ChannelStatus {
+  binding_id: string;
+  state: string;
+  last_error: string;
 }
 
 export interface AgentTemplate {
@@ -328,6 +371,9 @@ export interface AgentTemplate {
   description: string;
   source: 'built-in' | 'user';
   agent_type: string;
+  tools?: string[];
+  /** Tools of the template that a new agent cannot have here. */
+  held_back?: string[];
   [key: string]: unknown;
 }
 
@@ -363,6 +409,12 @@ export async function fetchManagedAgent(agentId: string): Promise<ManagedAgent> 
   return res.json();
 }
 
+/** The server's own reason for refusing a request, where it gave one. */
+async function refusal(res: Response): Promise<Error> {
+  const failure = await res.json().catch(() => null) as { detail?: unknown } | null;
+  return new Error(typeof failure?.detail === 'string' ? failure.detail : `Failed: ${res.status}`);
+}
+
 export async function createManagedAgent(body: {
   name: string;
   agent_type?: string;
@@ -374,20 +426,29 @@ export async function createManagedAgent(body: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+  if (!res.ok) throw await refusal(res);
   return res.json();
+}
+
+/** Only what changed. Another tab may have saved other settings since this page loaded them, and those must stay. */
+export interface AgentChanges {
+  name?: string;
+  /** Settings to replace; `null` removes one. */
+  config_changes?: Record<string, unknown>;
+  tools_on?: string[];
+  tools_off?: string[];
 }
 
 export async function updateManagedAgent(
   agentId: string,
-  body: Partial<{ name: string; agent_type: string; config: Record<string, unknown> }>,
+  body: AgentChanges,
 ): Promise<ManagedAgent> {
   const res = await apiFetch(`/v1/managed-agents/${agentId}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+  if (!res.ok) throw await refusal(res);
   return res.json();
 }
 
@@ -430,13 +491,15 @@ export async function fetchAgentChannels(agentId: string): Promise<ChannelBindin
   return data.bindings || [];
 }
 
+const REFUSED_CHANNEL_STATES = new Set(['invalid_credentials', 'failed', 'unsupported']);
+
 export async function bindAgentChannel(
   agentId: string,
   channelType: string,
   config?: Record<string, unknown>,
 ): Promise<ChannelBinding> {
-  const res = await fetch(
-    `${getBase()}/v1/managed-agents/${agentId}/channels`,
+  const res = await apiFetch(
+    `/v1/managed-agents/${agentId}/channels`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -448,15 +511,37 @@ export async function bindAgentChannel(
     },
   );
   if (!res.ok) throw new Error(`Failed: ${res.status}`);
-  return res.json();
+  const binding: ChannelBinding = await res.json();
+  // The server stores the binding before it checks the credentials. Take a
+  // refused one out again, or the page lists a channel that can never work.
+  if (binding.runtime && REFUSED_CHANNEL_STATES.has(binding.runtime.state)) {
+    await unbindAgentChannel(agentId, binding.id).catch(() => {});
+    throw new Error(binding.runtime.last_error || 'The server could not start this channel.');
+  }
+  return binding;
+}
+
+export async function fetchChannelStatuses(): Promise<ChannelStatus[]> {
+  const res = await apiFetch('/v1/channels/bindings/status');
+  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+  const data = await res.json();
+  return data.bindings || [];
+}
+
+/** Start a channel again with the keys it has. Throws with the reason if it does not connect. */
+export async function restartAgentChannel(agentId: string, bindingId: string): Promise<void> {
+  const res = await apiFetch(`/v1/managed-agents/${agentId}/channels/${bindingId}/restart`, { method: 'POST' });
+  if (!res.ok) throw await refusal(res);
+  const { state, last_error: reason } = await res.json();
+  if (state !== 'connected') throw new Error(reason || 'It has not connected yet. Try again in a moment.');
 }
 
 export async function unbindAgentChannel(
   agentId: string,
   bindingId: string,
 ): Promise<void> {
-  const res = await fetch(
-    `${getBase()}/v1/managed-agents/${agentId}/channels/${bindingId}`,
+  const res = await apiFetch(
+    `/v1/managed-agents/${agentId}/channels/${bindingId}`,
     { method: 'DELETE' },
   );
   if (!res.ok) throw new Error(`Failed: ${res.status}`);
@@ -498,7 +583,9 @@ export async function sendblueRegisterWebhook(
     const err = await res.json().catch(() => ({ detail: res.statusText }));
     throw new Error(err.detail || `Webhook registration failed: ${res.status}`);
   }
-  return res.json();
+  const result = await res.json();
+  if (!result.registered) throw new Error(`SendBlue refused the webhook (${result.status}).`);
+  return result;
 }
 
 export async function sendblueTest(
@@ -521,7 +608,9 @@ export async function sendblueTest(
     const err = await res.json().catch(() => ({ detail: res.statusText }));
     throw new Error(err.detail || `Test message failed: ${res.status}`);
   }
-  return res.json();
+  const result = await res.json();
+  if (!result.sent) throw new Error(`SendBlue refused the test message (${result.status}).`);
+  return result;
 }
 
 export async function sendblueHealth(): Promise<{ channel_connected: boolean; bridge_wired: boolean; ready: boolean }> {
@@ -595,7 +684,7 @@ export async function sendAgentMessage(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ content, mode, stream: true }),
   });
-  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+  if (!res.ok) throw await refusal(res);
 
   // If streaming, consume the SSE response so the agent runs
   const contentType = res.headers.get('content-type') || '';
@@ -687,7 +776,7 @@ export async function askAgent(agentId: string, content: string): Promise<AgentM
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ content, mode: 'immediate', stream: false }),
   });
-  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+  if (!res.ok) throw await refusal(res);
   return res.json();
 }
 
@@ -728,22 +817,6 @@ export interface AgentTrace {
   metadata?: Record<string, unknown>;
 }
 
-export interface ToolInfo {
-  name: string;
-  description: string;
-  category: string;
-  source: 'tool' | 'channel';
-  requires_credentials: boolean;
-  credential_keys: string[];
-  configured: boolean;
-}
-
-export async function fetchAvailableTools(): Promise<ToolInfo[]> {
-  const res = await apiFetch(`/v1/tools`);
-  if (!res.ok) throw new Error(`Failed: ${res.status}`);
-  const data = await res.json();
-  return data.tools || [];
-}
 
 export async function saveToolCredentials(
   toolName: string,
@@ -796,11 +869,6 @@ export async function fetchLearningLog(agentId: string): Promise<LearningLogEntr
   if (!res.ok) throw new Error(`Failed: ${res.status}`);
   const data = await res.json();
   return data.learning_log || [];
-}
-
-export async function triggerLearning(agentId: string): Promise<void> {
-  const res = await apiFetch(`/v1/managed-agents/${agentId}/learning/run`, { method: 'POST' });
-  if (!res.ok) throw new Error(`Failed: ${res.status}`);
 }
 
 export async function fetchAgentTraces(agentId: string, limit = 20): Promise<AgentTrace[]> {
@@ -893,7 +961,41 @@ export async function storeMemory(content: string, metadata?: Record<string, unk
   if (!res.ok) throw new Error(await memoryErrorDetail(res, 'Failed to store memory'));
 }
 
-export async function indexMemoryPath(path: string): Promise<{ chunks_indexed: number; note?: string }> {
+/** An earlier upload with the same file name. `added` is in seconds since 1970. */
+export interface EarlierUpload {
+  id: string;
+  title: string;
+  added: number;
+}
+
+/** An upload with the name of a different file added before. `title` tells it apart. */
+export interface KeptApartFile {
+  file: string;
+  title: string;
+  id?: string;
+  /** The newest first. */
+  earlier?: EarlierUpload[];
+}
+
+/** Deletes the upload `earlier`, which the newer upload `id` of the same file stands in for. */
+export async function deleteEarlierUpload(id: string, earlier: string): Promise<void> {
+  const res = await apiFetch('/v1/connectors/upload/replace', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, earlier }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(typeof body?.detail === 'string' ? body.detail : 'Jarvis could not delete it');
+  }
+}
+
+export interface SkippedFile {
+  file: string;
+  reason: string;
+}
+
+export async function indexMemoryPath(path: string): Promise<{ chunks_indexed: number; skipped: SkippedFile[] }> {
   const res = await apiFetch(`/v1/memory/index`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

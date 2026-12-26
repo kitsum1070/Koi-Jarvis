@@ -7,21 +7,27 @@ require a running Ollama daemon.
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence
 from unittest.mock import MagicMock
 
 import pytest
 
 from openjarvis.agents.research_loop import (
+    FOLLOW_UP_PROMPT,
     SEARCH_TOOL_SPEC,
     SYSTEM_PROMPT,
     ResearchAgent,
     _hit_url,
+    _periods,
     build_sources_for_client,
     renumber_citations,
+    shape_earlier_messages,
     shape_results_for_model,
 )
 from openjarvis.connectors.hybrid_search import SearchHit
+from openjarvis.core.run_control import RunControl, RunStopped, use_run
+from openjarvis.core.types import Message, Role
 
 
 class _MockEngine:
@@ -616,3 +622,198 @@ def test_final_answer_event_carries_renumbered_sources(
     # Two cited sources, in the order they appeared in the synthesis.
     assert [s["ref"] for s in final["sources"]] == [1, 2]
     assert [s["title"] for s in final["sources"]] == ["B", "A"]
+
+
+def _said(role: Role, text: str) -> Message:
+    return Message(role=role, content=text)
+
+
+def test_a_follow_up_is_written_out_before_the_research(
+    stub_search: MagicMock,
+) -> None:
+    engine = _MockEngine(
+        [
+            _text_response("What did Anna send last month?"),
+            _search_call("Anna"),
+            _text_response("done"),
+        ]
+    )
+    history = [
+        _said(Role.USER, "What did Anna send last week?"),
+        _said(Role.ASSISTANT, "Two emails [1] [2]."),
+    ]
+
+    result = ResearchAgent(engine=engine, search=stub_search).run(
+        "And last month?", history
+    )
+
+    rewrite, research = engine.calls[0], engine.calls[1]
+    assert rewrite["messages"][0].content == FOLLOW_UP_PROMPT
+    assert rewrite["messages"][1].content == (
+        "Earlier messages:\n\nUser: What did Anna send last week?\n\n"
+        "Reply: Two emails.\n\nLatest question: And last month?"
+    )
+    assert not rewrite.get("tools")
+    assert research["messages"][1].content == "What did Anna send last month?"
+    assert "Two emails" not in str(research["messages"])
+    assert result.usage["total_tokens"] == 75
+
+
+def test_an_empty_rewrite_keeps_the_question(stub_search: MagicMock) -> None:
+    engine = _MockEngine([_text_response(" "), _text_response("done")])
+
+    ResearchAgent(engine=engine, search=stub_search).run(
+        "And Ben?", [_said(Role.USER, "Mail from Anna?")]
+    )
+
+    assert engine.calls[1]["messages"][1].content == "And Ben?"
+
+
+def test_a_question_without_earlier_messages_is_sent_as_before(
+    stub_search: MagicMock,
+) -> None:
+    engine = _MockEngine([_text_response("done")])
+
+    ResearchAgent(engine=engine, search=stub_search).run("Anything new?")
+
+    _, question = engine.calls[0]["messages"]
+    assert len(engine.calls) == 1
+    assert question.content == "Anything new?"
+
+
+def test_earlier_messages_are_few_short_and_without_source_numbers() -> None:
+    history = [_said(Role.USER, f"question {n}") for n in range(8)]
+    history[3] = _said(Role.USER, "what is items[0] and [1]?")
+    history[4] = _said(Role.ASSISTANT, "A [1], b [2, 3] and [4](https://x.example).")
+    history[5] = _said(Role.ASSISTANT, "long " * 1000)
+    history[6] = _said(Role.ASSISTANT, "[1]")
+
+    shaped = [m.content for m in shape_earlier_messages(history)]
+
+    assert len(shaped) == 5  # six, less the one that was only a source number
+    assert shaped[0] == "question 2"
+    assert shaped[1] == "what is items[0] and [1]?"
+    assert shaped[2] == "A, b and [4](https://x.example)."
+    assert len(shaped[3]) <= 1501 and shaped[3].endswith("…")
+
+
+def test_a_stopped_run_starts_no_further_search_or_model_call(
+    stub_search: MagicMock,
+) -> None:
+    run = RunControl()
+    engine = _MockEngine([_search_call("a"), _text_response("never")])
+    stub_search.search.side_effect = lambda *args, **kwargs: run.stop() or []
+
+    with use_run(run), pytest.raises(RunStopped):
+        ResearchAgent(engine=engine, search=stub_search).run("anything")
+
+    assert stub_search.search.call_count == 1
+    assert len(engine.calls) == 1
+
+
+def test_a_plain_end_date_includes_that_day() -> None:
+    parse = ResearchAgent._parse_time_range
+
+    start, end = parse({"start": "2026-11-01", "end": "2026-11-30"})
+    assert start.isoformat() == "2026-11-01T00:00:00"
+    assert end.isoformat() == "2026-11-30T23:59:59.999999"
+
+    _, exact = parse({"end": "2026-11-30T09:00:00Z"})
+    assert exact.isoformat() == "2026-11-30T09:00:00+00:00"
+
+
+@pytest.mark.parametrize(
+    ("day", "expected"),
+    [
+        (
+            datetime(2026, 12, 22, 9),
+            "Yesterday was 2026-12-21. This week began on 2026-12-21; last week was "
+            "2026-12-14 to 2026-12-20. This month began on 2026-12-01; last month was "
+            "2026-11-01 to 2026-11-30.",
+        ),
+        (
+            datetime(2027, 1, 1, 9),
+            "Yesterday was 2026-12-31. This week began on 2026-12-28; last week was "
+            "2026-12-21 to 2026-12-27. This month began on 2027-01-01; last month was "
+            "2026-12-01 to 2026-12-31.",
+        ),
+    ],
+)
+def test_the_prompt_spells_out_recent_periods(day: datetime, expected: str) -> None:
+    assert _periods(day) == expected
+
+
+@pytest.mark.parametrize(
+    ("reply", "researched"),
+    [
+        ("<think>About Ben.</think>Mail from Ben?", "Mail from Ben?"),
+        ("About Ben.</think>\nMail from Ben?", "Mail from Ben?"),
+        ("<think>The user asks about Ben, so I", "And Ben?"),
+    ],
+)
+def test_reasoning_never_becomes_the_question(
+    stub_search: MagicMock, reply: str, researched: str
+) -> None:
+    engine = _MockEngine([_text_response(reply), _text_response("done")])
+
+    ResearchAgent(engine=engine, search=stub_search).run(
+        "And Ben?", [_said(Role.USER, "Mail from Anna?")]
+    )
+
+    assert engine.calls[1]["messages"][1].content == researched
+
+
+def test_a_rewrite_that_was_cut_off_is_not_used(stub_search: MagicMock) -> None:
+    cut_off = _text_response("Mail from Ben about the")
+    cut_off["usage"] = {"completion_tokens": 1000}
+    engine = _MockEngine([cut_off, _text_response("done")])
+
+    ResearchAgent(engine=engine, search=stub_search).run(
+        "And Ben?", [_said(Role.USER, "Mail from Anna?")]
+    )
+
+    assert engine.calls[1]["messages"][1].content == "And Ben?"
+
+
+def test_a_long_question_is_researched_word_for_word(stub_search: MagicMock) -> None:
+    engine = _MockEngine([_text_response("done")])
+    question = "A pasted email. " * 40 + "Find everything related to this."
+
+    ResearchAgent(engine=engine, search=stub_search).run(
+        question, [_said(Role.USER, "Mail from Anna?")]
+    )
+
+    assert len(engine.calls) == 1
+    assert engine.calls[0]["messages"][1].content == question
+
+
+def test_earlier_replies_keep_the_answer_and_not_the_reasoning() -> None:
+    history = [
+        _said(Role.ASSISTANT, "<think>" + "hmm " * 1000 + "</think>Casa Azul [1]."),
+        _said(Role.ASSISTANT, "Half an answer <think>and then"),
+        _said(Role.ASSISTANT, "x" + " " * 200_000 + "end"),
+    ]
+
+    assert [m.content for m in shape_earlier_messages(history)] == [
+        "Casa Azul.",
+        "Half an answer",
+        "x",
+    ]
+
+
+def test_an_empty_filtered_search_names_its_filters(stub_search: MagicMock) -> None:
+    filtered = _search_call("hotel")
+    filtered["tool_calls"][0]["arguments"] = json.dumps(
+        {"query": "hotel", "time_range": {"start": "2026-12-22"}, "sources": ["gmail"]}
+    )
+    engine = _MockEngine([filtered, _search_call("hotel"), _text_response("none")])
+
+    ResearchAgent(engine=engine, search=stub_search).run("Which hotel?")
+
+    results = [
+        json.loads(m.content)
+        for m in engine.calls[-1]["messages"]
+        if m.role == Role.TOOL
+    ]
+    assert "these filters: time_range, sources." in results[0]["hint"]
+    assert "hint" not in results[1]

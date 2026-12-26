@@ -218,8 +218,12 @@ chunks = ingest_path(Path("./docs/"))
 PDF files are read using `pdfplumber`, extracting text from each page and joining with double newlines. This requires the optional `pdfplumber` dependency:
 
 ```bash
-uv sync --extra memory-pdf
+uv sync --inexact --extra memory-pdf
 ```
+
+### Word and PowerPoint Support
+
+`.docx` and `.pptx` files are zip archives of XML and are read with the standard library, in `tools/storage/readers.py`. The same readers serve folders, uploads on the Data Sources page, mail attachments and the `file_read` tool.
 
 ---
 

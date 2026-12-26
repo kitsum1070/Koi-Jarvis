@@ -2,7 +2,7 @@ import { useRef, type ElementType } from 'react';
 import { AlertTriangle, ExternalLink, Eye, Lightbulb, ListChecks, Loader2 } from 'lucide-react';
 import { Button } from '../ui/button';
 import { Dialog, DialogContent, DialogTitle } from '../ui/dialog';
-import { BilingualTakeaway, InlineText, RecipeBlock, Section, VerdictBadge } from './ReelCard';
+import { BilingualTakeaway, InlineText, RecipeBlock, Section, VerdictBadge } from './ReelParts';
 import type { Reel } from '../../lib/igdigest-api';
 
 export interface ReelTakeawayProps {

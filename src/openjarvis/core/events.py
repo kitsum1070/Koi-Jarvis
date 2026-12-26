@@ -85,6 +85,9 @@ class EventType(str, Enum):
     FEEDBACK_RECEIVED = "feedback_received"
     # Reminders (openjarvis.reminders)
     REMINDER_DUE = "reminder_due"
+    REMINDER_SNOOZED = "reminder_snoozed"
+    # The morning summary, for the desktop buddy (openjarvis.server.morning_summary)
+    MORNING_SUMMARY = "morning_summary"
 
 
 @dataclass(slots=True)

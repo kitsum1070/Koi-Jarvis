@@ -1,10 +1,15 @@
-"""Check for newer OpenJarvis releases on PyPI."""
+"""Offer an update when this checkout's remote branch has newer commits.
+
+The PyPI package named ``openjarvis`` is the framework this project is built
+on, not this project, so its version says nothing about this copy.
+"""
 
 from __future__ import annotations
 
 import json
 import logging
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -15,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 _CACHE_PATH = get_config_dir() / "version-check.json"
 _CACHE_TTL = 86400  # 24 hours
-_PYPI_API = "https://pypi.org/pypi/openjarvis/json"
+_REMOTE_TIMEOUT = 15
 
 
 def _config_path() -> Path:
@@ -99,11 +104,11 @@ def _config_disabled() -> bool:
 
 
 def check_for_updates(command_name: str) -> None:
-    """Print a message if a newer version is available. Best-effort, never raises.
+    """Print a message if an update is available. Best-effort, never raises.
 
     Honors ``OPENJARVIS_NO_UPDATE_CHECK=1`` and ``CI=true`` — any
     truthy value (``1``, ``true``, ``yes``, ``on``) disables both the
-    PyPI poll and the banner. See ``_check_disabled`` for the full list.
+    look at the remote and the banner. See ``_check_disabled`` for the full list.
     """
     if command_name not in _CHECK_COMMANDS:
         return
@@ -116,108 +121,77 @@ def check_for_updates(command_name: str) -> None:
 
 
 def _do_check() -> None:
-    import openjarvis
+    from openjarvis.cli._install_detect import detect_install
 
-    current = openjarvis.__version__
-    # A source-build placeholder is not an old release. Comparing it with PyPI
-    # creates a permanent upgrade prompt even when Git is already up to date.
-    if "unknown" in current.lower():
+    info = detect_install()
+    if info.repo_root is None or not _update_waiting(info.repo_root):
         return
-    latest = _get_latest_version(current)
-    if latest is None:
-        return
+    sys.stderr.write(
+        f"\033[33mAn update to Koi-Jarvis is available.\n"
+        f"Update: {info.upgrade_command}\033[0m\n\n"
+    )
 
-    from packaging.version import InvalidVersion, Version
 
+def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run git in *repo* without letting it ask for a password."""
+    return subprocess.run(
+        ["git", *args],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        stdin=subprocess.DEVNULL,
+        timeout=_REMOTE_TIMEOUT,
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"},
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
+def _update_waiting(repo: Path) -> bool:
+    """Whether the branch this checkout follows has commits it lacks."""
+    head = _git(repo, "symbolic-ref", "-q", "HEAD").stdout.strip()
+    if not head:
+        return False
+    follows = _git(
+        repo,
+        "for-each-ref",
+        "--format=%(upstream:remotename) %(upstream:remoteref)",
+        head,
+    ).stdout.split()
+    if len(follows) != 2:
+        return False
+    commit = _latest_commit(repo, *follows)
+    if not commit:
+        return False
+    # Exit code 0 means HEAD contains the commit, 1 that it does not, and 128
+    # that this checkout has never fetched it.
+    return _git(repo, "merge-base", "--is-ancestor", commit, "HEAD").returncode != 0
+
+
+def _latest_commit(repo: Path, remote: str, ref: str) -> str | None:
+    """Return the newest commit of *ref* on *remote*, asking once a day."""
+    source = f"{repo} {remote} {ref}"
     try:
-        if Version(latest) > Version(current):
-            from openjarvis.cli._install_detect import detect_install
-
-            cmd = detect_install().upgrade_command
-            alternative = (
-                "" if cmd == "jarvis self-update" else "Or run: jarvis self-update\n"
-            )
-            sys.stderr.write(
-                f"\033[33mA new version of OpenJarvis is available "
-                f"(v{current} → v{latest})\n"
-                f"Update: {cmd}\n"
-                f"{alternative}\033[0m\n"
-            )
-    except InvalidVersion:
-        pass
-
-
-def _get_latest_version(current: str) -> str | None:
-    """Return the latest non-prerelease version string from cache or PyPI.
-
-    Returns ``None`` on network/parse failures rather than caching a stale
-    or empty result. Dev/pre-release versions (``.devN``, ``aN``, ``bN``,
-    ``rcN``) are filtered out so users on a stable release are not nudged
-    to a rolling autotag build — they can still opt in via ``--pre``.
-    """
-    try:
-        if _CACHE_PATH.exists():
-            data = json.loads(_CACHE_PATH.read_text())
-            last_check = data.get("last_check", 0)
-            if time.time() - last_check < _CACHE_TTL:
-                cached = data.get("latest_version")
-                return cached or None
+        data = json.loads(_CACHE_PATH.read_text(encoding="utf-8"))
+        fresh = time.time() - data["last_check"] < _CACHE_TTL
+        if fresh and data["source"] == source and data["commit"]:
+            return data["commit"]
     except Exception:
         pass
 
-    latest = _fetch_latest_stable()
-    if not latest:
+    result = _git(repo, "ls-remote", remote, ref)
+    if result.returncode or not result.stdout.strip():
+        logger.debug("Update check failed: %s", result.stderr.strip())
         return None
+    commit = result.stdout.split()[0]
 
     try:
         _CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
         _CACHE_PATH.write_text(
-            json.dumps(
-                {
-                    "last_check": time.time(),
-                    "latest_version": latest,
-                    "current_version": current,
-                }
-            )
+            json.dumps({"last_check": time.time(), "source": source, "commit": commit}),
+            encoding="utf-8",
         )
-    except Exception:
+    except OSError:
         pass
-
-    return latest
-
-
-def _fetch_latest_stable() -> str | None:
-    """Query PyPI and return the highest non-prerelease version, or ``None``."""
-    try:
-        import urllib.request
-
-        with urllib.request.urlopen(_PYPI_API, timeout=3) as resp:
-            data = json.loads(resp.read())
-    except Exception as exc:
-        logger.debug("PyPI poll failed: %s", exc)
-        return None
-
-    try:
-        from packaging.version import InvalidVersion, Version
-    except ImportError:
-        # Fall back to the raw info.version if packaging isn't installed.
-        return data.get("info", {}).get("version") or None
-
-    releases = data.get("releases", {})
-    stable: list[Version] = []
-    for raw in releases.keys():
-        try:
-            v = Version(raw)
-        except InvalidVersion:
-            continue
-        if v.is_prerelease or v.is_devrelease:
-            continue
-        stable.append(v)
-
-    if stable:
-        return str(max(stable))
-
-    # No stable releases yet — fall back to info.version (handles brand-new
-    # projects that have only published dev releases).
-    info_version = data.get("info", {}).get("version")
-    return info_version or None
+    return commit

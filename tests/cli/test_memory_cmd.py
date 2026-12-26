@@ -69,6 +69,23 @@ def test_memory_index_replaces_existing_source(tmp_path: Path, monkeypatch):
     assert updated[0].source == str(doc)
 
 
+def test_memory_index_stores_full_paths(tmp_path: Path, monkeypatch):
+    """A folder named by a short path is replaced when it is added in full."""
+    _register_sqlite()
+    folder = tmp_path / "notes"
+    folder.mkdir()
+    (folder / "plan.txt").write_text("The plan has four chapters", encoding="utf-8")
+    memory = SQLiteMemory(db_path=tmp_path / "mem.db")
+    mod = importlib.import_module("openjarvis.cli.memory_cmd")
+    monkeypatch.setattr(mod, "_get_backend", lambda b=None: memory)
+    monkeypatch.chdir(tmp_path)
+
+    for path in ("notes", str(folder)):
+        assert CliRunner().invoke(cli, ["memory", "index", path]).exit_code == 0
+    assert memory.count() == 1
+    assert memory.sources() == [str(folder.resolve() / "plan.txt")]
+
+
 def test_memory_index_nonexistent(tmp_path: Path):
     """Indexing a nonexistent path should fail."""
     _register_sqlite()
@@ -262,3 +279,25 @@ def test_memory_clear_empty(tmp_path: Path, monkeypatch):
     result = CliRunner().invoke(cli, ["memory", "clear"])
     assert result.exit_code == 0
     assert "No memory facts to clear" in result.output
+
+
+def test_memory_forget_deletes_the_chosen_fact(tmp_path: Path, monkeypatch):
+    store = _patch_fact_store(monkeypatch, tmp_path)
+    store.add_many(["one", "two [b]", "three"])
+
+    aborted = CliRunner().invoke(cli, ["memory", "forget", "2"], input="n\n")
+    assert "two [b]" in aborted.output
+    assert store.count() == 3
+
+    result = CliRunner().invoke(cli, ["memory", "forget", "2"], input="y\n")
+    assert result.exit_code == 0
+    assert [f.text for f in store.list()] == ["one", "three"]
+
+
+def test_memory_forget_rejects_an_unknown_index(tmp_path: Path, monkeypatch):
+    store = _patch_fact_store(monkeypatch, tmp_path)
+    store.add("only")
+    for index in ("0", "2"):
+        result = CliRunner().invoke(cli, ["memory", "forget", index, "--yes"])
+        assert result.exit_code == 1
+    assert store.count() == 1

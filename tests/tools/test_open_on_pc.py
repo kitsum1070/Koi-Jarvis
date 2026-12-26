@@ -126,6 +126,88 @@ def test_several_files_ask_which(monkeypatch, tmp_path):
     assert target is None and "More than one file" in problem
 
 
+CHINESE_APPS = [
+    *APPS,
+    {"name": "WeChat", "id": "wechat"},
+    {"name": "网易云音乐", "id": "netease"},
+    {"name": "Calculator", "id": "calc"},
+]
+
+
+@pytest.fixture
+def places(tmp_path):
+    """A search folder with project folders and files in Chinese and English."""
+    for folder in ("論文大綱", "實習報告", "旅行/台北", "OpenJarvis", "OpenJarvis old"):
+        (tmp_path / folder).mkdir(parents=True)
+    for file in (
+        "論文大綱/第一章.docx",
+        "實習報告/實習報告 v2.docx",
+        "開會筆記.txt",
+        "Café menu.pdf",
+        "about openjarvis.md",
+    ):
+        (tmp_path / file).write_text("x", encoding="utf-8")
+    return Opener(
+        apps=lambda: CHINESE_APPS, settings={"search_folders": [str(tmp_path)]}
+    )
+
+
+@pytest.mark.parametrize(
+    "said, kind, label",
+    [
+        ("論文大綱", "folder", "論文大綱"),
+        ("打開我的論文大綱資料夾", "folder", "論文大綱"),
+        ("論文大綱個資料夾", "folder", "論文大綱"),
+        ("唔該幫我打開實習報告嘅文件夾", "folder", "實習報告"),
+        ("台北", "folder", "台北"),
+        ("第一章", "file", "第一章.docx"),
+        ("開會筆記", "file", "開會筆記.txt"),
+        ("cafe menu", "file", "Café menu.pdf"),
+        ("the openjarvis folder", "folder", "OpenJarvis"),
+        ("openjarvis", "folder", "OpenJarvis"),
+        ("about openjarvis", "file", "about openjarvis.md"),
+        ("微信", "app", "WeChat"),
+        ("打開YouTube", "website", "YouTube"),
+    ],
+)
+def test_finds_names_in_chinese_and_english(places, said, kind, label):
+    target, problem = places.resolve(said)
+    assert problem == ""
+    assert (target.kind, target.label) == (kind, label)
+
+
+def test_traditional_and_simplified_names_are_the_same(places):
+    pytest.importorskip("opencc")
+    assert places.resolve("論文大纲")[0].label == "論文大綱"
+    assert places.resolve("网易雲音樂")[0].label == "网易云音乐"
+    assert places.resolve("計算機")[0].label == "Calculator"
+    assert places.resolve("藍牙設定")[0].value == "ms-settings:bluetooth"
+    assert places.resolve_exact("網易雲音樂").label == "网易云音乐"
+    assert places.resolve_exact("微信").label == "WeChat"
+    assert places.resolve_exact("論文大綱") is None
+
+
+def test_two_folders_ask_which(places):
+    target, problem = places.resolve("jarvis folder")
+    assert target is None and "More than one folder" in problem
+
+
+@pytest.mark.parametrize(
+    "raw, cleaned",
+    [
+        ("個人簡歷", "個人簡歷"),
+        ("請假信", "請假信"),
+        ("開會筆記", "開會筆記"),
+        ("幫我打開個人簡歷", "個人簡歷"),
+        ("打開「論文大綱」", "論文大綱"),
+        ("資料夾", "資料夾"),
+        ("D:/我的文件/資料夾", "D:/我的文件/資料夾"),
+    ],
+)
+def test_clean_target_keeps_chinese_names_whole(raw, cleaned):
+    assert clean_target(raw) == cleaned
+
+
 def test_open_launches_and_reports(monkeypatch):
     monkeypatch.setattr(proc_util, "IS_WINDOWS", True)
     launched = []

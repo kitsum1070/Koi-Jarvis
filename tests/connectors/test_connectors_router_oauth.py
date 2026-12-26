@@ -31,6 +31,7 @@ import json
 from pathlib import Path
 from typing import Any, Iterator
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -276,6 +277,26 @@ def test_oauth_start_redirects_to_consent(
     assert "oauth%2Fcallback" in location or "oauth/callback" in location
 
 
+@pytest.mark.parametrize("host", ["localhost:8000", "127.0.0.1:8000"])
+def test_the_spotify_hint_names_the_address_the_sign_in_uses(
+    client: TestClient, host: str
+) -> None:
+    headers = {"host": host}
+    setup = client.get("/v1/connectors/spotify", headers=headers).json()["oauth_setup"]
+    with patch(
+        "openjarvis.connectors.oauth.get_client_credentials",
+        return_value=("id", "secret"),
+    ):
+        start = client.get(
+            "/v1/connectors/spotify/oauth/start",
+            headers=headers,
+            follow_redirects=False,
+        )
+    sent = parse_qs(urlsplit(start.headers["location"]).query)["redirect_uri"][0]
+    assert sent == "http://127.0.0.1:8000/v1/connectors/spotify/oauth/callback"
+    assert setup["setup_hint"].endswith(f" {sent}")
+
+
 def test_oauth_start_without_creds_returns_400(client: TestClient) -> None:
     resp = client.get("/v1/connectors/gdrive/oauth/start", follow_redirects=False)
     assert resp.status_code == 400
@@ -370,3 +391,126 @@ def test_oauth_callback_rejects_missing_access_token_without_false_success(
     from openjarvis.connectors.spotify import SpotifyConnector
 
     assert SpotifyConnector().is_connected() is False
+
+
+def test_oauth_callback_escapes_the_provider_error(client: TestClient) -> None:
+    resp = client.get(
+        "/v1/connectors/gdrive/oauth/callback",
+        params={"error": "<script>alert(1)</script>"},
+    )
+    assert "<script>alert(1)" not in resp.text
+
+
+# ---------------------------------------------------------------------------
+# Signing in again to a connected source
+# ---------------------------------------------------------------------------
+
+
+def test_signing_in_again_reports_each_attempt(client: TestClient) -> None:
+    import openjarvis.connectors.oauth as oauth_mod
+
+    def sign_in() -> dict[str, Any]:
+        return client.get("/v1/connectors/gdrive").json()["sign_in"]
+
+    client.post("/v1/connectors/gdrive/connect", json={"code": _CLIENT_PAIR})
+    assert sign_in() == {"attempts": 0, "ok": False}
+
+    client.get("/v1/connectors/gdrive/oauth/callback?error=access_denied")
+    assert sign_in() == {"attempts": 1, "ok": False}
+
+    with patch.object(
+        oauth_mod, "_exchange_token", return_value={"access_token": "new"}
+    ):
+        client.get("/v1/connectors/gdrive/oauth/callback?code=ok")
+    assert sign_in() == {"attempts": 2, "ok": True}
+
+
+def test_failed_sign_in_keeps_the_saved_tokens(
+    client: TestClient, hermetic_connectors: Path
+) -> None:
+    import openjarvis.connectors.oauth as oauth_mod
+
+    saved = json.dumps(
+        {
+            "access_token": "old",
+            "refresh_token": "old-refresh",
+            "client_id": "id",
+            "client_secret": "secret",
+        }
+    )
+    path = hermetic_connectors / "gdrive.json"
+    path.write_text(saved, encoding="utf-8")
+
+    client.get("/v1/connectors/gdrive/oauth/callback?error=access_denied")
+    with patch.object(oauth_mod, "_exchange_token", side_effect=RuntimeError("no")):
+        client.get("/v1/connectors/gdrive/oauth/callback?code=bad")
+
+    assert path.read_text(encoding="utf-8") == saved
+
+
+def test_signing_in_again_keeps_the_index_and_resumes_expired_siblings(
+    client: TestClient, hermetic_connectors: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    import openjarvis.connectors.oauth as oauth_mod
+    from openjarvis.connectors._stubs import Document
+    from openjarvis.connectors.gcalendar import GCalendarConnector
+    from openjarvis.connectors.gcontacts import GContactsConnector
+    from openjarvis.connectors.pipeline import IngestionPipeline
+    from openjarvis.connectors.store import KnowledgeStore
+    from openjarvis.connectors.sync_engine import SyncEngine
+
+    client.post("/v1/connectors/gdrive/connect", json={"code": _CLIENT_PAIR})
+    with KnowledgeStore() as store:
+        pipeline = IngestionPipeline(store=store)
+        pipeline.ingest(
+            [
+                Document(
+                    doc_id="gdrive:1",
+                    source="gdrive",
+                    doc_type="document",
+                    content="Quarterly plan",
+                )
+            ]
+        )
+        with SyncEngine(pipeline=pipeline) as engine:
+            engine._save_checkpoint(
+                "gdrive", 1, cursor="page-2", last_sync="2026-01-01"
+            )
+            engine._save_checkpoint(
+                "gcalendar", 4, error="Google token refresh failed (400): {}"
+            )
+            engine._save_checkpoint("gcontacts", 2, error="Connection reset")
+
+    synced: list[str] = []
+    resumed = threading.Event()
+
+    def record(connector_id: str):
+        def sync(self, **_kwargs):
+            synced.append(connector_id)
+            resumed.set()
+            return iter(())
+
+        return sync
+
+    monkeypatch.setattr(GCalendarConnector, "sync", record("gcalendar"))
+    monkeypatch.setattr(GContactsConnector, "sync", record("gcontacts"))
+
+    with patch.object(
+        oauth_mod, "_exchange_token", return_value={"access_token": "new"}
+    ):
+        resp = client.get("/v1/connectors/gdrive/oauth/callback?code=ok")
+    assert resp.status_code == 200
+    assert resumed.wait(20)
+    assert synced == ["gcalendar"]
+
+    with KnowledgeStore() as store:
+        with SyncEngine(pipeline=IngestionPipeline(store=store)) as engine:
+            checkpoint = engine.get_checkpoint("gdrive")
+        chunks = store._conn.execute(
+            "SELECT COUNT(*) FROM knowledge_chunks WHERE source = 'gdrive'"
+        ).fetchone()[0]
+    assert checkpoint["cursor"] == "page-2"
+    assert checkpoint["last_sync"] == "2026-01-01"
+    assert chunks >= 1

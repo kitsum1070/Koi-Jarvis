@@ -33,6 +33,28 @@ afterEach(() => {
 });
 
 describe('setModels', () => {
+  it('uses the server default regardless of response order', async () => {
+    const { useAppStore } = await import('./store');
+    const info = { model: 'second', agent: null, engine: 'test' };
+    useAppStore.getState().setModels([model('first'), model('second')]);
+    useAppStore.getState().setServerInfo(info);
+    expect(useAppStore.getState().selectedModel).toBe('second');
+    useAppStore.getState().setServerInfo(null);
+    useAppStore.getState().setModels([]);
+    useAppStore.getState().setServerInfo(info);
+    useAppStore.getState().setModels([model('first'), model('second')]);
+    expect(useAppStore.getState().selectedModel).toBe('second');
+  });
+
+  it('keeps a deliberate selection when the list refreshes', async () => {
+    const { useAppStore } = await import('./store');
+    useAppStore.getState().setModels([model('first'), model('second')]);
+    useAppStore.getState().setSelectedModel('first');
+    useAppStore.getState().setServerInfo({ model: 'second', agent: null, engine: 'test' });
+    useAppStore.getState().setModels([model('second')]);
+    expect(useAppStore.getState().selectedModel).toBe('first');
+    expect(useAppStore.getState().selectedModelExplicit).toBe(true);
+  });
   it('does not select an embedding-only model', async () => {
     const { useAppStore } = await import('./store');
 

@@ -806,3 +806,72 @@ async def test_stream_full_routes_to_openai():
     mock_client.chat.completions.create.assert_called_once()
     assert result[0].content == "hi"
     assert result[1].finish_reason == "stop"
+
+
+# ---------------------------------------------------------------------------
+# What a stream used
+# ---------------------------------------------------------------------------
+
+
+async def _usage_of(stream) -> list[dict]:
+    return [chunk.usage async for chunk in stream if chunk.usage]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "reported", "cost"),
+    [("gpt-4o", {}, 0.0125), ("openrouter/a/b", {"cost": 0.07}, 0.07)],
+)
+async def test_an_openai_stream_ends_with_what_it_used(model, reported, cost):
+    usage = SimpleNamespace(prompt_tokens=1000, completion_tokens=1000, **reported)
+    chunks = [
+        _openai_chunk(content="Hello"),
+        _openai_chunk(finish_reason="stop"),
+        SimpleNamespace(choices=[], usage=usage),
+    ]
+    client = MagicMock()
+    client.chat.completions.create.return_value = iter(chunks)
+    engine = _make_cloud_engine(openai_client=client)
+    engine._openrouter_client = client
+
+    used = await _usage_of(
+        engine._stream_full_openai(
+            [Message(role=Role.USER, content="hi")],
+            model=model,
+            temperature=0.7,
+            max_tokens=100,
+        )
+    )
+    assert len(used) == 1
+    assert used[0]["cost_usd"] == pytest.approx(cost)
+    assert used[0]["total_tokens"] == 2000
+
+
+@pytest.mark.asyncio
+async def test_an_anthropic_stream_ends_with_what_it_used():
+    class Stream:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def __iter__(self):
+            return iter(())
+
+        def get_final_message(self):
+            usage = SimpleNamespace(input_tokens=1000, output_tokens=1000)
+            return SimpleNamespace(usage=usage, content=[])
+
+    client = MagicMock()
+    client.messages.stream.return_value = Stream()
+    engine = _make_cloud_engine(anthropic_client=client)
+    used = await _usage_of(
+        engine._stream_full_anthropic(
+            [Message(role=Role.USER, content="hi")],
+            model="claude-sonnet-4-20250514",
+            temperature=0.7,
+            max_tokens=100,
+        )
+    )
+    assert used[0]["cost_usd"] == pytest.approx(0.018)

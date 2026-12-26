@@ -6,15 +6,16 @@
 import { BrowserWindow, screen } from 'electron';
 import { sameBox, type Box } from '@shared/placement';
 import { placedOnScreen, screenBounds } from '@shared/lyricsLook';
+import { chosenScreen } from '@shared/screens';
 import { store } from './context';
-import { loadPage, PRELOAD, reloadWhenCrashed, ui } from './ui';
+import { loadPage, PRELOAD, reloadWhenCrashed, screens, ui } from './ui';
 
-/** The screen lyrics go on: hers, or the main one if the user chose that. */
+/** The screen lyrics go on: the one the user chose while it is connected, or else hers. */
 function lyricsArea(): Box {
+  const chosen = chosenScreen(store.get().lyricsLook, screens());
   const display =
-    store.get().lyricsLook.screen === 'main'
-      ? screen.getPrimaryDisplay()
-      : screen.getDisplayNearestPoint(ui.anchor);
+    (chosen && screen.getAllDisplays().find((d) => d.id === chosen.id)) ??
+    screen.getDisplayNearestPoint(ui.anchor);
   return display.workArea;
 }
 
@@ -32,6 +33,8 @@ export function syncLyricsWindow(): void {
     createLyricsWindow(bounds);
   } else if (!sameBox(ui.lyricsWin.getBounds(), bounds)) {
     ui.lyricsWin.setBounds(bounds);
+    // Windows rescales a window that lands on a monitor with other scaling; set it once more.
+    if (!sameBox(ui.lyricsWin.getBounds(), bounds)) ui.lyricsWin.setBounds(bounds);
   }
 }
 

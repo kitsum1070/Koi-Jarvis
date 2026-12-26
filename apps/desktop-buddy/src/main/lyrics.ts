@@ -6,6 +6,7 @@
 import { app, type MenuItemConstructorOptions } from 'electron';
 import {
   applyLyricsMessage,
+  choiceName,
   initialLyricsView,
   lyricsStatusText,
   offsetReply,
@@ -189,12 +190,43 @@ export function nudgeFromPage(deltaMs: unknown): void {
 const resetLyrics = () =>
   void lyricsAction(async () => offsetReply(await jarvis.lyricsOffset({ reset: true })));
 
-const wrongLyrics = () =>
-  void lyricsAction(async () =>
-    (await jarvis.lyricsWrong()) === 'synced'
-      ? 'Trying other lyrics for this song.'
-      : 'No other lyrics found, so they are hidden for this song.',
-  );
+export const wrongLyrics = () =>
+  void lyricsAction(async () => {
+    const status = await jarvis.lyricsWrong();
+    if (status === 'synced') return 'Trying other lyrics for this song.';
+    if (status === 'plain') return 'Found other words for this song, but no timing.';
+    return 'No other lyrics found, so they are hidden for this song.';
+  });
+
+const chooseLyrics = (ref: string) =>
+  void lyricsAction(async () => {
+    await jarvis.lyricsChoose(ref);
+    return null; // they show at once
+  });
+
+const lookAgain = () =>
+  void lyricsAction(async () => {
+    await jarvis.lyricsLookAgain();
+    return 'Looking for lyrics again.';
+  });
+
+/** Every set of lyrics found for the song, the one showing ticked. */
+function choicesMenu(): MenuItemConstructorOptions[] {
+  const items = new Map<string, MenuItemConstructorOptions>();
+  for (const choice of lyricsView.lyrics.choices) {
+    const name = choiceName(choice);
+    // Copies that read the same here differ by a moment of timing at most.
+    if (items.has(name) && !choice.shown) continue;
+    items.set(name, {
+      // "&" would underline the next letter instead of showing.
+      label: name.replaceAll('&', '&&'),
+      type: 'checkbox',
+      checked: choice.shown,
+      click: () => chooseLyrics(choice.ref),
+    });
+  }
+  return [...items.values()];
+}
 
 const hideSongLyrics = (hidden: boolean) =>
   void lyricsAction(async () => {
@@ -221,6 +253,7 @@ export function lyricsMenu(): MenuItemConstructorOptions[] {
   const timed = song && (status === 'synced' || status === 'hidden');
   const found = timed || (song && (status === 'plain' || status === 'instrumental'));
   const lookupOff = song && status === 'lookup_off';
+  const choices = song ? choicesMenu() : [];
   return [
     ...(preview
       ? [{ label: 'Stop preview', click: () => stopPreview() }, { type: 'separator' as const }]
@@ -251,6 +284,17 @@ export function lyricsMenu(): MenuItemConstructorOptions[] {
     },
     { type: 'separator' },
     { label: 'Wrong lyrics', enabled: found, click: () => wrongLyrics() },
+    {
+      label: 'Choose lyrics',
+      enabled: choices.some((c) => !c.checked),
+      submenu: choices,
+    },
+    {
+      // A video is only looked up when its title looks like a song's.
+      label: status === 'not_song' ? 'Look for lyrics anyway' : 'Look again',
+      enabled: song && !lookupOff && status !== 'loading' && status !== 'idle',
+      click: () => lookAgain(),
+    },
     v.lyrics.hidden
       ? { label: 'Show for this song', enabled: song, click: () => hideSongLyrics(false) }
       : { label: 'Hide for this song', enabled: timed, click: () => hideSongLyrics(true) },

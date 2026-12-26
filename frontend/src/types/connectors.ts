@@ -37,10 +37,14 @@ export interface ConnectorInfo {
   display_name: string;
   auth_type: "oauth" | "local" | "bridge" | "filesystem" | "token";
   connected: boolean;
+  /** Whether the source can be connected on the computer Jarvis runs on. */
+  available?: boolean;
   auth_url?: string;
   mcp_tools?: string[];
   chunks?: number;
   oauth_setup?: OAuthSetupInfo | null;
+  /** The latest browser sign-in: how many there have been and how it ended. */
+  sign_in?: { attempts: number; ok: boolean };
 }
 
 export interface SyncStatus {
@@ -56,6 +60,8 @@ export interface SyncStatus {
   oldest_item_date?: string | null;
   last_sync: string | null;
   error: string | null;
+  /** The last sync failed because the saved sign-in no longer works. */
+  needs_sign_in?: boolean;
 }
 
 export interface ConnectRequest {
@@ -122,7 +128,7 @@ export const SOURCE_CATALOG: ConnectorMeta[] = [
     description: 'Paste text or upload files',
     unitLabel: 'documents',
     steps: [
-      { label: 'Accepts .txt, .md, .pdf, .docx and .csv files.' },
+      { label: 'Accepts .txt, .md, .csv, .pdf, .docx and .pptx files.' },
     ],
     inputFields: [],
   },
@@ -173,6 +179,7 @@ export const SOURCE_CATALOG: ConnectorMeta[] = [
       'Most providers need an app password, not your normal password.',
       'TLS usually uses port 993, STARTTLS port 143.',
       'Only public server addresses are accepted.',
+      'Outlook.com, Hotmail and Microsoft 365 do not work here. Microsoft no longer accepts passwords or app passwords from other apps.',
     ],
     inputFields: [
       { name: 'email', placeholder: 'you@example.com', type: 'text' },
@@ -468,23 +475,12 @@ export const SOURCE_CATALOG: ConnectorMeta[] = [
     unitLabel: 'emails',
     steps: [
       {
-        label: 'In the Azure Portal, open App registrations → "+ New registration". Name it "Koi-Jarvis", choose "Accounts in this organizational directory only" and click Register.',
-        url: 'https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade',
-        urlLabel: 'Open Azure App Registrations',
-      },
-      {
-        label: '"API permissions" → "Add a permission" → "Microsoft Graph" → "Delegated permissions" → tick "Mail.Read" → "Add permissions".',
-      },
-      {
-        label: '"Certificates & secrets" → "New client secret" → "Add". Copy the "Value" now; it is shown only once.',
-      },
-      {
-        label: 'From "Overview", copy the "Application (client) ID". Paste it and the secret below.',
+        label: 'Microsoft no longer accepts passwords or app passwords from other apps, so signing in again is likely to fail. Emails already indexed stay searchable.',
       },
     ],
     inputFields: [
-      { name: 'email', placeholder: 'Application (client) ID', type: 'text' },
-      { name: 'password', placeholder: 'Client Secret Value', type: 'password' },
+      { name: 'email', placeholder: 'you@outlook.com', type: 'text' },
+      { name: 'password', placeholder: 'App password', type: 'password' },
     ],
   },
   {

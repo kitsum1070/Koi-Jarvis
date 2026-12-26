@@ -12,6 +12,8 @@ from typing import Any
 from fastapi import APIRouter, Request, Response
 from starlette.responses import PlainTextResponse
 
+from openjarvis.agents.manager import is_paused
+
 logger = logging.getLogger(__name__)
 
 
@@ -156,6 +158,8 @@ def create_webhook_router(
                         aid = agent.get("id", "")
                         for b in mgr.list_channel_bindings(aid):
                             if b.get("channel_type") == "twilio":
+                                if is_paused(agent):
+                                    return
                                 cfg = b.get("config", {})
                                 sid = cfg.get("account_sid", "")
                                 tok = cfg.get("auth_token", "")

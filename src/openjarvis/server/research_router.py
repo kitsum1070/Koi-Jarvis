@@ -25,7 +25,16 @@ import logging
 import re
 import threading
 import time
-from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
+from typing import (
+    Any,
+    AsyncGenerator,
+    Callable,
+    Dict,
+    List,
+    Literal,
+    Optional,
+    Sequence,
+)
 
 from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
@@ -39,9 +48,11 @@ from openjarvis.connectors.embeddings import OllamaEmbedder
 from openjarvis.connectors.hybrid_search import HybridSearch
 from openjarvis.connectors.store import KnowledgeStore
 from openjarvis.core.config import DEFAULT_CONFIG_DIR, JarvisConfig, load_config
-from openjarvis.core.types import TelemetryRecord
+from openjarvis.core.run_control import RunControl, RunStopped, use_run
+from openjarvis.core.types import Message, Role, TelemetryRecord
 from openjarvis.engine._base import InferenceEngine
 from openjarvis.engine._discovery import get_engine
+from openjarvis.server.disconnect import stop_on_disconnect
 from openjarvis.telemetry.store import TelemetryStore
 
 logger = logging.getLogger(__name__)
@@ -328,6 +339,11 @@ class _LiveGPUSampler:
 # ---------------------------------------------------------------------------
 
 
+class EarlierMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
 class ResearchRequest(BaseModel):
     query: str = Field(..., description="Natural-language question to research.")
     # Preferred planner model from the active chat selector. Server-side
@@ -335,6 +351,10 @@ class ResearchRequest(BaseModel):
     # desired.
     model: Optional[str] = Field(
         default=None, description="Preferred planner model for this request."
+    )
+    history: List[EarlierMessage] = Field(
+        default_factory=list,
+        description="The conversation before the question, oldest first.",
     )
 
 
@@ -382,6 +402,8 @@ async def _stream_research(
     active_engine_key: str = "",
     active_model: str = "",
     request_model: str = "",
+    history: Sequence[EarlierMessage] = (),
+    request: Request | None = None,
 ) -> AsyncGenerator[str, None]:
     """Drive ResearchAgent on a worker thread; yield SSE frames as they land.
 
@@ -389,6 +411,8 @@ async def _stream_research(
     same two-frame contract: ``{"type": "error", ...}`` followed by
     ``{"type": "done", "usage": {...}}``. The client can rely on always
     seeing a ``done`` frame, even when the agent never started.
+
+    Closing the connection stops the agent before its next step.
     """
     # Phase 1: setup. Failures here (planner engine down, DB locked, etc.)
     # yield error + done and return — nothing has been emitted yet so the
@@ -455,12 +479,15 @@ async def _stream_research(
         )
 
     sampler = _LiveGPUSampler(on_sample=_emit_live_sample)
+    run = RunControl()
+    earlier = [Message(role=Role(m.role), content=m.content) for m in history]
 
     def _run() -> None:
         t0 = time.time()
         sampler.start()
         try:
-            result = agent.run(query)
+            with use_run(run):
+                result = agent.run(query, earlier)
             usage_dict = dict(result.usage)
             totals = sampler.stop()
             # Persist token usage *and* GPU energy/power so /v1/telemetry/energy
@@ -483,6 +510,8 @@ async def _stream_research(
                 queue.put_nowait,
                 {"type": "_usage", "usage": usage_dict},
             )
+        except RunStopped:
+            sampler.stop()
         except Exception as exc:  # noqa: BLE001
             logger.exception("research agent crashed: %s", exc)
             # Stop the sampler on failure too so we don't leak the polling thread
@@ -499,6 +528,11 @@ async def _stream_research(
             loop.call_soon_threadsafe(queue.put_nowait, _DONE)
 
     task = asyncio.create_task(asyncio.to_thread(_run))
+    watcher = (
+        asyncio.create_task(stop_on_disconnect(request, run))
+        if request is not None
+        else None
+    )
 
     final_answer: Optional[str] = None
     final_usage: Dict[str, int] = {}
@@ -550,6 +584,9 @@ async def _stream_research(
         )
         yield _sse({"type": "done", "usage": final_usage, "sources": final_sources})
     finally:
+        run.stop()
+        if watcher is not None:
+            watcher.cancel()
         # The worker may still be cleaning up (rarely) — make sure we don't
         # leak a dangling task. Swallow any straggler exception so a worker
         # failure during teardown doesn't escape the generator after we've
@@ -587,6 +624,8 @@ async def research(req: ResearchRequest, request: Request) -> StreamingResponse:
             active_engine_key=active_engine_key,
             active_model=active_model,
             request_model=req.model or "",
+            history=req.history,
+            request=request,
         ),
         media_type="text/event-stream",
         headers={
@@ -597,4 +636,4 @@ async def research(req: ResearchRequest, request: Request) -> StreamingResponse:
     )
 
 
-__all__ = ["router", "ResearchRequest"]
+__all__ = ["EarlierMessage", "ResearchRequest", "router"]

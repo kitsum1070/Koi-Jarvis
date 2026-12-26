@@ -43,6 +43,8 @@ export function sampleLyricsView(now: number): LyricsView {
       provider: '',
       hasPlain: false,
       hidden: false,
+      note: '',
+      choices: [],
     },
   };
 }

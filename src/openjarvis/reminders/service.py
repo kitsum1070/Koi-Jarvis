@@ -12,9 +12,12 @@ Other systems have no notification to show, so there the ``reminder_due``
 event is the whole delivery.
 
 Reminders that came due while Jarvis was closed are shown when it starts,
-marked with the time they were due, unless they are more than
-``MISSED_AFTER_HOURS`` old; those are only marked as missed. The same limit
-ends the retries of a notification that keeps failing.
+marked with the time they were due. Those more than ``MISSED_AFTER_HOURS``
+old are marked as missed and told about together, in one notification that
+opens the dashboard's Reminders page. The same limit ends the retries of a
+notification that keeps failing. A repeating reminder
+moves on from a missed time to its latest one, so it is shown once however
+long Jarvis was closed (see ``ReminderStore``).
 """
 
 from __future__ import annotations
@@ -22,21 +25,32 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from dataclasses import replace
 from datetime import datetime
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 from openjarvis.platform.windows import IS_WINDOWS
-from openjarvis.reminders.store import DONE, MISSED, Reminder, ReminderStore, get_store
+from openjarvis.reminders.store import (
+    DONE,
+    MISSED,
+    MISSED_AFTER_HOURS,
+    Reminder,
+    ReminderStore,
+    get_store,
+)
 
 logger = logging.getLogger(__name__)
 
 MAX_SLEEP = 30.0
 LATE_NOTE_SECONDS = 120
-MISSED_AFTER_HOURS = 12
 RETRY_FIRST = 30.0
 RETRY_MAX = 300.0
+#: How often to try a notification about missed reminders: about 90 minutes.
+MISSED_NOTICE_TRIES = 20
+_NAMED_MISSED = 3
 
 Notifier = Callable[[Reminder, str], None]
+MissedNotifier = Callable[[str, str], None]
 
 
 def retry_delay(attempts: int) -> float:
@@ -55,6 +69,10 @@ def reminder_sound_on() -> bool:
     return section.get("sound", True) is not False
 
 
+def _toast_tag(reminder: Reminder) -> str:
+    return f"r{reminder.number}"  # a repeat replaces its last notification
+
+
 def _default_notifier(reminder: Reminder, footer: str) -> None:
     from openjarvis.reminders.notify import show_toast
 
@@ -62,17 +80,80 @@ def _default_notifier(reminder: Reminder, footer: str) -> None:
         "Reminder",
         reminder.text,
         footer,
-        tag=f"r{reminder.id}",
+        tag=_toast_tag(reminder),
         silent=not reminder_sound_on(),
     )
 
 
-def _event_only(reminder: Reminder, footer: str) -> None:
+def _missed_toast(url: str) -> MissedNotifier:
+    def show(title: str, names: str) -> None:
+        from openjarvis.reminders.notify import show_toast
+
+        show_toast(
+            title,
+            names,
+            tag="missed",
+            silent=not reminder_sound_on(),
+            open_url=url,
+        )
+
+    return show
+
+
+def snoozed(store: ReminderStore, original: Reminder) -> None:
+    """Let go of a reminder that has just been set again with ``create_later``.
+
+    Its Windows notification is taken back, as the Snooze button there would set it
+    a second time, and the desktop buddy drops it from her bubble. If the series has
+    gone off again since, what is on show is that later time, so it stays.
+    """
+    wake_service()
+    later_shown = store.later_time_shown(original)
+    if IS_WINDOWS and not (later_shown and original.repeat_rule):
+        # In the background, as PowerShell takes a second or two.
+        threading.Thread(
+            target=_withdraw_toast,
+            args=(original,),
+            name="jarvis-withdraw",
+            daemon=True,
+        ).start()
+    if _SERVICE is not None and not later_shown:
+        _SERVICE.publish_snoozed(original)
+
+
+def _withdraw_toast(reminder: Reminder) -> None:
+    from openjarvis.reminders.notify import withdraw_toast
+
+    try:
+        withdraw_toast(_toast_tag(reminder))
+    except Exception:  # noqa: BLE001 - the reminder itself is snoozed already
+        logger.warning(
+            "Could not remove the notification of reminder %s",
+            reminder.id,
+            exc_info=True,
+        )
+
+
+def _event_only(reminder: Any, footer: str) -> None:
     """No notification off Windows; the buddy event carries the reminder."""
+
+
+def missed_title(count: int) -> str:
+    return f"{count} reminders were missed while Jarvis or the PC was off"
+
+
+def missed_names(missed: Sequence[Reminder]) -> str:
+    """'pay rent, call mum, water plants and 2 more'."""
+    names = ", ".join(r.text for r in missed[:_NAMED_MISSED])
+    more = len(missed) - _NAMED_MISSED
+    return f"{names} and {more} more" if more > 0 else names
 
 
 def due_footer(reminder: Reminder, now: float) -> str:
     due = datetime.fromtimestamp(reminder.due_at)
+    if reminder.status == MISSED:
+        when = due.strftime("%H:%M on %a %d %b")
+        return f"Missed: was due at {when} (Jarvis was not running)"
     if now - reminder.due_at > LATE_NOTE_SECONDS:
         when = due.strftime("%H:%M")
         if due.date() != datetime.fromtimestamp(now).date():
@@ -90,11 +171,22 @@ class ReminderService:
         store: Optional[ReminderStore] = None,
         *,
         notifier: Optional[Notifier] = None,
+        missed_notifier: Optional[MissedNotifier] = None,
+        dashboard_url: str = "",
         bus: Any = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self._store = store
+        if missed_notifier is None and notifier is None and IS_WINDOWS:
+            missed_notifier = _missed_toast(
+                f"{dashboard_url}/reminders" if dashboard_url else ""
+            )
         self._notifier = notifier or (_default_notifier if IS_WINDOWS else _event_only)
+        self._missed_notifier = missed_notifier or _event_only
+        # Missed reminders whose notification has not been shown yet.
+        self._untold: list[Reminder] = []
+        self._tell_tries = 0
+        self._tell_at = 0.0
         self._bus = bus
         self._clock = clock
         self._wake = threading.Event()
@@ -146,12 +238,22 @@ class ReminderService:
         """
         now = self._clock()
         shown = 0
+        missed: list[Reminder] = []
+        missed_repeat = False
         for candidate in self.store.due(now):
             reminder = self.store.start_delivery(candidate.id, now)
             if reminder is None:
                 continue  # another process is delivering it
-            if now - reminder.due_at > MISSED_AFTER_HOURS * 3600:
-                self.store.finish_delivery(reminder.id, MISSED)
+            too_old = now - reminder.due_at > MISSED_AFTER_HOURS * 3600
+            if too_old or self.store.is_superseded(reminder, now):
+                self.store.finish_delivery(reminder.id, MISSED, now)
+                missed_repeat = missed_repeat or reminder.repeat_rule is not None
+                # One tried before has been in the buddy's bubble. One that
+                # repeats may have a later time that is shown below.
+                if reminder.attempts == 1 and not self.store.is_superseded(
+                    reminder, now
+                ):
+                    missed.append(_last_missed(reminder, now))
                 continue
             footer = due_footer(reminder, now)
             try:
@@ -167,34 +269,94 @@ class ReminderService:
                 )
                 self.store.retry_later(reminder.id, now + delay)
             else:
-                self.store.finish_delivery(reminder.id, DONE)
+                self.store.finish_delivery(reminder.id, DONE, self._clock())
                 shown += 1
             if reminder.attempts == 1:
-                self._publish(reminder, footer)
+                self._publish_due(reminder, footer)
+        self._tell_missed(missed, now)
+        if missed_repeat:  # its latest time may be due now
+            shown += self.deliver_due()
         return shown
 
-    def _publish(self, reminder: Reminder, footer: str) -> None:
+    def _tell_missed(self, missed: list[Reminder], now: float) -> None:
+        """Say once which reminders were too old to show.
+
+        A single one looks like any other, so that it can be snoozed.
+        """
+        if len(missed) == 1:
+            self._publish_due(missed[0], due_footer(missed[0], now))
+        elif missed:
+            self._publish(
+                "reminder_due",
+                {
+                    "text": f"{missed_title(len(missed))}.",
+                    "note": missed_names(missed),
+                    "missed": len(missed),
+                },
+            )
+        self._untold += missed
+        if not self._untold or now < self._tell_at:
+            return
+        try:
+            if len(self._untold) == 1:
+                self._notifier(self._untold[0], due_footer(self._untold[0], now))
+            else:
+                self._missed_notifier(
+                    missed_title(len(self._untold)), missed_names(self._untold)
+                )
+        except Exception:  # noqa: BLE001 - log, retry later, keep going
+            self._tell_tries += 1
+            if self._tell_tries < MISSED_NOTICE_TRIES:
+                self._tell_at = now + retry_delay(self._tell_tries)
+                logger.warning("Could not tell of missed reminders", exc_info=True)
+                return
+            logger.warning("Gave up telling of missed reminders", exc_info=True)
+        self._untold, self._tell_tries, self._tell_at = [], 0, 0.0
+
+    def _publish_due(self, reminder: Reminder, footer: str) -> None:
+        self._publish(
+            "reminder_due",
+            {
+                "id": reminder.id,
+                "origin": self.store.origin(reminder),
+                "text": reminder.text,
+                "note": footer,
+            },
+        )
+
+    def publish_snoozed(self, original: Reminder) -> None:
+        self._publish(
+            "reminder_snoozed",
+            {"id": original.id, "origin": self.store.origin(original)},
+        )
+
+    def _publish(self, event: str, data: dict[str, Any]) -> None:
         if self._bus is None:
             return
         try:
             from openjarvis.core.events import EventType
 
-            self._bus.publish(
-                EventType.REMINDER_DUE,
-                {"id": reminder.id, "text": reminder.text, "note": footer},
-            )
+            self._bus.publish(EventType(event), data)
         except Exception:  # noqa: BLE001 - the buddy bubble is optional
             logger.debug("Could not publish reminder event", exc_info=True)
+
+
+def _last_missed(reminder: Reminder, now: float) -> Reminder:
+    """As missed, at its latest time if it repeats: those between are not stored."""
+    due_at = reminder.due_at
+    if reminder.repeat is not None:
+        due_at = max(due_at, reminder.repeat.latest_by(now))
+    return replace(reminder, status=MISSED, due_at=due_at)
 
 
 _SERVICE: Optional[ReminderService] = None
 
 
-def start_service(bus: Any = None) -> ReminderService:
+def start_service(bus: Any = None, dashboard_url: str = "") -> ReminderService:
     """Start the process-wide reminder service (the server calls this)."""
     global _SERVICE
     if _SERVICE is None:
-        _SERVICE = ReminderService(bus=bus)
+        _SERVICE = ReminderService(bus=bus, dashboard_url=dashboard_url)
     _SERVICE.start()
     return _SERVICE
 
@@ -217,6 +379,7 @@ __all__ = [
     "due_footer",
     "retry_delay",
     "service_running",
+    "snoozed",
     "start_service",
     "wake_service",
 ]

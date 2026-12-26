@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 # this module never forces numpy at load time (#404, #309).
 from openjarvis.connectors.embeddings import OllamaEmbedder, decode_embedding
 from openjarvis.connectors.store import KnowledgeStore
+from openjarvis.core import chinese
 
 logger = logging.getLogger(__name__)
 
@@ -351,8 +352,9 @@ class HybridSearch:
                 f"({prefix}participants_raw LIKE ? OR {prefix}participants LIKE ? "
                 f"OR {prefix}author LIKE ?)"
             )
-            needle = f"%{person}%"
-            params.extend([needle, needle, needle])
+            # The participants are JSON, which spells other scripts as \uXXXX.
+            in_json = f"%{json.dumps(person)[1:-1]}%"
+            params.extend([in_json, in_json, f"%{person}%"])
 
         if time_range:
             start, end = time_range
@@ -377,7 +379,22 @@ class HybridSearch:
     def _bm25_recall(
         self, query: str, filter_sql: str, filter_params: List[Any]
     ) -> List[Tuple[str, float]]:
-        """Return ``[(chunk_id, bm25_score), ...]`` from FTS5."""
+        """Return ``[(chunk_id, bm25_score), ...]`` from FTS5.
+
+        FTS5 cannot find words inside Chinese text, so the store scores the
+        Chinese part of a query and the two are added up.
+        """
+        scores = self._store.chinese_scores(query, f"AND {filter_sql}", filter_params)
+        for chunk_id, score in self._fts_recall(
+            chinese.without_chinese(query), filter_sql, filter_params
+        ):
+            scores[chunk_id] = scores.get(chunk_id, 0.0) + score
+        ranked = sorted(scores.items(), key=lambda item: item[1], reverse=True)
+        return ranked[: self._recall_k]
+
+    def _fts_recall(
+        self, query: str, filter_sql: str, filter_params: List[Any]
+    ) -> List[Tuple[str, float]]:
         fts_query = _quote_fts(query)
         if not fts_query:
             return []

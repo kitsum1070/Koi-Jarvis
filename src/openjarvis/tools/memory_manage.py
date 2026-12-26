@@ -8,6 +8,7 @@ from typing import Any
 from openjarvis.core.paths import get_config_dir
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
+from openjarvis.memory.note_files import change_note_text, read_note_file
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 
 
@@ -71,72 +72,42 @@ class MemoryManageTool(BaseTool):
             content=f"Unknown action: {action}",
         )
 
+    def _result(self, success: bool, content: str) -> ToolResult:
+        return ToolResult(tool_name=self.spec.name, success=success, content=content)
+
     def _read(self) -> ToolResult:
-        content = ""
-        if self._memory_path.exists():
-            content = self._memory_path.read_text()
-        return ToolResult(
-            tool_name=self.spec.name,
-            success=True,
-            content=content or "(empty)",
-        )
+        return self._result(True, read_note_file(self._memory_path) or "(empty)")
 
     def _add(self, entry: str) -> ToolResult:
         if not entry:
-            return ToolResult(
-                tool_name=self.spec.name,
-                success=False,
-                content="Entry cannot be empty.",
-            )
-        self._memory_path.parent.mkdir(parents=True, exist_ok=True)
-        existing = self._memory_path.read_text() if self._memory_path.exists() else ""
-        self._memory_path.write_text(existing.rstrip() + f"\n- {entry}\n")
-        return ToolResult(
-            tool_name=self.spec.name,
-            success=True,
-            content=f"Added: {entry}",
+            return self._result(False, "Entry cannot be empty.")
+        change_note_text(
+            self._memory_path, lambda text: text.rstrip() + f"\n- {entry}\n"
         )
+        return self._result(True, f"Added: {entry}")
 
     def _update(self, old: str, new: str) -> ToolResult:
         if not self._memory_path.exists():
-            return ToolResult(
-                tool_name=self.spec.name,
-                success=False,
-                content="Memory file does not exist.",
-            )
-        text = self._memory_path.read_text()
-        if old not in text:
-            return ToolResult(
-                tool_name=self.spec.name,
-                success=False,
-                content=f"Entry not found: {old}",
-            )
-        self._memory_path.write_text(text.replace(old, new, 1))
-        return ToolResult(
-            tool_name=self.spec.name,
-            success=True,
-            content=f"Updated: {old} -> {new}",
+            return self._result(False, "Memory file does not exist.")
+        found = change_note_text(
+            self._memory_path,
+            lambda text: text.replace(old, new, 1) if old in text else None,
         )
+        if not found:
+            return self._result(False, f"Entry not found: {old}")
+        return self._result(True, f"Updated: {old} -> {new}")
 
     def _remove(self, entry: str) -> ToolResult:
+        if not entry.strip():  # it would match every line
+            return self._result(False, "Entry cannot be empty.")
         if not self._memory_path.exists():
-            return ToolResult(
-                tool_name=self.spec.name,
-                success=False,
-                content="Memory file does not exist.",
-            )
-        text = self._memory_path.read_text()
-        lines = text.split("\n")
-        new_lines = [ln for ln in lines if entry not in ln]
-        if len(new_lines) == len(lines):
-            return ToolResult(
-                tool_name=self.spec.name,
-                success=False,
-                content=f"Entry not found: {entry}",
-            )
-        self._memory_path.write_text("\n".join(new_lines))
-        return ToolResult(
-            tool_name=self.spec.name,
-            success=True,
-            content=f"Removed: {entry}",
-        )
+            return self._result(False, "Memory file does not exist.")
+
+        def without_entry(text: str) -> str | None:
+            lines = text.split("\n")
+            kept = [line for line in lines if entry not in line]
+            return None if len(kept) == len(lines) else "\n".join(kept)
+
+        if not change_note_text(self._memory_path, without_entry):
+            return self._result(False, f"Entry not found: {entry}")
+        return self._result(True, f"Removed: {entry}")

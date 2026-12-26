@@ -10,6 +10,7 @@ caps the total number of facts, and is safe to call from multiple threads.
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import os
 import sys
@@ -88,6 +89,48 @@ TRUST_UNTRUSTED = "untrusted"  # scanner flagged the text → quarantined
 # security bug waiting to happen.
 RECALLABLE_TRUST_TIERS = frozenset({"", TRUST_AUTO, TRUST_TRUSTED})
 _RECALLABLE_TIERS = RECALLABLE_TRUST_TIERS  # internal alias
+
+
+def fact_key(text: str) -> str:
+    """Identify a memory by its words, ignoring case, spacing and a final stop."""
+    words = " ".join(text.split()).casefold().rstrip(".!")
+    return hashlib.sha256(words.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _replace(source: str, target: Path) -> None:
+    """``os.replace``, waiting up to a second for Windows to let go of *target*.
+
+    Windows refuses while another program, such as a virus scanner or a second
+    Jarvis process, has the file open.
+    """
+    for _ in range(20 if sys.platform == "win32" else 0):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            time.sleep(0.05)
+    os.replace(source, target)
+
+
+def write_atomically(path: Path, data: bytes) -> None:
+    """Replace *path* with *data*, leaving the old file whole if that fails."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # A fixed temp filename lets two concurrent writers interleave into
+    # the same temp file before either os.replace() runs (#755); a
+    # unique name per write avoids that collision entirely.
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(path.parent), prefix=path.name + ".", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "wb") as tmp_f:
+            tmp_f.write(data)
+        _replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 @contextmanager
@@ -200,6 +243,11 @@ class FactStore(ABC):
         del expected_text
         return self.set_trust(index, TRUST_TRUSTED)
 
+    def forget(self, key: str) -> bool:
+        """Delete the fact whose :func:`fact_key` is *key*, and never store it
+        again. Returns False if there is no such fact."""
+        raise NotImplementedError
+
     @abstractmethod
     def list(self) -> List[Fact]:
         """Return all stored facts, oldest first."""
@@ -237,63 +285,69 @@ class LocalFactStore(FactStore):
         )
         self._max_facts = max_facts
         self._lock = threading.Lock()
-        self._facts: List[Fact] = self._load()
+        try:
+            self._facts: List[Fact] = self._load()
+        except OSError:
+            self._facts = []  # every later call reads the file again
 
     # -- persistence --------------------------------------------------------
 
+    @staticmethod
+    def _parse(line: bytes) -> Fact | None:
+        """Read one line of the file, or None if it does not hold a fact."""
+        try:
+            obj = json.loads(line.decode("utf-8-sig"))
+            fact_text = str(obj.get("text", "")).strip()
+            created_at = float(obj.get("created_at", 0.0) or 0.0)
+        except (ValueError, TypeError, AttributeError):
+            return None  # skip malformed lines rather than crashing
+        if not fact_text:
+            return None
+        return Fact(
+            text=fact_text,
+            source=str(obj.get("source", "")),
+            created_at=created_at,
+            trust=str(obj.get("trust", "")),
+        )
+
     def _load(self) -> List[Fact]:
-        if not self._path.exists():
+        """Read every fact from disk.
+
+        An unreadable file raises OSError. Treating it as empty would let the
+        next write replace every stored fact.
+        """
+        self._unread: List[bytes] = []
+        try:
+            data = self._path.read_bytes()
+        except FileNotFoundError:
             return []
         facts: List[Fact] = []
-        try:
-            text = self._path.read_text(encoding="utf-8")
-        except OSError:
-            return []
-        for line in text.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except (json.JSONDecodeError, ValueError):
-                continue  # skip malformed lines rather than crashing
-            fact_text = str(obj.get("text", "")).strip()
-            if not fact_text:
-                continue
-            facts.append(
-                Fact(
-                    text=fact_text,
-                    source=str(obj.get("source", "")),
-                    created_at=float(obj.get("created_at", 0.0) or 0.0),
-                    trust=str(obj.get("trust", "")),
-                )
-            )
+        for line in data.split(b"\n"):
+            fact = self._parse(line)
+            if fact is not None:
+                facts.append(fact)
+            elif line.strip():
+                # Perhaps a mistake in a hand edit, so later writes keep it.
+                self._unread.append(line)
         return facts
 
     def _flush(self) -> None:
         """Atomically rewrite the JSONL file from the in-memory list."""
-        self._path.parent.mkdir(parents=True, exist_ok=True)
         payload = "".join(
             json.dumps(asdict(f), ensure_ascii=False) + "\n" for f in self._facts
         )
-        # A fixed temp filename lets two concurrent writers interleave into
-        # the same temp file before either os.replace() runs (#755); a
-        # unique name per flush avoids that collision entirely.
-        fd, tmp_name = tempfile.mkstemp(
-            dir=str(self._path.parent),
-            prefix=self._path.name + ".",
-            suffix=".tmp",
-        )
+        unread = b"".join(line + b"\n" for line in self._unread)
+        write_atomically(self._path, unread + payload.encode("utf-8"))
+
+    def _forgotten_path(self) -> Path:
+        return self._path.with_suffix(self._path.suffix + ".forgotten")
+
+    def _forgotten(self) -> set[str]:
+        """Keys of deleted facts. Their words are not kept."""
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as tmp_f:
-                tmp_f.write(payload)
-            os.replace(tmp_name, self._path)
-        except BaseException:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
+            return set(self._forgotten_path().read_text(encoding="utf-8").split())
+        except FileNotFoundError:
+            return set()
 
     def _lock_path(self) -> Path:
         return self._path.with_suffix(self._path.suffix + ".lock")
@@ -324,6 +378,8 @@ class LocalFactStore(FactStore):
                     duplicate.trust = trust or TRUST_UNTRUSTED
                     self._flush()
                 return False  # dedupe
+            if fact_key(text) in self._forgotten():
+                return False  # the user deleted it
             self._facts.append(
                 Fact(text=text, source=source, created_at=time.time(), trust=trust)
             )
@@ -364,6 +420,30 @@ class LocalFactStore(FactStore):
             self._flush()
         return True
 
+    def forget(self, key: str) -> bool:
+        with self._lock, _cross_process_lock(self._lock_path()):
+            try:
+                lines = self._path.read_bytes().split(b"\n")
+            except FileNotFoundError:
+                return False
+            kept = []
+            for line in lines:
+                fact = self._parse(line)
+                if fact is None or fact_key(fact.text) != key:
+                    kept.append(line)
+            if len(kept) == len(lines):
+                return False
+            # Remember the key first, so that a crash between the two writes
+            # cannot leave a deleted fact free to be learned again.
+            forgotten = sorted(self._forgotten() | {key})
+            write_atomically(
+                self._forgotten_path(), ("\n".join(forgotten) + "\n").encode()
+            )
+            # Every other line stays exactly as it is, readable or not.
+            write_atomically(self._path, b"\n".join(kept))
+            self._sync_from_disk_locked()
+        return True
+
     def list(self) -> List[Fact]:
         with self._lock:
             self._sync_from_disk_locked()
@@ -374,6 +454,7 @@ class LocalFactStore(FactStore):
             self._sync_from_disk_locked()
             removed = len(self._facts)
             self._facts = []
+            self._unread = []
             if self._path.exists():
                 try:
                     self._path.unlink()
@@ -452,5 +533,7 @@ __all__ = [
     "FactStore",
     "LocalFactStore",
     "create_fact_store",
+    "fact_key",
     "load_configured_facts",
+    "write_atomically",
 ]

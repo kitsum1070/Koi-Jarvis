@@ -337,7 +337,7 @@ def find_place(text: str) -> Optional[Dict[str, Any]]:
     return found
 
 
-def _place_label(place: Dict[str, Any]) -> str:
+def place_label(place: Dict[str, Any]) -> str:
     parts: List[str] = []
     for key in ("name", "admin1", "country"):
         value = str(place.get(key) or "").strip()
@@ -557,6 +557,45 @@ def _rest_of_today_line(forecast: _Forecast, today: date) -> str:
     )
 
 
+def outlook_today(body: Dict[str, Any]) -> str:
+    """The rest of today in a few words: 'Light rain, 6 to 11°C, rain likely ...'.
+
+    Leaves out what does not matter (no rain, ordinary wind). Empty when the
+    forecast has no figures for today.
+    """
+    forecast = _Forecast(body)
+    if forecast.now is None:
+        return ""
+    hours = forecast.hours_of(forecast.now.date(), forecast.now.hour)
+    temps = _values(hours, "temperature_2m")
+    if not temps:
+        return ""
+    codes = _values(hours, "weather_code")
+    probs = _values(hours, "precipitation_probability")
+    amounts = _values(hours, "precipitation")
+    gust = max(_values(hours, "wind_gusts_10m"), default=0)
+    code = max(codes) if codes else None
+    rain = ""
+    if any(p >= 30 for p in probs) or (not probs and sum(amounts) >= 0.2):
+        word = "snow" if _round(code) in _SNOW_CODES else "rain"
+        likely = max(probs) >= 50 if probs else sum(amounts) >= 1.0
+        rain = f"{word} {'likely' if likely else 'possible'}"
+        windows = _rain_hours(hours)
+        # From this hour to midnight is the whole of what is described.
+        if windows and windows != f"{_hour_label(forecast.now.hour)} to midnight":
+            rain += f" {windows}"
+    low, high = _round(min(temps)), _round(max(temps))
+    text = _join(
+        [
+            _describe(code),
+            f"{low}°C" if low == high else f"{low} to {high}°C",
+            rain,
+            f"gusts up to {_round(gust)} mph" if gust >= 40 else "",
+        ]
+    )
+    return text[:1].upper() + text[1:]
+
+
 def _day_line(forecast: _Forecast, day: date, label: str) -> str:
     row = forecast.days.get(day) or {}
     code = row.get("weather_code")
@@ -765,9 +804,17 @@ class OpenMeteoWeatherTool(BaseTool):
                 ok=False,
             )
 
-        label = _place_label(place)
+        label = place_label(place)
         text, ok = format_forecast(body, label, when)
         return self._result(text, ok=ok, location=label, when=when or "today")
 
 
-__all__ = ["OpenMeteoWeatherTool", "find_place", "format_forecast"]
+__all__ = [
+    "OpenMeteoWeatherTool",
+    "WeatherServiceError",
+    "fetch_forecast",
+    "find_place",
+    "format_forecast",
+    "outlook_today",
+    "place_label",
+]

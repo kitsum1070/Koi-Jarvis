@@ -60,6 +60,11 @@ class HideSong(BaseModel):
     hidden: bool = True
 
 
+class Pick(BaseModel):
+    #: One of the ``ref`` values in the lyrics message's ``choices``.
+    ref: str = Field(min_length=1, max_length=1000)
+
+
 class SettingsPatch(BaseModel):
     show: Optional[bool] = None
     online: Optional[bool] = None
@@ -120,6 +125,18 @@ async def offset(body: Offset, request: Request) -> dict[str, Any]:
 async def wrong(request: Request) -> dict[str, Any]:
     _require_json(request)
     return await asyncio.to_thread(_action, _service().wrong)
+
+
+@router.post("/choose")
+async def choose(body: Pick, request: Request) -> dict[str, Any]:
+    _require_json(request)
+    return await asyncio.to_thread(_action, _service().choose, body.ref)
+
+
+@router.post("/look-again")
+async def look_again(request: Request) -> dict[str, Any]:
+    _require_json(request)
+    return await asyncio.to_thread(_action, _service().look_again)
 
 
 @router.post("/hide-song")

@@ -10,6 +10,11 @@ import { sendMood, sendNotice } from './ui';
 
 // Set by the desktop launcher when it starts the server and the buddy together.
 export const jarvisStarting = process.env['OPENJARVIS_STARTING'] === '1';
+/** This Koi was opened to take the place of the one that is open; see restart.ts. */
+export const replacesKoi = process.env['OPENJARVIS_REPLACES_KOI'] === '1';
+// Both are about this start only, and she passes her environment on.
+delete process.env['OPENJARVIS_STARTING'];
+delete process.env['OPENJARVIS_REPLACES_KOI'];
 // The launcher itself gives the server four minutes.
 const STARTUP_WAIT_MS = 4 * 60_000;
 const STARTUP_POLL_MS = 500;
@@ -34,7 +39,11 @@ async function pollJarvis(): Promise<boolean> {
 /** While the launcher starts Jarvis, say so and hold messages until it answers. */
 function watchJarvisStartup(): void {
   jarvisReady = (async () => {
-    if (await jarvis.isRunning()) return true;
+    if (await jarvis.isRunning()) {
+      void warmJarvis();
+      if (replacesKoi) sendNotice({ text: JARVIS_READY });
+      return true;
+    }
     sendMood('thinking');
     sendNotice({
       text: "Jarvis is starting. I'll answer once it's ready.",
@@ -59,14 +68,20 @@ export function pageReady(): void {
   watchJarvisStartup();
 }
 
-/** A message sent while Jarvis is still starting waits for it, with her thinking meanwhile. */
-export async function untilJarvisStarted(): Promise<void> {
+/**
+ * A message sent while Jarvis is still starting waits for it, with her thinking meanwhile.
+ * Aborting `signal` ends the wait; Jarvis goes on starting.
+ */
+export async function untilJarvisStarted(signal: AbortSignal): Promise<void> {
   const ready = jarvisReady;
   if (!ready) return;
   waitingMessages += 1;
   sendMood('thinking');
   try {
-    await ready;
+    const stopped = new Promise<void>((resolve) =>
+      signal.addEventListener('abort', () => resolve(), { once: true }),
+    );
+    await Promise.race([ready, stopped]);
   } finally {
     waitingMessages -= 1;
   }

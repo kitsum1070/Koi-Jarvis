@@ -94,7 +94,8 @@ class WhatsAppBaileysChannel(BaseChannel):
         Raises
         ------
         RuntimeError
-            If ``node`` is not found on ``PATH``.
+            If Node.js or npm is missing, the bridge has not been compiled, or
+            its packages cannot be installed.
         """
         if shutil.which("node") is None:
             raise RuntimeError(
@@ -121,23 +122,34 @@ class WhatsAppBaileysChannel(BaseChannel):
                 shutil.rmtree(dist_dst)
             shutil.copytree(dist_src, dist_dst)
 
-        # Run npm install if node_modules is missing.
-        node_modules = runtime / "node_modules"
-        if not node_modules.exists():
-            logger.info("Running npm install in %s", runtime)
-            subprocess.run(
-                ["npm", "install", "--production"],
-                cwd=str(runtime),
-                check=True,
-                capture_output=True,
-            )
-
         bridge_js = runtime / "dist" / "bridge.js"
         if not bridge_js.exists():
             raise RuntimeError(
                 f"Bridge entry point not found at {bridge_js}.  "
                 "Ensure the bridge TypeScript has been compiled."
             )
+
+        # Run npm install if node_modules is missing.
+        node_modules = runtime / "node_modules"
+        if not node_modules.exists():
+            # On Windows npm is a .cmd file, which needs its full path.
+            npm = shutil.which("npm")
+            if npm is None:
+                raise RuntimeError(
+                    "npm is required for WhatsAppBaileysChannel but was not "
+                    "found on PATH.  Install Node.js 22+ and try again."
+                )
+            logger.info("Running npm install in %s", runtime)
+            try:
+                subprocess.run(
+                    [npm, "install", "--production"],
+                    cwd=str(runtime),
+                    check=True,
+                    capture_output=True,
+                )
+            except (OSError, subprocess.CalledProcessError) as exc:
+                raise RuntimeError(f"npm install failed in {runtime}: {exc}") from exc
+
         return bridge_js
 
     # -- BaseChannel interface ---------------------------------------------------

@@ -43,6 +43,31 @@ def _notion_headers(token: str) -> Dict[str, str]:
     }
 
 
+class NotionTokenError(ValueError):
+    """The pasted Notion token cannot be used."""
+
+
+def _notion_api_validate_token(token: str) -> None:
+    """Raise :class:`NotionTokenError` unless Notion accepts *token*."""
+    try:
+        resp = httpx.get(
+            f"{_NOTION_API_BASE}/users/me",
+            headers=_notion_headers(token),
+            timeout=30.0,
+        )
+        rejected = resp.status_code in (401, 403)
+        if not rejected:
+            resp.raise_for_status()
+    except httpx.HTTPError as exc:
+        raise NotionTokenError(
+            f"Could not reach Notion to check the token: {exc}"
+        ) from exc
+    if rejected:
+        raise NotionTokenError(
+            "Notion did not accept this token. Copy the integration's secret again."
+        )
+
+
 def _notion_api_search(
     token: str,
     *,
@@ -301,8 +326,12 @@ class NotionConnector(BaseConnector):
         """Persist the integration token to the credentials file.
 
         The *code* parameter holds the raw token string (pasted by the user).
+        It is tried first, so a wrong one never replaces a working token.
         """
+        code = code.strip()
+        _notion_api_validate_token(code)
         save_tokens(self._credentials_path, {"token": code})
+        self._token = ""
 
     def sync(
         self,

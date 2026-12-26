@@ -45,6 +45,9 @@ export function isLocalAddress(jarvisUrl: string): boolean {
   }
 }
 
+/** As long as the desktop launcher gives the server. */
+const START_WAIT_MS = 4 * 60_000;
+
 export type Spawner = typeof spawn;
 
 /** Starts the server; resolves once it answers or rejects after `waitMs`. */
@@ -78,7 +81,7 @@ export async function startJarvis(
       resolve();
     });
   });
-  const deadline = Date.now() + (options.waitMs ?? 120_000);
+  const deadline = Date.now() + (options.waitMs ?? START_WAIT_MS);
   const poll = options.pollMs ?? 1000;
   while (Date.now() < deadline) {
     if (await isRunning()) return;

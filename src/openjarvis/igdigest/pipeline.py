@@ -26,6 +26,7 @@ from openjarvis.igdigest.judge import (
     PendingReel,
     load_pending,
     make_judge,
+    teaches,
 )
 from openjarvis.igdigest.profile import ensure_profile, read_profile, replace_learned
 from openjarvis.igdigest.settings import IgDigestSettings, load_settings
@@ -235,7 +236,7 @@ def learn(
 ) -> int:
     """Update the profile from ratings and relabels since the last learning pass."""
     since = store.get_meta("last_learned")
-    ratings = store.feedback_since(since)
+    ratings = [r for r in store.feedback_since(since) if teaches(r)]
     if not ratings:
         return 0
     path = ensure_profile(settings.profile_file)

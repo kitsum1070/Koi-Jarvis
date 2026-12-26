@@ -2,23 +2,28 @@
 
 from __future__ import annotations
 
+import importlib
+
+import pytest
+
 
 class TestSelectTorchDevice:
     """Tests for _select_torch_device() logic in orchestrator trainers.
 
-    Since torch is not installed in the test environment, we test the
-    selection logic directly rather than through the function (which
-    returns None when torch is absent).
+    torch is an optional package, so the preference order is tested as plain
+    logic and the function itself is only tested with torch switched off.
     """
 
-    def test_no_torch_returns_none(self):
+    @pytest.mark.parametrize("trainer", ["sft_trainer", "grpo_trainer"])
+    def test_no_torch_returns_none(self, monkeypatch, trainer):
         """Without torch, _select_torch_device returns None."""
-        from openjarvis.learning.intelligence.orchestrator.sft_trainer import (
-            _select_torch_device,
+        module = importlib.import_module(
+            f"openjarvis.learning.intelligence.orchestrator.{trainer}"
         )
+        monkeypatch.setattr(module, "HAS_TORCH", False)
+        monkeypatch.setattr(module, "torch", None)
 
-        # torch is not installed in test env, so HAS_TORCH is False
-        assert _select_torch_device() is None
+        assert module._select_torch_device() is None
 
     def test_cuda_preferred(self):
         """CUDA is selected when available (logic test)."""

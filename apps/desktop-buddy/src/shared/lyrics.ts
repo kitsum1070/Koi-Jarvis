@@ -8,6 +8,7 @@
  */
 import type {
   LyricLine,
+  LyricsChoice,
   LyricsConnection,
   LyricsContent,
   LyricsPlayback,
@@ -332,6 +333,8 @@ export const EMPTY_LYRICS: LyricsContent = {
   provider: '',
   hasPlain: false,
   hidden: false,
+  note: '',
+  choices: [],
 };
 
 export const EMPTY_PLAYBACK: LyricsPlayback = {
@@ -419,6 +422,20 @@ function readLyrics(v: Json): LyricsContent {
     provider: str(v['provider']),
     hasPlain: bool(v['hasPlain'], false),
     hidden: bool(v['hidden'], false),
+    note: str(v['note']),
+    choices: (Array.isArray(v['choices']) ? v['choices'] : [])
+      .filter(isObject)
+      .filter((c) => str(c['ref']))
+      .map((c) => ({
+        ref: str(c['ref']),
+        title: str(c['title']),
+        artist: str(c['artist']),
+        durationMs: typeof c['durationMs'] === 'number' ? c['durationMs'] : null,
+        lang: str(c['lang']),
+        timed: bool(c['timed'], false),
+        note: str(c['note']),
+        shown: bool(c['shown'], false),
+      })),
   };
 }
 
@@ -492,6 +509,29 @@ export function songName(track: LyricsTrack): string {
   return track.artist ? `${track.title} · ${track.artist}` : track.title;
 }
 
+const languageNames = new Intl.DisplayNames(['en'], { type: 'language', fallback: 'none' });
+
+function languageName(code: string): string {
+  try {
+    return (code && languageNames.of(code)) || '';
+  } catch {
+    return ''; // not a language code
+  }
+}
+
+/** A set of lyrics as the menu names it: "Title · Artist · 3:34 · Korean, words only". */
+export function choiceName(choice: LyricsChoice): string {
+  const total = Math.round((choice.durationMs ?? 0) / 1000);
+  const length = total ? `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}` : '';
+  const remarks = [
+    [languageName(choice.lang), choice.note === 'romanised' ? 'romanised' : '']
+      .filter(Boolean)
+      .join(', '),
+    choice.timed ? '' : 'words only',
+  ].filter(Boolean);
+  return [choice.title, choice.artist, length, ...remarks].filter(Boolean).join(' · ');
+}
+
 /**
  * The first, greyed out line of her Lyrics menu: what the strip is doing, or
  * why it shows nothing.
@@ -520,11 +560,15 @@ export function lyricsStatusText(view: LyricsView): string {
     case 'synced':
       return view.playback.status === 'unknown'
         ? 'This player does not report where it is in the song'
-        : songName(view.track);
+        : songName(view.track) + (view.lyrics.note === 'romanised' ? ' (romanised)' : '');
     case 'plain':
-      return 'No timed lyrics for this song';
+      return view.lyrics.note === 'other_recording'
+        ? 'Words found, but timed for another recording'
+        : 'Words found, but no timing';
     case 'none':
-      return 'No lyrics found for this song';
+      return view.lyrics.choices.some((c) => c.note === 'unsure')
+        ? 'Not sure which lyrics are right'
+        : 'No lyrics found for this song';
     case 'instrumental':
       return 'Instrumental';
     case 'no_timing':

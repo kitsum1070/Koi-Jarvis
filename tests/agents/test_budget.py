@@ -64,12 +64,12 @@ def test_budget_unlimited_skips_check(tmp_path):
 
 
 def test_token_budget_exceeded(tmp_path):
-    """Agent exceeding max_tokens gets budget_exceeded."""
+    """An agent past its lifetime token limit is stopped."""
     mgr = AgentManager(str(tmp_path / "test.db"))
     bus = EventBus()
     executor = AgentExecutor(mgr, bus)
 
-    agent = mgr.create_agent("token-heavy", config={"max_tokens": 1000})
+    agent = mgr.create_agent("token-heavy", config={"max_total_tokens": 1000})
     mgr.start_tick(agent["id"])
 
     result = AgentResult(content="done", metadata={"cost": 0.01, "tokens_used": 1500})

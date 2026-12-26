@@ -12,8 +12,8 @@
  * the window (see placement) and arranges the bubble and message box around
  * her in the room that leaves (see layout.ts).
  *
- * The settings panel is a window of its own, so it can go anywhere on any
- * display while she stays put (see settingsBounds).
+ * The settings panel is a window of its own. It opens on her display and can be
+ * dragged anywhere from there while she stays put (see settingsBounds).
  */
 import { buddyWindowSize, crispScale } from './types';
 
@@ -171,39 +171,29 @@ export function usableAnchor(saved: unknown, areas: Box[]): Point | null {
 }
 
 /**
- * Where the settings window goes. It opens where it was last put while a display
- * still shows that spot, pulled wholly onto that display. Otherwise it opens
- * beside her, on her left when it fits there and on her right if not, with its
- * bottom level with the bottom of her message box.
+ * Where the settings window goes, always wholly on her display (`area`). It opens
+ * where it was last put if that is on her display. Otherwise it opens beside her,
+ * on her left when it fits there and on her right if not, with its bottom level
+ * with the bottom of her message box.
  */
-export function settingsBounds(
-  saved: Point | null,
-  anchor: Point,
-  face: number,
-  areas: Box[],
-  near: Box,
-): Box {
-  const sizeIn = (area: Box) => ({
+export function settingsBounds(saved: Point | null, anchor: Point, face: number, area: Box): Box {
+  const size = {
     width: Math.min(SETTINGS_PANEL.width, area.width),
     height: Math.min(SETTINGS_PANEL.height, area.height),
-  });
-  const spot = usableAnchor(saved, areas);
-  if (spot) {
-    const area = areas.find((a) => containsPoint(a, spot)) ?? near;
-    return clampInto({ ...spot, ...sizeIn(area) }, area);
-  }
-  const size = sizeIn(near);
+  };
+  const spot = usableAnchor(saved, [area]);
+  if (spot) return clampInto({ ...spot, ...size }, area);
   const left = anchor.x - face / 2 - SETTINGS_GAP - size.width;
   const right = anchor.x + face / 2 + SETTINGS_GAP;
-  const fitsLeft = left >= near.x;
-  const fitsRight = right + size.width <= near.x + near.width;
+  const fitsLeft = left >= area.x;
+  const fitsRight = right + size.width <= area.x + area.width;
   return clampInto(
     {
       x: fitsLeft || !fitsRight ? left : right,
       y: anchor.y + FOOT_ROOM - size.height,
       ...size,
     },
-    near,
+    area,
   );
 }
 

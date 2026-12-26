@@ -11,6 +11,7 @@ from rich.console import Console
 from rich.markdown import Markdown
 
 from openjarvis.core.config import DEFAULT_CONFIG_PATH, load_config
+from openjarvis.core.user_config import save_settings
 
 
 def _play_audio(audio_path: str) -> None:
@@ -32,52 +33,11 @@ def _play_audio(audio_path: str) -> None:
 
 def _save_digest_schedule(enabled: bool, cron: str) -> None:
     """Persist digest schedule to config.toml."""
-    config_path = DEFAULT_CONFIG_PATH
-
-    # Read existing TOML content (or start fresh)
-    content = ""
-    if config_path.exists():
-        content = config_path.read_text()
-
-    # Check if [digest] section already exists
-    lines = content.split("\n")
-    new_lines: list[str] = []
-    in_digest = False
-    digest_written = False
-
-    for line in lines:
-        stripped = line.strip()
-        # Detect start of [digest] section
-        if stripped == "[digest]":
-            in_digest = True
-            digest_written = True
-            new_lines.append("[digest]")
-            new_lines.append(f"enabled = {str(enabled).lower()}")
-            new_lines.append(f'schedule = "{cron}"')
-            continue
-        # If inside [digest], skip old enabled/schedule keys
-        if in_digest:
-            if stripped.startswith("[") and stripped != "[digest]":
-                in_digest = False
-                new_lines.append(line)
-            elif stripped.startswith("enabled") or stripped.startswith("schedule"):
-                continue
-            else:
-                new_lines.append(line)
-        else:
-            new_lines.append(line)
-
-    if not digest_written:
-        # Append [digest] section at the end
-        if new_lines and new_lines[-1].strip():
-            new_lines.append("")
-        new_lines.append("[digest]")
-        new_lines.append(f"enabled = {str(enabled).lower()}")
-        new_lines.append(f'schedule = "{cron}"')
-        new_lines.append("")
-
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    config_path.write_text("\n".join(new_lines))
+    save_settings(
+        {("digest", "enabled"): enabled, ("digest", "schedule"): cron},
+        DEFAULT_CONFIG_PATH,
+    )
+    load_config.cache_clear()
 
 
 def _create_scheduler_task(cron: str, timezone_name: str = "") -> Optional[str]:

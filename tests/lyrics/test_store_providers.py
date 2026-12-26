@@ -9,7 +9,7 @@ import pytest
 import respx
 
 from openjarvis.lyrics.lrc import parse_lrc
-from openjarvis.lyrics.match import Candidate, SongQuery
+from openjarvis.lyrics.match import Candidate, SongQuery, check
 from openjarvis.lyrics.providers import (
     LRCLIB_URL,
     USER_AGENT,
@@ -69,6 +69,51 @@ def test_clear_cache_keeps_settings(tmp_path):
     assert store.settings()["online"] is True
 
 
+def test_lyrics_chosen_by_older_rules_are_looked_up_again(tmp_path):
+    path = tmp_path / "l.db"
+    store = LyricsStore(path)
+    keys = {}
+    for name in ("plain", "timed", "corrected"):
+        keys[name] = store.song_for(name, "A", 200_000).key
+        words = Candidate("lrclib", "1", name, "A", duration=200, synced="[00:01.00]x")
+        store.save_candidates(keys[name], [words], [""])
+    missing = store.song_for("missing", "A", 200_000).key
+    store.set_match(missing, None, "none")
+    store.set_offset(keys["timed"], 500)
+    store.reject(keys["corrected"], "lrclib:9")
+    # The database as the version before had it.
+    store._conn.executescript(
+        "DELETE FROM meta WHERE key = 'rules'; DROP TABLE artists;"
+        "ALTER TABLE lyrics DROP COLUMN note; ALTER TABLE matches DROP COLUMN chosen;"
+    )
+    store.close()
+
+    store = LyricsStore(path)
+    assert store.candidates(keys["plain"]) == []
+    # Timing and corrections made by hand belong to the lyrics they were made for.
+    assert len(store.candidates(keys["timed"])) == 1
+    assert store.match(keys["timed"]).offset_ms == 500
+    assert len(store.candidates(keys["corrected"])) == 1
+    assert store.match(missing).status == ""
+    # Only once.
+    words = Candidate("lrclib", "2", "plain", "A", duration=200, plain="x", note="n")
+    store.save_candidates(keys["plain"], [words], [""])
+    store.close()
+    (kept,) = LyricsStore(path).candidates(keys["plain"])
+    assert kept.candidate.note == "n"
+
+
+def test_other_names_of_a_performer_are_kept(tmp_path):
+    store = LyricsStore(tmp_path / "l.db")
+    assert store.artist_names("Akari") is None
+    store.save_artist_names("Akari", ["灯"])
+    assert store.artist_names("AKARI") == ["灯"]
+    store.save_artist_names("Nobody", [])
+    assert store.artist_names("Nobody") == []
+    store.clear_cache()
+    assert store.artist_names("Akari") is None
+
+
 def test_corrupt_cache_is_rebuilt(tmp_path):
     path = tmp_path / "l.db"
     path.write_bytes(b"this is not a database" * 100)
@@ -84,13 +129,15 @@ def test_local_folder_matches_by_tags_and_file_names(tmp_path):
     )
     (tmp_path / "huge.lrc").write_bytes(b"x" * (300 * 1024))
     folder = LocalFolder(tmp_path)
-    assert folder.lookup("Bohemian Rhapsody", "Queen")[0].synced.startswith(
-        "[00:01.00]"
-    )
-    hit = folder.lookup("晴天", "周杰伦")
+
+    def find(title, artist, where=folder):
+        return where.lookup(SongQuery.from_player(title, artist, 270))
+
+    assert find("Bohemian Rhapsody", "Queen")[0].synced.startswith("[00:01.00]")
+    hit = find("晴天", "周杰伦")
     assert hit and hit[0].duration == 269
-    assert folder.lookup("Bohemian Rhapsody", "Someone Else") == []
-    assert LocalFolder(tmp_path / "missing").lookup("x", "y") == []
+    assert find("Bohemian Rhapsody", "Someone Else") == []
+    assert find("x", "y", LocalFolder(tmp_path / "missing")) == []
 
 
 ENTRY = {
@@ -168,6 +215,23 @@ def test_lrclib_429_pauses_for_ten_minutes():
     with pytest.raises(LookupPaused):
         lib.search("x")
     assert lib.paused_until - time.time() > 590
+    slow = httpx.Response(429, headers={"Retry-After": "3600"})
+    respx.get(f"{LRCLIB_URL}/api/search").mock(return_value=slow)
+    lib = Lrclib()
+    with pytest.raises(LookupPaused):
+        lib.search("x")
+    assert lib.paused_until - time.time() > 3590
+
+
+@respx.mock
+def test_lrclib_busy_for_a_moment_is_asked_once_more(monkeypatch):
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    busy = httpx.Response(503, headers={"Retry-After": "1"})
+    search = respx.get(f"{LRCLIB_URL}/api/search").mock(
+        side_effect=[busy, httpx.Response(200, json=[ENTRY])]
+    )
+    assert len(Lrclib().search_words("queen bohemian")) == 1
+    assert dict(search.calls[0].request.url.params) == {"q": "queen bohemian"}
 
 
 @respx.mock
@@ -245,6 +309,15 @@ def cafe():
     )
 
 
+def words_found(ytm):
+    """The words of the first search result that is this very recording."""
+    song = cafe()
+    for cand, _result in ytm.search_songs(f"{song.title} {song.artist}"):
+        if check(song, cand)[0]:
+            return ytm.words_of(cand)
+    return []
+
+
 def test_youtube_music_finds_timed_lyrics_under_a_bilingual_title():
     client = FakeYtm(
         [
@@ -254,9 +327,9 @@ def test_youtube_music_finds_timed_lyrics_under_a_bilingual_title():
         ],
         TIMED,
     )
-    (cand,) = YoutubeMusic(client).lookup(cafe())
+    (cand,) = words_found(YoutubeMusic(client))
     assert cand.provider == "ytmusic" and cand.provider_id == "right"
-    assert cand.title == "Cafe Autumn (Cantonese Version)" and cand.plain is None
+    assert cand.plain is None
     # Only the matching song's lyrics are fetched: three requests in all.
     assert [c[0] for c in client.calls] == ["search", "watch", "lyrics"]
     assert client.calls[0][1] == "Cafe Autumn (Cantonese Version) AGA"
@@ -273,13 +346,13 @@ def test_youtube_music_untimed_lyrics_are_plain():
         [ytm_result("v", "Cafe Autumn (Cantonese Version)")],
         {"lyrics": "one\ntwo", "hasTimestamps": False, "source": "x"},
     )
-    (cand,) = YoutubeMusic(client).lookup(cafe())
+    (cand,) = words_found(YoutubeMusic(client))
     assert cand.synced is None and cand.plain == "one\ntwo"
 
 
 def test_youtube_music_without_a_match_fetches_no_lyrics():
     client = FakeYtm([ytm_result("v", "Another Song")], TIMED)
-    assert YoutubeMusic(client).lookup(cafe()) == []
+    assert words_found(YoutubeMusic(client)) == []
     assert [c[0] for c in client.calls] == ["search"]
 
 
@@ -288,16 +361,16 @@ def test_youtube_music_offline_pauses_lookups():
 
     ytm = YoutubeMusic(FakeYtm([], error=requests.ConnectionError("down")))
     with pytest.raises(LookupOffline):
-        ytm.lookup(cafe())
+        words_found(ytm)
     with pytest.raises(LookupPaused):
-        ytm.lookup(cafe())
+        words_found(ytm)
     assert ytm.paused_until > 0
 
 
 def test_youtube_music_answer_of_another_shape_is_nothing():
     client = FakeYtm([ytm_result("v", "Cafe Autumn (Cantonese Version)")], ["odd"])
-    assert YoutubeMusic(client).lookup(cafe()) == []
-    assert YoutubeMusic(FakeYtm({"not": "a list"})).lookup(cafe()) == []
+    assert words_found(YoutubeMusic(client)) == []
+    assert words_found(YoutubeMusic(FakeYtm({"not": "a list"}))) == []
 
 
 def test_lrc_from_timed_accepts_dicts_and_rejects_bad_rows():
@@ -305,6 +378,12 @@ def test_lrc_from_timed_accepts_dicts_and_rejects_bad_rows():
     assert text == "[01:01.500]a\n[01:02.000]"
     assert lrc_from_timed([{"text": "a", "start_time": "soon"}]) is None
     assert lrc_from_timed([]) is None
+
+
+def test_youtube_music_names_of_a_performer():
+    client = FakeYtm([{"artist": "Akari"}, {"artist": "Akane"}])
+    assert YoutubeMusic(client).artist_names("灯") == ["Akari"]
+    assert YoutubeMusic(FakeYtm([])).artist_names("灯") == []
 
 
 def test_youtube_music_details_give_the_page_album_and_year():

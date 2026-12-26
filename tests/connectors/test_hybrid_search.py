@@ -179,3 +179,19 @@ def test_upcoming_calendar_includes_today_all_day_events() -> None:
         "All Day Today",
         "Morning Tomorrow",
     ]
+
+
+def test_finds_chinese_text_and_chinese_names() -> None:
+    store = KnowledgeStore(db_path=":memory:")
+    store.store("論文大綱下星期五要交", source="gmail", participants_raw=["陳大文"])
+    store.store("買牛奶同麵包", source="gmail", participants_raw=["李小明"])
+    store.store("Lecture notes", source="gmail", participants_raw=["Ann"])
+
+    search = HybridSearch(store)
+    assert [h.content_snippet for h in search.search("論文大綱")] == [
+        "論文大綱下星期五要交"
+    ]
+    assert [h.content_snippet for h in search.search("", person="李小明")] == [
+        "買牛奶同麵包"
+    ]
+    assert [h.content_snippet for h in search.search("lecture")] == ["Lecture notes"]

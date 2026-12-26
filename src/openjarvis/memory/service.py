@@ -244,6 +244,10 @@ class MemoryService:
 
     # -- store passthroughs -------------------------------------------------
 
+    @property
+    def store(self) -> FactStore:
+        return self._store
+
     def list_facts(self) -> List[Fact]:
         return self._store.list()
 

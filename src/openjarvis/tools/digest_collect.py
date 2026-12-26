@@ -11,6 +11,7 @@ from typing import Any, Dict, List
 from openjarvis.connectors._stubs import Document
 from openjarvis.core.registry import ConnectorRegistry, ToolRegistry
 from openjarvis.core.types import ToolResult
+from openjarvis.core.utils import clock_time
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 
 # ---------------------------------------------------------------------------
@@ -79,12 +80,12 @@ def _time_ago(ts: datetime) -> str:
 
 def _format_date(ts: datetime) -> str:
     """Format a datetime as 'April 1' style."""
-    return ts.strftime("%B %-d") if hasattr(ts, "strftime") else str(ts)
+    return f"{ts:%B} {ts.day}" if hasattr(ts, "strftime") else str(ts)
 
 
 def _format_time(ts: datetime) -> str:
     """Format a datetime as '10:30 AM' style."""
-    return ts.strftime("%-I:%M %p") if hasattr(ts, "strftime") else str(ts)
+    return clock_time(ts) if hasattr(ts, "strftime") else str(ts)
 
 
 def _parse_content_json(doc: Document) -> Dict[str, Any]:
@@ -249,7 +250,16 @@ def _format_notion(doc: Document) -> str:
 def _format_gcalendar(doc: Document) -> str:
     """Format a Google Calendar event document."""
     title = doc.title or "(No title)"
-    time_str = _format_time(doc.timestamp)
+    # The connector gives every event from yesterday on, so each needs its day.
+    # Without it the model reads next week's meetings out as today's.
+    day = doc.timestamp.date()
+    today = datetime.now().date()
+    near = {-1: "yesterday", 0: "today", 1: "tomorrow"}.get((day - today).days)
+    time_str = f"{doc.timestamp:%a} {_format_date(doc.timestamp)}"
+    if near:
+        time_str += f" ({near})"
+    all_day = re.search(r"When:\s*\d{4}-\d\d-\d\d(?!T)", doc.content or "")
+    time_str += ", all day" if all_day else f", {_format_time(doc.timestamp)}"
     # Try to extract duration from content
     duration_match = (
         re.search(r"When:\s*(.+?)$", doc.content, re.MULTILINE) if doc.content else None
@@ -259,7 +269,7 @@ def _format_gcalendar(doc: Document) -> str:
         when = duration_match.group(1).strip()
         # Extract just the times from the ISO strings
         parts = when.split(" – ")
-        if len(parts) == 2:
+        if len(parts) == 2 and not all_day:
             try:
                 start_dt = datetime.fromisoformat(parts[0].replace("Z", "+00:00"))
                 end_dt = datetime.fromisoformat(parts[1].replace("Z", "+00:00"))

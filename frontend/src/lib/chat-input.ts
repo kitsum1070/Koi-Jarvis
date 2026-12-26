@@ -4,10 +4,14 @@
  * sending waits.
  */
 
-export type SendBlock = 'empty' | 'replying' | 'model-loading' | 'no-model';
+export type SendBlock = 'empty' | 'attachments' | 'replying' | 'model-loading' | 'no-model';
 
 export interface SendState {
   text: string;
+  /** Pictures and files that go with the text; they can also go alone. */
+  attachments?: number;
+  /** Why those cannot go yet, or at all. */
+  attachmentsHeld?: string | null;
   /** A reply is on its way, in this chat or another one, or is still finishing after Stop. */
   replying: boolean;
   modelLoading: boolean;
@@ -15,12 +19,30 @@ export interface SendState {
 }
 
 /** Why the message cannot be sent yet, or null when it can. */
-export function sendBlock({ text, replying, modelLoading, selectedModel }: SendState): SendBlock | null {
-  if (!text.trim()) return 'empty';
+export function sendBlock(
+  { text, attachments = 0, attachmentsHeld = null, replying, modelLoading, selectedModel }: SendState,
+): SendBlock | null {
+  if (attachmentsHeld) return 'attachments';
+  if (!text.trim() && !attachments) return 'empty';
   if (replying) return 'replying';
   if (modelLoading) return 'model-loading';
   if (!selectedModel) return 'no-model';
   return null;
+}
+
+/**
+ * Why the pictures, or the files, hold a message back, or null. `waiting` ones
+ * are in the box. Those `sentBefore` go along with a follow-up question, which
+ * can still go without them when they are refused.
+ */
+export function attachmentsHeldBy(kind: {
+  waiting: boolean;
+  sentBefore: boolean;
+  refused: string | null;
+  checking: boolean;
+}): string | null {
+  if (kind.refused) return kind.waiting ? kind.refused : null;
+  return (kind.waiting || kind.sentBefore) && kind.checking ? 'Checking the model.' : null;
 }
 
 export interface HintState {

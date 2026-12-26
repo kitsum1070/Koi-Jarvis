@@ -6,6 +6,8 @@ import json
 import re
 import sqlite3
 import threading
+import time
+from collections.abc import Iterable
 from functools import wraps
 from pathlib import Path
 from typing import Any, List, Optional
@@ -29,9 +31,29 @@ CREATE TABLE IF NOT EXISTS traces (
     total_tokens         INTEGER NOT NULL DEFAULT 0,
     total_latency_seconds REAL   NOT NULL DEFAULT 0.0,
     metadata             TEXT    NOT NULL DEFAULT '{}',
-    messages             TEXT    NOT NULL DEFAULT '[]'
+    messages             TEXT    NOT NULL DEFAULT '[]',
+    chat_id              TEXT    NOT NULL DEFAULT ''
 );
 """
+
+# Which dashboard chat a trace is from, so that it can go when the chat does.
+# Most traces have none: Koi, the terminal and agents keep no chats.
+_ADD_CHAT_ID = "ALTER TABLE traces ADD COLUMN chat_id TEXT NOT NULL DEFAULT ''"
+_CREATE_CHAT_INDEX = """\
+CREATE INDEX IF NOT EXISTS traces_chat ON traces (chat_id) WHERE chat_id != ''
+"""
+_CREATE_ABOUT = """\
+CREATE TABLE IF NOT EXISTS about (key TEXT PRIMARY KEY, value TEXT NOT NULL)
+"""
+# ``metadata["from"]`` of what was asked in Koi, whose traces go by age.
+FROM_KOI = "koi"
+# CASE, because SQLite may otherwise read metadata that is not valid JSON.
+_KOI_BEFORE = """\
+started_at < ? AND chat_id = '' AND
+CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.from') END = ?
+"""
+# SQLite takes at most 999 values in one statement before version 3.32.
+_AT_ONCE = 500
 
 _CREATE_STEPS = """\
 CREATE TABLE IF NOT EXISTS trace_steps (
@@ -95,8 +117,8 @@ _INSERT_TRACE = """\
 INSERT INTO traces (
     trace_id, query, agent, model, engine, result,
     outcome, feedback, started_at, ended_at,
-    total_tokens, total_latency_seconds, metadata, messages
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    total_tokens, total_latency_seconds, metadata, messages, chat_id
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
 _INSERT_STEP = """\
@@ -119,7 +141,12 @@ def _db_locked(func):
 
 
 class TraceStore:
-    """Append-only SQLite store for interaction traces."""
+    """SQLite store for interaction traces.
+
+    Traces are only added, except those of a dashboard chat, which are removed
+    when the chat is deleted (see ``forget_chats``), and Koi's, which are removed
+    after a while (see ``forget_koi``).
+    """
 
     def __init__(self, db_path: str | Path) -> None:
         self._db_path = (
@@ -139,6 +166,8 @@ class TraceStore:
         self._db_lock = threading.RLock()
         self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
         self._conn.execute("PRAGMA journal_mode=WAL")
+        # Overwrites deleted text instead of only marking its place as free.
+        self._conn.execute("PRAGMA secure_delete = ON")
         self._conn.execute(_CREATE_TRACES)
         self._conn.execute(_CREATE_STEPS)
         self._conn.execute(_CREATE_FTS)
@@ -165,6 +194,27 @@ class TraceStore:
             pass  # Column already exists
         if needs_fts_rebuild:
             self._conn.execute("INSERT INTO traces_fts(traces_fts) VALUES('rebuild')")
+        self._conn.execute(_CREATE_ABOUT)
+        try:
+            self._conn.execute(_ADD_CHAT_ID)
+        except sqlite3.OperationalError:
+            pass  # Column already exists
+        else:
+            # Traces made before this moment cannot be matched to a chat.
+            earlier = self._conn.execute("SELECT 1 FROM traces LIMIT 1").fetchone()
+            self._conn.execute(
+                "INSERT OR IGNORE INTO about (key, value) VALUES ('chats_since', ?)",
+                (repr(time.time()) if earlier else "0",),
+            )
+        self._conn.execute(_CREATE_CHAT_INDEX)
+        try:
+            # The search index would otherwise keep the words of a deleted trace
+            # in the file until it is next tidied up. Needs SQLite 3.42.
+            self._conn.execute(
+                "INSERT INTO traces_fts(traces_fts, rank) VALUES('secure-delete', 1)"
+            )
+        except sqlite3.Error:
+            pass
         self._conn.commit()
 
     @_db_locked
@@ -195,6 +245,7 @@ class TraceStore:
                 trace.total_latency_seconds,
                 json.dumps(trace.metadata),
                 json.dumps(trace.messages),
+                str(trace.metadata.get("chat_id") or ""),
             ),
         )
         for idx, step in enumerate(trace.steps):
@@ -336,6 +387,69 @@ class TraceStore:
         return cursor.rowcount > 0
 
     @_db_locked
+    def forget_chats(self, chat_ids: Iterable[str]) -> int:
+        """Remove the traces of the dashboard chats *chat_ids*, with their steps.
+
+        Returns how many traces went. Only traces saved with a chat's ID in
+        ``metadata["chat_id"]`` can be found this way.
+        """
+        ids = [chat_id for chat_id in dict.fromkeys(chat_ids) if chat_id]
+        parts = [ids[n : n + _AT_ONCE] for n in range(0, len(ids), _AT_ONCE)]
+        return self._forget(
+            (f"chat_id IN ({', '.join('?' * len(some))})", some) for some in parts
+        )
+
+    @_db_locked
+    def forget_koi(self, before: float) -> int:
+        """Remove the traces of what was asked in Koi before *before*.
+
+        Returns how many went. *before* is in seconds since 1970. Only traces
+        saved with ``metadata["from"]`` can be told from the terminal's and the
+        agents', which stay.
+        """
+        return self._forget([(_KOI_BEFORE, [before, FROM_KOI])])
+
+    def _forget(self, conditions: Iterable[tuple[str, list[Any]]]) -> int:
+        """Remove the traces that meet any of *conditions*, all or none of them."""
+        removed = 0
+        try:
+            for where, values in conditions:
+                self._conn.execute(
+                    "DELETE FROM trace_steps WHERE trace_id IN"
+                    f" (SELECT trace_id FROM traces WHERE {where})",
+                    values,
+                )
+                removed += self._conn.execute(
+                    f"DELETE FROM traces WHERE {where}", values
+                ).rowcount
+            self._conn.commit()
+        except BaseException:
+            self._conn.rollback()
+            raise
+        if removed:
+            try:
+                # Take the deleted text out of the write-ahead log as well.
+                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+            except sqlite3.Error:
+                pass  # It goes with a later checkpoint; the traces are deleted.
+        return removed
+
+    @_db_locked
+    def chats_since(self) -> float:
+        """Since when traces carry their chat's ID, as seconds since 1970.
+
+        Traces from before that stay when their chat is deleted. 0 if there
+        are no such traces.
+        """
+        row = self._conn.execute(
+            "SELECT value FROM about WHERE key = 'chats_since'"
+        ).fetchone()
+        try:
+            return float(row[0]) if row else 0.0
+        except ValueError:
+            return 0.0
+
+    @_db_locked
     def close(self) -> None:
         """Close the underlying SQLite connection."""
         self._conn.close()
@@ -387,4 +501,4 @@ class TraceStore:
         return self._conn.execute(sql).fetchall()
 
 
-__all__ = ["TraceStore"]
+__all__ = ["FROM_KOI", "TraceStore"]

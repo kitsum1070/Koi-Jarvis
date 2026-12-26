@@ -22,6 +22,7 @@ TOOL_NAME = "lyrics"
 ACTIONS = (
     "current",
     "full",
+    "find",
     "show",
     "hide",
     "earlier",
@@ -48,6 +49,13 @@ STATUS_TEXT = {
     ),
     "hidden": "Lyrics are hidden for this song.",
     "offline": "The lyrics site cannot be reached right now.",
+}
+
+
+#: What to add about lyrics that are not simply the song's own (choose.py).
+NOTE_TEXT = {
+    "romanised": " (only a romanised version was found)",
+    "other_recording": " (from another recording of the song)",
 }
 
 
@@ -93,6 +101,9 @@ class LyricsTool(BaseTool):
                 "use it for 'what does this line mean', 'what did she just sing', "
                 "'what's the next line', then explain or translate the returned lines. "
                 "action=full returns the whole lyrics ('show the full lyrics'). "
+                "action=find with title (and artist) returns the lyrics of any song "
+                "the user names, playing or not: 'what do Coldplay sing in Yellow' "
+                "is title Yellow, artist Coldplay. "
                 "show / hide switch the line shown under the buddy on or off; "
                 "earlier / later move this song's lyrics by `seconds` when they run "
                 "late or early; wrong tries other lyrics. Never guess lyrics: always "
@@ -107,11 +118,20 @@ class LyricsTool(BaseTool):
                         "enum": list(ACTIONS),
                         "description": (
                             "current = the line being sung now, full = all the lyrics, "
+                            "find = the lyrics of the song named in title, "
                             "show / hide = lyrics under the buddy on or off, earlier = "
                             "lyrics run late so show them earlier, later = lyrics run "
                             "early, reset_timing, wrong = these are the wrong lyrics, "
                             "hide_song / show_song = for this song only."
                         ),
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "For find: the song title as the user said it.",
+                    },
+                    "artist": {
+                        "type": "string",
+                        "description": "For find: who sings it, only if the user said.",
                     },
                     "seconds": {
                         "type": "number",
@@ -150,6 +170,8 @@ class LyricsTool(BaseTool):
             if action == "hide":
                 svc.set_display(False)
                 return self._ok("Lyrics hidden.")
+            if action == "find" or (action == "full" and params.get("title")):
+                return self._find(params.get("title"), params.get("artist"))
             if action in ("current", "full"):
                 svc.read_now()
                 return self._current() if action == "current" else self._full()
@@ -168,7 +190,7 @@ class LyricsTool(BaseTool):
             if action == "wrong":
                 svc.read_now()
                 snap = svc.wrong()
-                if snap["lyrics"]["status"] == "synced":
+                if snap["lyrics"]["status"] in ("synced", "plain"):
                     return self._ok("Trying other lyrics for this song.")
                 return self._ok(
                     "No other lyrics found, so they are hidden for this song."
@@ -221,6 +243,29 @@ class LyricsTool(BaseTool):
             parts.append("Next lines: " + " / ".join(f'"{t}"' for t in now["after"]))
         return self._ok("\n".join(parts))
 
+    def _find(self, title: Any, artist: Any) -> ToolResult:
+        title, artist = str(title or "").strip(), str(artist or "").strip()
+        if not title:
+            return self._fail("Which song? Give its title, and the artist if known.")
+        named = f"{title} by {artist}" if artist else title
+        found = self.service.lookup(title, artist)
+        status = found["status"]
+        if status == "ambiguous":
+            singers = ", ".join(found["performers"])
+            return self._ok(
+                f"Several artists have a song called {title}: {singers}. "
+                "Whose do you mean?"
+            )
+        if status in ("lookup_off", "offline"):
+            return self._ok(STATUS_TEXT[status])
+        if status == "none":
+            return self._ok(f"No reliable lyrics found for {named}.")
+        song = _track_text(found)
+        if status == "instrumental":
+            return self._ok(f"{song} is an instrumental.")
+        note = NOTE_TEXT.get(found["note"], "")
+        return self._ok(f"Lyrics of {song}{note}:\n\n{found['text']}")
+
     def _full(self) -> ToolResult:
         data = self.service.full_text()
         track = data.get("track")
@@ -232,7 +277,8 @@ class LyricsTool(BaseTool):
                 str(data.get("status")), "No lyrics are available."
             )
             return self._ok(f"Playing {_track_text(track)}. {reason}")
-        return self._ok(f"Lyrics of {_track_text(track)}:\n\n{text}")
+        note = NOTE_TEXT.get(str(data.get("note")), "")
+        return self._ok(f"Lyrics of {_track_text(track)}{note}:\n\n{text}")
 
 
 __all__ = ["ACTIONS", "LyricsTool", "STATUS_TEXT"]

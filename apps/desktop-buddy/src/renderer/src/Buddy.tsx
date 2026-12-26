@@ -6,6 +6,8 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent,
   type PointerEvent,
 } from 'react';
 import { daypart, type Daypart } from '@shared/daypart';
@@ -20,8 +22,14 @@ import {
 } from '@shared/layout';
 import { placedOnScreen } from '@shared/lyricsLook';
 import type { Point } from '@shared/placement';
+import { SNOOZE_CHOICES } from '@shared/snooze';
 import { wordToLookUp, type LookupResult } from '@shared/translate';
-import { DEFAULT_SPRITE_SCALE, type BuddyMood, type ReplyEvent } from '@shared/types';
+import {
+  DEFAULT_SPRITE_SCALE,
+  type BuddyMood,
+  type ReplyEvent,
+  type WaitingReminder,
+} from '@shared/types';
 import crying from '../../../assets/koi/koi_crying.png';
 import depressed from '../../../assets/koi/koi_depressed.png';
 import heart from '../../../assets/koi/koi_heart.png';
@@ -32,12 +40,24 @@ import typing from '../../../assets/koi/koi_typing.png';
 import { useLyrics, useLyricsLook } from './Lyrics';
 import { herSlotSize, LyricsDisplay } from './LyricsDisplay';
 import {
+  afterFailedSend,
+  afterStop,
   focusAfterSettings,
   heldAnnouncement,
   messageToSend,
+  putBack,
   shouldReclaimFocus,
   WORKING_TEXT,
 } from './messageBox';
+import {
+  NO_REMINDERS,
+  nextReminder,
+  receiveReminders,
+  reminderReply,
+  shownReminder,
+  showRemindersLabel,
+  withoutReminder,
+} from './reminderList';
 
 const SPRITE: Record<BuddyMood, string> = {
   idle: smile,
@@ -102,6 +122,8 @@ function herCardStyle(
 const READ_MS_PER_CHAR = 65;
 /** While the pointer rests on the bubble it stays, checked again this often. */
 const HOLD_RECHECK_MS = 3000;
+/** "Copied" stays this long. */
+const COPIED_MS = 2000;
 const CLOCK_MS = 60_000;
 /** Pointer travel in CSS pixels before a press on the face counts as a drag. */
 const DRAG_THRESHOLD = 4;
@@ -138,6 +160,19 @@ function ipcMessage(e: unknown): string {
   return text.replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, '');
 }
 
+/** The pointer rests on the bubble, or one of its controls was reached with the keyboard. */
+function bubbleInUse(el: HTMLElement | null): boolean {
+  if (!el) return false;
+  return (
+    el.matches(':hover') || (document.hasFocus() && el.querySelector(':focus-visible') !== null)
+  );
+}
+
+/** A held Enter must not run through reminders nobody has read. */
+function ignoreHeldEnter(e: ReactKeyboardEvent<HTMLButtonElement>): void {
+  if (e.repeat && e.key === 'Enter') e.preventDefault();
+}
+
 interface BuddyProps {
   /** Her face's drawn size in CSS pixels. */
   face: number;
@@ -159,9 +194,38 @@ export function Buddy({
   settingsRefocus,
 }: BuddyProps) {
   const [mood, setMood] = useState<BuddyMood>('idle');
-  const [reply, setReply] = useState<ReplyEvent | null>(null);
+  /** Her last reply or notice. */
+  const [finished, setReply] = useState<ReplyEvent | null>(null);
+  /** The next reply so far. Jarvis can take it back, so there is nothing to do with it yet. */
+  const [written, setWritten] = useState('');
+  const writing = finished === null && written.trim() !== '';
+  /** It covers the reminders until it fades or is closed. */
+  const reply = useMemo<ReplyEvent | null>(
+    () => (writing ? { text: written, notice: true } : finished),
+    [writing, written, finished],
+  );
+  const [reminders, setReminders] = useState(NO_REMINDERS);
+  const due = shownReminder(reminders);
+  const dueNow = useMemo(() => due && reminderReply(due.reminder), [due?.reminder.id]);
+  /** What the bubble says: a reply first, else a reminder. */
+  const said = reply ?? dueNow;
+  /** A message that failed after something else was typed in the box; see afterFailedSend. */
+  const [unsent, setUnsent] = useState<string | null>(null);
+  /** How the last press on Copy went; it goes back to Copy by itself. */
+  const [copied, setCopied] = useState<'done' | 'failed' | null>(null);
   const [text, setText] = useState('');
+  /** What the box holds now, for when a message fails long after it was sent. */
+  const draft = useRef(text);
+  draft.current = text;
+  /** The next text put in the box is a stopped message, to be selected once it is there. */
+  const selectRestored = useRef(false);
+  useEffect(() => {
+    if (selectRestored.current) inputRef.current?.select();
+    selectRestored.current = false;
+  }, [text]);
   const [busy, setBusy] = useState(false);
+  /** A reply is on its way, so there is something to stop (unlike while Jarvis starts). */
+  const [replying, setReplying] = useState(false);
   /** Set at once on send, so a quick second Enter cannot start another request. */
   const working = useRef(false);
   /** Read out by screen readers: that she is working, or that a message has to wait. */
@@ -181,6 +245,7 @@ export function Buddy({
   const spriteRow = useRef<HTMLDivElement>(null);
   const bubble = useRef<HTMLDivElement>(null);
   const bubbleText = useRef<HTMLSpanElement>(null);
+  const dismiss = useRef<HTMLButtonElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<{ width: number; height: number } | null>(null);
   const [feet, setFeet] = useState<Point | null>(null);
@@ -189,6 +254,9 @@ export function Buddy({
   const [lookup, setLookup] = useState<Lookup | null>(null);
   const [translated, setTranslated] = useState<ReplyTranslation | null>(null);
   const lookupSeq = useRef(0);
+  const [snoozeError, setSnoozeError] = useState('');
+  const snoozing = useRef(false);
+  const reminderInUse = useRef<() => boolean>(() => false);
   const wordRange = useRef<Range | null>(null);
   const card = useRef<HTMLDivElement>(null);
   const [cardAt, setCardAt] = useState<{ left: number; top: number; width: number } | null>(null);
@@ -308,9 +376,23 @@ export function Buddy({
   }, []);
 
   useEffect(() => window.buddy.onMood(setMood), []);
+  // Words that arrive once a reply is over (stopped, or in full) are not shown any more.
+  useEffect(
+    () => window.buddy.onReplyText((soFar) => setWritten(working.current ? soFar : '')),
+    [],
+  );
   useEffect(() => {
     const off = window.buddy.onNotice(setReply);
     window.buddy.ready();
+    return off;
+  }, []);
+
+  // Reminders that came due before this page was ready (or before it was reloaded) are asked for.
+  useEffect(() => {
+    const receive = (waiting: WaitingReminder[]) =>
+      setReminders((now) => receiveReminders(now, waiting, reminderInUse.current()));
+    const off = window.buddy.reminders.onChange(receive);
+    void window.buddy.reminders.get().then(receive);
     return off;
   }, []);
 
@@ -328,20 +410,40 @@ export function Buddy({
     return () => window.clearTimeout(settle.current);
   }, [mood]);
 
-  // A new reply starts at its top, in its own words, with no word looked up.
+  // A new reply or reminder starts at its top, in its own words, with no word looked up. One
+  // that is still being written stays where it was scrolled to, also when it is complete.
+  const writtenBefore = useRef('');
   useEffect(() => {
+    const before = writtenBefore.current;
+    writtenBefore.current = writing ? written.trimEnd() : '';
+    if (before && said?.text.startsWith(before)) return;
     if (bubbleText.current) bubbleText.current.scrollTop = 0;
     lookupSeq.current += 1;
     setLookup(null);
     setTranslated(null);
-  }, [reply]);
+    setCopied(null);
+    setSnoozeError('');
+  }, [said]);
 
-  // While a translation is open the bubble stays until it is closed or replaced.
-  const pinned = lookup !== null || translated !== null;
   useEffect(() => {
-    if (!reply || reply.sticky || pinned) return;
+    if (copied !== 'done') return;
+    const timer = window.setTimeout(() => setCopied(null), COPIED_MS);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  // While a translation is open, or a failed message waits to be put back, the bubble stays
+  // until it is closed or replaced.
+  const opened = lookup !== null || translated !== null;
+  const pinned = opened || unsent !== null;
+  reminderInUse.current = () => !reply && (opened || bubbleInUse(bubble.current));
+  // A notice that stays up still makes way for a reminder, once it has been there to read,
+  // except that Jarvis is being started: she can do nothing else meanwhile.
+  const starting = busy && !replying;
+  const fades = finished !== null && !pinned && (!finished.sticky || (due !== null && !starting));
+  useEffect(() => {
+    if (!finished || !fades) return;
     const hide = () => {
-      if (bubble.current?.matches(':hover')) {
+      if (bubbleInUse(bubble.current)) {
         fade.current = window.setTimeout(hide, HOLD_RECHECK_MS);
       } else {
         setReply(null);
@@ -349,10 +451,10 @@ export function Buddy({
     };
     fade.current = window.setTimeout(
       hide,
-      Math.max(BUBBLE_MS, reply.text.length * READ_MS_PER_CHAR),
+      Math.max(BUBBLE_MS, (finished.text + (finished.note ?? '')).length * READ_MS_PER_CHAR),
     );
     return () => window.clearTimeout(fade.current);
-  }, [reply, pinned]);
+  }, [finished, fades]);
 
   // Double-clicking a word in the bubble selects it; look that word up.
   const lookUpSelection = () => {
@@ -419,12 +521,12 @@ export function Buddy({
       setTranslated(null);
       return;
     }
-    if (!reply) return;
+    if (!said) return;
     // The bubble keeps its size while the translation shows, so the text starts where it did.
     heldHeight.current = bubble.current?.offsetHeight ?? 0;
     const id = lookupSeq.current;
     setTranslated({ kind: 'loading' });
-    window.buddy.translate.text(reply.text).then(
+    window.buddy.translate.text(said.text).then(
       (r) => {
         if (id === lookupSeq.current)
           setTranslated((now) => now && { kind: 'done', text: r.text, target: r.target });
@@ -449,9 +551,13 @@ export function Buddy({
     if (working.current) return;
     working.current = true;
     setBusy(true);
-    setReply({ text: 'Starting Jarvis. This can take a minute...' });
+    setReply({ text: 'Starting Jarvis. This can take a minute...', sticky: true, notice: true });
     try {
-      setReply(await window.buddy.jarvis.start());
+      setReply(
+        await window.buddy.jarvis
+          .start()
+          .catch((e: unknown): ReplyEvent => ({ text: ipcMessage(e), error: true })),
+      );
     } finally {
       working.current = false;
       setBusy(false);
@@ -472,16 +578,129 @@ export function Buddy({
     working.current = true;
     setText('');
     setBusy(true);
+    setReplying(true);
     setReply(null);
+    setWritten('');
     setSpoken(WORKING_TEXT);
     try {
-      setReply(await window.buddy.send(message));
+      const answer = await window.buddy
+        .send(message)
+        .catch((e: unknown): ReplyEvent => ({ text: ipcMessage(e), error: true }));
+      if (answer.stopped) {
+        const after = afterStop({
+          message,
+          draft: draft.current,
+          mayHaveActed: answer.mayHaveActed ?? false,
+          partly: !answer.notice,
+        });
+        setText(after.text);
+        setReply({ ...answer, note: after.note });
+        // Selected, so typing something else replaces it.
+        selectRestored.current = after.restored;
+      } else if (answer.error) {
+        const failed = afterFailedSend({
+          message,
+          draft: draft.current,
+          unsent,
+          mayHaveActed: answer.mayHaveActed ?? false,
+        });
+        setText(failed.text);
+        setUnsent(failed.unsent);
+        setReply({ ...answer, note: failed.note });
+      } else {
+        setReply(answer);
+      }
     } finally {
       working.current = false;
       setBusy(false);
+      setReplying(false);
+      setWritten('');
       // The reply is read out from the bubble.
       setSpoken('');
       reclaimFocus();
+    }
+  };
+
+  const stopReply = () => {
+    window.buddy.stop();
+    // The Stop button is about to go, and must not take the keyboard with it.
+    if (form.current?.contains(document.activeElement)) inputRef.current?.focus();
+  };
+
+  // Escape stops a reply wherever the keyboard is in her window. With a word's card open it
+  // closes that instead, and while an IME is composing it belongs to the IME.
+  useEffect(() => {
+    if (!replying || lookup) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return;
+      e.preventDefault();
+      stopReply();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [replying, lookup]);
+
+  // A bubble button that goes away when pressed must not take the keyboard with it. Pressed
+  // with a key, it hands it to the next reminder's Dismiss, or else to the message box. After
+  // a mouse click nothing moves, so the box does not open over what is behind her.
+  const passKeyboardOn = ({ detail }: { detail: number }) => {
+    if (detail !== 0) return;
+    requestAnimationFrame(() => (dismiss.current ?? inputRef.current)?.focus());
+  };
+
+  const showNextReminder = () => setReminders(nextReminder);
+
+  const dismissReminder = (e: MouseEvent) => {
+    // The second half of a double-click would dismiss the next reminder unread.
+    if (!due || e.detail > 1) return;
+    const { id } = due.reminder;
+    setReminders((now) => withoutReminder(now, id));
+    window.buddy.reminders.dismiss(id);
+    passKeyboardOn(e);
+  };
+
+  const snoozeReminder = async ({ detail }: { detail: number }, choice: string) => {
+    if (!due || detail > 1 || snoozing.current) return;
+    const { id } = due.reminder;
+    const last = reminders.waiting.length === 1;
+    snoozing.current = true;
+    setSnoozeError('');
+    setSpoken('');
+    try {
+      const done = await window.buddy.reminders.snooze(id, choice);
+      // Jarvis may take a moment, so only if the user has not moved on to the box meanwhile.
+      const stillHere = shouldReclaimFocus(document.activeElement, document.body, bubble.current);
+      setReminders((now) => withoutReminder(now, id));
+      // With more waiting the next one shows at once, as after Dismiss.
+      if (last) setReply((now) => now ?? { text: done, notice: true });
+      else setSpoken(done);
+      if (stillHere) passKeyboardOn({ detail });
+    } catch (e) {
+      setSnoozeError(ipcMessage(e));
+    } finally {
+      snoozing.current = false;
+    }
+  };
+
+  const showReminders = (e: MouseEvent) => {
+    setReply(null);
+    passKeyboardOn(e);
+  };
+
+  const putMessageBack = () => {
+    if (unsent === null) return;
+    setText((now) => putBack(unsent, now));
+    setUnsent(null);
+    inputRef.current?.focus();
+  };
+
+  const shownText = translated?.kind === 'done' ? translated.text : said?.text;
+  const copyText = async () => {
+    try {
+      await navigator.clipboard.writeText(shownText ?? '');
+      setCopied('done');
+    } catch {
+      setCopied('failed');
     }
   };
 
@@ -515,7 +734,7 @@ export function Buddy({
     feet,
     face: faceSize,
     bubbleWidth,
-    bubbleHeight: reply ? bubbleHeight : 0,
+    bubbleHeight: said ? bubbleHeight : 0,
     dpr,
     caption: lyricsSlot,
   };
@@ -582,36 +801,60 @@ export function Buddy({
     >
       <div
         ref={bubble}
-        className={`bubble ${side} grow-${grow} ${reply ? 'show' : ''} ${reply?.error ? 'error' : ''}`}
+        className={`bubble ${side} grow-${grow} ${said ? 'show' : ''} ${said?.error ? 'error' : ''}`}
         style={bubbleStyle}
         role="status"
+        // Read out once it is complete, instead of again with every word.
+        aria-live={writing ? 'off' : undefined}
       >
         <span
           ref={bubbleText}
           className="bubble-text"
-          onDoubleClick={lookUpSelection}
+          onDoubleClick={writing ? undefined : lookUpSelection}
           onScroll={() => lookup && setScrolled((n) => n + 1)}
           lang={translated?.kind === 'done' ? translated.target : undefined}
-          title={reply && !reply.action ? 'Double-click a word to translate it' : undefined}
+          title={
+            said && !said.action && !writing ? 'Double-click a word to translate it' : undefined
+          }
         >
-          {translated?.kind === 'done' ? translated.text : reply?.text}
+          {shownText}
         </span>
+        {said?.note && <span className="bubble-note">{said.note}</span>}
+        {/* The one in the message box moves up as the bubble grows; this one stays put. */}
+        {writing && (
+          <button type="button" className="bubble-link" onClick={stopReply}>
+            Stop
+          </button>
+        )}
         {translated?.kind === 'error' && (
           <span className="bubble-note error">{translated.message}</span>
         )}
-        {reply && !reply.error && !reply.action && reply.text.trim() && (
-          <button
-            type="button"
-            className="bubble-link"
-            onClick={toggleTranslation}
-            disabled={translated?.kind === 'loading'}
-          >
-            {translated?.kind === 'loading'
-              ? 'Translating...'
-              : translated?.kind === 'done'
-                ? 'Show original'
-                : 'Translate'}
-          </button>
+        {snoozeError && <span className="bubble-note error">{snoozeError}</span>}
+        {copied === 'failed' && (
+          <span className="bubble-note error">Could not copy. Select the text and use Ctrl+C.</span>
+        )}
+        {said && !said.error && !said.action && !said.notice && said.text.trim() && (
+          <div className="bubble-row">
+            <button
+              type="button"
+              className="bubble-link bubble-copy"
+              onClick={() => void copyText()}
+            >
+              {copied === 'done' ? 'Copied' : 'Copy'}
+            </button>
+            <button
+              type="button"
+              className="bubble-link"
+              onClick={toggleTranslation}
+              disabled={translated?.kind === 'loading'}
+            >
+              {translated?.kind === 'loading'
+                ? 'Translating...'
+                : translated?.kind === 'done'
+                  ? 'Show original'
+                  : 'Translate'}
+            </button>
+          </div>
         )}
         {reply?.action === 'start-jarvis' && (
           <button
@@ -623,9 +866,71 @@ export function Buddy({
             Start Jarvis
           </button>
         )}
+        {reply && unsent !== null && (
+          <button type="button" className="bubble-link" title={unsent} onClick={putMessageBack}>
+            Put my message back
+          </button>
+        )}
+        {finished && due && (
+          <button type="button" className="bubble-link" onClick={showReminders}>
+            {showRemindersLabel(reminders.waiting.length)}
+          </button>
+        )}
+        {!reply && due?.reminder.canSnooze && (
+          <div className="bubble-row" role="group" aria-label="Snooze">
+            <span className="bubble-note" aria-hidden="true">
+              Snooze
+            </span>
+            {SNOOZE_CHOICES.map(({ id, label, title }) => (
+              <button
+                key={id}
+                type="button"
+                className="bubble-link"
+                title={title}
+                onClick={(e) => void snoozeReminder(e, id)}
+                onKeyDown={ignoreHeldEnter}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+        {!reply && due?.reminder.missed && (
+          <button
+            type="button"
+            className="bubble-link"
+            title="Open the dashboard's Reminders page"
+            onClick={() => window.buddy.reminders.openPage()}
+          >
+            Show them
+          </button>
+        )}
+        {!reply && due && (
+          <div className="bubble-row">
+            {reminders.waiting.length > 1 && (
+              <>
+                <span className="bubble-note">
+                  {due.place} of {reminders.waiting.length}
+                </span>
+                <button type="button" className="bubble-link" onClick={showNextReminder}>
+                  Next
+                </button>
+              </>
+            )}
+            <button
+              ref={dismiss}
+              type="button"
+              className="bubble-link"
+              onClick={dismissReminder}
+              onKeyDown={ignoreHeldEnter}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
         <span className="bubble-tail" aria-hidden="true" />
       </div>
-      {lookup && reply && (
+      {lookup && said && (
         <LookupCard
           ref={card}
           lookup={lookup}
@@ -699,7 +1004,8 @@ export function Buddy({
             void submit();
           }}
           onFocus={() => window.buddy.jarvis.warm()}
-          placeholder={busy ? 'Working...' : 'Tell me what to do'}
+          placeholder={busy ? 'Working...' : 'Ask Koi…'}
+          title='For example, "remind me to call Mum at 5" or "note: buy milk"'
           aria-label="Message"
           spellCheck={false}
         />
@@ -708,6 +1014,15 @@ export function Buddy({
           <span className="busy-mark" aria-hidden="true" title="Still working on your last message">
             ...
           </span>
+        )}
+        {replying && (
+          <button
+            className="stop"
+            type="button"
+            onClick={stopReply}
+            aria-label="Stop"
+            title="Stop this reply (Esc)"
+          />
         )}
         {/* At the end of the box rather than beside her face, where the bubble speaks from. */}
         <button

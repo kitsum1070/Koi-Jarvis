@@ -8,6 +8,7 @@ import {
   LEAD_MS,
   lineAt,
   lyricMoment,
+  choiceName,
   lyricsStatusText,
   nextChange,
   offsetReply,
@@ -23,7 +24,7 @@ import {
   type LyricMoment,
   type LyricRow,
 } from './lyrics';
-import type { LyricLine, LyricsView } from './types';
+import type { LyricLine, LyricsChoice, LyricsView } from './types';
 
 const raw: LyricLine[] = [
   { startMs: 2000, endMs: null, text: 'first line' },
@@ -60,10 +61,24 @@ function live(extra: Partial<LyricsView> = {}): LyricsView {
       provider: 'local',
       hasPlain: false,
       hidden: false,
+      note: '',
+      choices: [],
     },
     ...extra,
   };
 }
+
+const choice = (extra: Partial<LyricsChoice> = {}): LyricsChoice => ({
+  ref: 'lrclib:1',
+  title: 'Song',
+  artist: 'Band',
+  durationMs: 184_900,
+  lang: 'ko',
+  timed: true,
+  note: '',
+  shown: false,
+  ...extra,
+});
 
 describe('timed lines', () => {
   it('drops gaps and short lines, and ends each line', () => {
@@ -279,11 +294,31 @@ describe('the view from stream messages', () => {
     expect(lyricsStatusText(withConnection(live(), 'update'))).toBe('Update Jarvis to show lyrics');
     expect(lyricsStatusText(live({ track: null }))).toBe('Nothing playing');
     expect(lyricsStatusText(live({ lyrics: { ...live().lyrics, status: 'plain' } }))).toBe(
-      'No timed lyrics for this song',
+      'Words found, but no timing',
+    );
+    const text = (lyrics: Partial<LyricsView['lyrics']>) =>
+      lyricsStatusText(live({ lyrics: { ...live().lyrics, ...lyrics } }));
+    expect(text({ status: 'plain', note: 'other_recording' })).toBe(
+      'Words found, but timed for another recording',
+    );
+    expect(text({ note: 'romanised' })).toBe('Song · Band (romanised)');
+    expect(text({ status: 'none' })).toBe('No lyrics found for this song');
+    // Lyrics marked wrong are still listed, but there is no doubt about those.
+    expect(text({ status: 'none', choices: [choice()] })).toBe('No lyrics found for this song');
+    expect(text({ status: 'none', choices: [choice({ note: 'unsure' })] })).toBe(
+      'Not sure which lyrics are right',
     );
     expect(lyricsStatusText(live({ lyrics: { ...live().lyrics, status: 'lookup_off' } }))).toBe(
       'Online lookup is off',
     );
+  });
+
+  it('names a set of lyrics by what tells it from the others', () => {
+    expect(choiceName(choice())).toBe('Song · Band · 3:05 · Korean');
+    expect(choiceName(choice({ note: 'romanised', timed: false }))).toBe(
+      'Song · Band · 3:05 · Korean, romanised · words only',
+    );
+    expect(choiceName(choice({ artist: '', durationMs: null, lang: '?!' }))).toBe('Song');
   });
 
   it('says how far the song moved', () => {
@@ -336,6 +371,8 @@ describe('lyric moment', () => {
       provider: 'lrclib',
       hasPlain: false,
       hidden: false,
+      note: '',
+      choices: [],
     },
   });
 

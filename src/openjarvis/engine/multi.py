@@ -18,7 +18,9 @@ class MultiEngine(InferenceEngine):
 
     Models from each engine are discovered via ``list_models()``.
     When ``generate()`` or ``stream()`` is called, the model name
-    is looked up to find which engine owns it.
+    is looked up to find which engine owns it. An earlier engine is preferred
+    when several list the same model, so the configured one, which comes first,
+    is not replaced by one that was only found on a usual port.
     """
 
     engine_id = "multi"
@@ -35,8 +37,9 @@ class MultiEngine(InferenceEngine):
         for key, engine in self._engines:
             try:
                 for model_id in engine.list_models():
-                    self._model_map[model_id] = engine
-                    self._model_key_map[model_id] = key
+                    if model_id not in self._model_map:
+                        self._model_map[model_id] = engine
+                        self._model_key_map[model_id] = key
             except Exception as exc:
                 logger.debug("Failed to list models for %s: %s", key, exc)
 
@@ -137,6 +140,17 @@ class MultiEngine(InferenceEngine):
 
     def prepare(self, model: str) -> None:
         self._engine_for(model).prepare(model)
+
+    def prepare_prompt(
+        self,
+        model: str,
+        messages: Sequence[Message],
+        tools: Sequence[Dict[str, Any]] = (),
+    ) -> None:
+        self._engine_for(model).prepare_prompt(model, messages, tools)
+
+    def context_window(self, model: str) -> int | None:
+        return self._engine_for(model).context_window(model)
 
 
 __all__ = ["MultiEngine"]

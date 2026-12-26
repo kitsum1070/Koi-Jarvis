@@ -7,6 +7,7 @@ from typing import List, Literal, Optional, Tuple
 
 from openjarvis.core.config import MemoryFilesConfig, SystemPromptConfig
 from openjarvis.core.paths import get_config_dir
+from openjarvis.memory.note_files import read_note_file
 
 PromptCacheSegment = Literal["frozen_prefix", "dynamic_suffix"]
 
@@ -19,6 +20,28 @@ class PromptSection:
     content: str
     source: str
     cache_segment: PromptCacheSegment
+
+
+# Counts calls to refresh_prompt_files().
+_files_version = 0
+
+
+def refresh_prompt_files() -> None:
+    """Make every builder in this process read its files again.
+
+    A builder keeps the first text it reads, so that the start of the prompt
+    stays the same for the model's cache. A server's agent lives as long as the
+    server, so without this a note deleted by the user would stay in its prompt
+    until a restart.
+    """
+    global _files_version
+    _files_version += 1
+
+
+def memory_file_paths(config: MemoryFilesConfig) -> tuple[str, str]:
+    """The MEMORY.md and USER.md that go into prompts; "" for one not used."""
+    resolved = SystemPromptBuilder._resolve_persona(config)
+    return resolved.memory_path, resolved.user_path
 
 
 class SystemPromptBuilder:
@@ -51,8 +74,16 @@ class SystemPromptBuilder:
             self._skill_few_shot = list(skill_few_shot or [])
         self._frozen_prefix: Optional[str] = None
         self._frozen_sections: Optional[list[PromptSection]] = None
+        self._built_version = _files_version
+
+    def _drop_outdated(self) -> None:
+        if self._built_version != _files_version:
+            self._built_version = _files_version
+            self._frozen_prefix = None
+            self._frozen_sections = None
 
     def build(self) -> str:
+        self._drop_outdated()
         if self._frozen_prefix is None:
             self._frozen_prefix = self._build_frozen_prefix()
         parts = [self._frozen_prefix]
@@ -69,18 +100,41 @@ class SystemPromptBuilder:
     def _now() -> datetime:
         return datetime.now().astimezone()
 
+    def now(self) -> datetime:
+        """The time that the model is told."""
+        return self._now()
+
+    def time_note(self) -> str:
+        """The time, to add to the end of the message being answered.
+
+        "" when the date is switched off. The time stays out of the prompt
+        itself: a model reads again everything that comes after a change, so a
+        clock in the prompt would slow down every reply.
+        """
+        if not self._sp_config.include_date:
+            return ""
+        now = self._now()
+        return (
+            f"(Now: {now:%A} {now.day} {now:%B %Y}, {now:%H:%M}, "
+            f"{self._utc_offset(now)})"
+        )
+
+    @staticmethod
+    def _utc_offset(now: datetime) -> str:
+        offset = now.strftime("%z")
+        return f"UTC{offset[:3]}:{offset[3:]}" if offset else "UTC"
+
     def _today_text(self) -> str:
         """Today's date in the PC's time zone, or "" when switched off."""
         if not self._sp_config.include_date:
             return ""
         now = self._now()
-        offset = now.strftime("%z")
-        offset = f"UTC{offset[:3]}:{offset[3:]}" if offset else "UTC"
+        offset = self._utc_offset(now)
         return (
             "## Today\n\n"
             f"Today is {now:%A} {now.day} {now:%B %Y} "
             f"(time zone {now.tzname()}, {offset}). Use it whenever a question "
-            "depends on the date."
+            "depends on the date. The user's last message ends with the time."
         )
 
     def sections(self) -> list[PromptSection]:
@@ -117,6 +171,7 @@ class SystemPromptBuilder:
         return sections
 
     def _get_frozen_sections(self) -> list[PromptSection]:
+        self._drop_outdated()
         if self._frozen_sections is None:
             self._frozen_sections = self._build_frozen_sections()
         return self._frozen_sections
@@ -270,10 +325,10 @@ class SystemPromptBuilder:
         path = Path(path_str).expanduser()
         if not path.exists():
             return ""
-        # Always read as UTF-8. On Windows, ``read_text()`` falls back to the
-        # system code page (e.g. cp950 for zh-TW, cp932 for ja) and raises
-        # ``UnicodeDecodeError`` on any non-ASCII persona content.
-        content = path.read_text(encoding="utf-8")
+        # UTF-8, whatever the system code page is. Lines that an older version
+        # wrote in the code page are still understood, because one of them
+        # would otherwise leave the whole prompt out.
+        content = read_note_file(path)
         if len(content) <= max_chars:
             return content
         return self._truncate(content, max_chars)

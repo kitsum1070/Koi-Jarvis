@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
-import io
 import logging
+import re
 import uuid
-from typing import List, Optional
+from pathlib import Path
+from typing import Dict, List, Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
 from openjarvis.connectors.store import KnowledgeStore
 from openjarvis.core.config import DEFAULT_CONFIG_DIR
+from openjarvis.tools.storage import readers
+from openjarvis.tools.storage.versions import same_text
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +24,7 @@ router = APIRouter(prefix="/v1/connectors/upload", tags=["upload"])
 # Helpers
 # ---------------------------------------------------------------------------
 
-_ALLOWED_EXTENSIONS = {".txt", ".md", ".csv", ".pdf", ".docx"}
+_ALLOWED_EXTENSIONS = {*readers.TEXT_SUFFIXES, *readers.DOCUMENT_SUFFIXES}
 
 
 def _chunk_text(text: str, max_chars: int = 1000) -> List[str]:
@@ -55,52 +58,6 @@ def _chunk_text(text: str, max_chars: int = 1000) -> List[str]:
     return final
 
 
-def _extract_text_from_pdf(data: bytes) -> str:
-    """Extract text from a PDF using pdfplumber or PyPDF2."""
-    # Try pdfplumber first
-    try:
-        import pdfplumber  # type: ignore[import-untyped]
-
-        with pdfplumber.open(io.BytesIO(data)) as pdf:
-            pages = [p.extract_text() or "" for p in pdf.pages]
-        return "\n\n".join(pages)
-    except ImportError:
-        pass
-
-    # Fall back to PyPDF2
-    try:
-        from PyPDF2 import PdfReader  # type: ignore[import-untyped]
-
-        reader = PdfReader(io.BytesIO(data))
-        pages = [p.extract_text() or "" for p in reader.pages]
-        return "\n\n".join(pages)
-    except ImportError:
-        raise HTTPException(
-            status_code=500,
-            detail=(
-                "PDF parsing requires pdfplumber or PyPDF2. "
-                "Install one with: pip install pdfplumber"
-            ),
-        )
-
-
-def _extract_text_from_docx(data: bytes) -> str:
-    """Extract text from a .docx file using python-docx."""
-    try:
-        from docx import Document  # type: ignore[import-untyped]
-
-        doc = Document(io.BytesIO(data))
-        return "\n\n".join(p.text for p in doc.paragraphs if p.text.strip())
-    except ImportError:
-        raise HTTPException(
-            status_code=500,
-            detail=(
-                "DOCX parsing requires python-docx. "
-                "Install with: pip install python-docx"
-            ),
-        )
-
-
 def _get_store() -> KnowledgeStore:
     """Return a KnowledgeStore pointing at the default knowledge DB."""
     db_path = DEFAULT_CONFIG_DIR / "knowledge.db"
@@ -117,9 +74,45 @@ class PasteRequest(BaseModel):
     content: str
 
 
+class SkippedFile(BaseModel):
+    file: str
+    reason: str
+
+
+class EarlierFile(BaseModel):
+    id: str
+    title: str
+    # When it was uploaded, in seconds since 1970.
+    added: float
+
+
+class KeptApart(BaseModel):
+    file: str
+    title: str
+    id: str = ""
+    # The other uploads with this file name, the newest first.
+    earlier: List[EarlierFile] = []
+
+
 class IngestResponse(BaseModel):
     chunks_added: int
     source: str = "upload"
+    # For files: how many went in, the ones that were there already with the
+    # same text, the ones left out, and the ones that share their name with a
+    # different file, with the title they got instead.
+    files_added: int = 0
+    unchanged: List[str] = []
+    skipped: List[SkippedFile] = []
+    kept_apart: List[KeptApart] = []
+
+
+class ReplaceRequest(BaseModel):
+    id: str
+    earlier: str
+
+
+class ReplaceResponse(BaseModel):
+    title: str
 
 
 # ---------------------------------------------------------------------------
@@ -152,62 +145,141 @@ async def ingest_paste(body: PasteRequest) -> IngestResponse:
     return IngestResponse(chunks_added=len(chunks))
 
 
+_FILE_NAME = "COALESCE(json_extract(metadata, '$.filename'), title)"
+
+
+def _earlier_copies(store: KnowledgeStore, filename: str) -> Dict[str, List[str]]:
+    """The text of each document that an upload called *filename* made before.
+
+    Uploads from before the file name was kept are known by their title, which
+    was the file name unless the user gave another.
+    """
+    rows = store._conn.execute(
+        "SELECT doc_id, content FROM knowledge_chunks "
+        f"WHERE source = 'upload' AND doc_type != 'paste' AND {_FILE_NAME} = ? "
+        "ORDER BY chunk_index",
+        (filename,),
+    ).fetchall()
+    copies: Dict[str, List[str]] = {}
+    for doc_id, content in rows:
+        copies.setdefault(doc_id, []).append(content)
+    return copies
+
+
+def _uploads(store: KnowledgeStore, doc_ids: List[str]) -> List[EarlierFile]:
+    """The uploaded files *doc_ids*, the newest first."""
+    marks = ", ".join("?" * len(doc_ids))
+    rows = store._conn.execute(
+        "SELECT doc_id, title, MIN(created_at) FROM knowledge_chunks "
+        f"WHERE doc_id IN ({marks}) GROUP BY doc_id ORDER BY 3 DESC, MAX(rowid) DESC",
+        doc_ids,
+    ).fetchall()
+    return [EarlierFile(id=row[0], title=row[1], added=row[2]) for row in rows]
+
+
+def _free_title(store: KnowledgeStore, title: str) -> str:
+    """*title*, or "notes (2).docx" when there already is a "notes.docx".
+
+    The number is one above the highest in use, so that of two files with one
+    name the higher number is always the newer.
+    """
+    name = Path(title)
+    # A title such as "Dr. Lee" has no ending.
+    ending = name.suffix if name.suffix.lower() in _ALLOWED_EXTENSIONS else ""
+    start = title.removesuffix(ending)
+    taken = store._conn.execute(
+        "SELECT DISTINCT title FROM knowledge_chunks "
+        "WHERE source = 'upload' AND substr(title, 1, ?) = ?",
+        (len(start), start),
+    ).fetchall()
+    highest = 0
+    for (other,) in taken:
+        if other == title:
+            highest = max(highest, 1)
+        elif other.endswith(ending):
+            number = re.fullmatch(
+                r" \((\d+)\)", other[len(start) :].removesuffix(ending)
+            )
+            highest = max(highest, int(number[1]) if number else 0)
+    return f"{start} ({highest + 1}){ending}" if highest else title
+
+
+def _read(filename: str, data: bytes) -> str:
+    """The text of an upload. Raises ``UnreadableDocument`` with the reason."""
+    ext = Path(filename).suffix.lower()
+    if ext not in _ALLOWED_EXTENSIONS:
+        # Say what to save an old Word file as, or that it is not text.
+        readers.read_bytes(filename, data)
+        allowed = ", ".join(sorted(_ALLOWED_EXTENSIONS))
+        raise readers.UnreadableDocument(
+            f"Unsupported file type: {ext}. Allowed: {allowed}"
+        )
+    try:
+        text = readers.read_bytes(filename, data).strip()
+    except ImportError as exc:
+        raise readers.UnreadableDocument(str(exc)) from exc
+    if not text:
+        empty = ext in readers.TEXT_SUFFIXES
+        raise readers.UnreadableDocument("It is empty" if empty else readers.NO_TEXT)
+    return text
+
+
+# Not async: reading a long PDF takes a while, and the server has to go on
+# answering in the meantime.
 @router.post("/ingest/files", response_model=IngestResponse)
-async def ingest_files(
+def ingest_files(
     files: List[UploadFile] = File(...),
     title: Optional[str] = Form(None),
 ) -> IngestResponse:
-    """Ingest uploaded files into the knowledge store."""
+    """Add uploaded files to the knowledge store.
+
+    A file that is there already with the same text is not added again. Another
+    file with the same name is added beside the earlier one under a title of its
+    own, and nothing is removed: two bills share a name and most of their words.
+    A file that cannot be read is left out, with the reason, and does not stop
+    the others.
+    """
     store = _get_store()
-    total_chunks = 0
+    done = IngestResponse(chunks_added=0)
 
     for upload in files:
         filename = upload.filename or "untitled"
-        ext = ""
-        if "." in filename:
-            ext = "." + filename.rsplit(".", 1)[-1].lower()
-
-        if ext not in _ALLOWED_EXTENSIONS:
-            allowed = ", ".join(sorted(_ALLOWED_EXTENSIONS))
-            raise HTTPException(
-                status_code=400,
-                detail=(f"Unsupported file type: {ext}. Allowed: {allowed}"),
-            )
-
-        data = await upload.read()
-
-        # Parse content based on extension
-        if ext in (".txt", ".md", ".csv"):
-            try:
-                text = data.decode("utf-8")
-            except UnicodeDecodeError:
-                text = data.decode("latin-1")
-        elif ext == ".pdf":
-            text = _extract_text_from_pdf(data)
-        elif ext == ".docx":
-            text = _extract_text_from_docx(data)
-        else:
+        try:
+            text = _read(filename, upload.file.read())
+        except readers.UnreadableDocument as exc:
+            done.skipped.append(SkippedFile(file=filename, reason=str(exc)))
             continue
 
-        text = text.strip()
-        if not text:
-            continue
-
-        doc_id = str(uuid.uuid4())
-        doc_title = title or filename
         chunks = _chunk_text(text)
-
+        copies = _earlier_copies(store, filename)
+        if any(same_text(parts, chunks) for parts in copies.values()):
+            done.unchanged.append(filename)
+            continue
+        name = title or filename
+        doc_id = str(uuid.uuid4())
+        if copies:
+            name = _free_title(store, name)
+            done.kept_apart.append(
+                KeptApart(
+                    file=filename,
+                    title=name,
+                    id=doc_id,
+                    earlier=_uploads(store, list(copies)),
+                )
+            )
         for idx, chunk in enumerate(chunks):
             store.store(
                 chunk,
                 source="upload",
-                doc_type=ext.lstrip("."),
+                doc_type=Path(filename).suffix.lower().lstrip("."),
                 doc_id=doc_id,
-                title=doc_title,
+                title=name,
+                metadata={"filename": filename},
                 chunk_index=idx,
             )
 
-        total_chunks += len(chunks)
+        done.chunks_added += len(chunks)
+        done.files_added += 1
         logger.info(
             "Ingested %d chunks from file %s (doc_id=%s)",
             len(chunks),
@@ -215,4 +287,35 @@ async def ingest_files(
             doc_id,
         )
 
-    return IngestResponse(chunks_added=total_chunks)
+    if done.skipped and not (done.files_added or done.unchanged):
+        reasons = " ".join(f"{s.file}: {s.reason}." for s in done.skipped)
+        raise HTTPException(status_code=400, detail=reasons)
+    return done
+
+
+@router.post("/replace", response_model=ReplaceResponse)
+def replace_upload(body: ReplaceRequest) -> ReplaceResponse:
+    """Remove the earlier upload *earlier*, which *id* then stands in for.
+
+    Only on the user's own choice, and only between two uploads of one file name.
+    """
+    store = _get_store()
+    names = dict(
+        store._conn.execute(
+            f"SELECT doc_id, {_FILE_NAME} FROM knowledge_chunks "
+            "WHERE source = 'upload' AND doc_type != 'paste' AND doc_id IN (?, ?)",
+            (body.id, body.earlier),
+        ).fetchall()
+    )
+    if body.earlier not in names:
+        raise HTTPException(status_code=404, detail="That file is no longer there")
+    if body.id not in names:
+        raise HTTPException(status_code=404, detail="The newer file is not there")
+    if body.id == body.earlier or names[body.id] != names[body.earlier]:
+        raise HTTPException(status_code=400, detail="These are not the same file")
+    kept = _uploads(store, [body.id, body.earlier])[0]
+    if kept.id != body.id:
+        raise HTTPException(status_code=400, detail="That file is the newer one")
+    store.delete(body.earlier)
+    logger.info("Removed upload %s, replaced by %s", body.earlier, body.id)
+    return ReplaceResponse(title=kept.title)

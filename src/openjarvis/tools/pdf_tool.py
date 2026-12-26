@@ -3,48 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, List
+from typing import Any
 
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
 from openjarvis.tools._stubs import BaseTool, ToolSpec
+from openjarvis.tools.storage.readers import page_numbers
 
 _DEFAULT_MAX_CHARS = 50_000
-
-
-def _parse_pages(pages_str: str, total_pages: int) -> List[int]:
-    """Parse a page range string into zero-indexed page numbers.
-
-    Supports formats like ``"1-5"`` (range) and ``"1,3,5"`` (list).
-    Page numbers in the input are 1-indexed; the returned list is 0-indexed.
-
-    Parameters
-    ----------
-    pages_str:
-        Page specification string.
-    total_pages:
-        Total number of pages in the PDF.
-
-    Returns
-    -------
-    List[int]
-        Sorted list of zero-indexed page numbers.
-    """
-    result: list[int] = []
-    for part in pages_str.split(","):
-        part = part.strip()
-        if not part:
-            continue
-        if "-" in part:
-            start_str, end_str = part.split("-", 1)
-            start = max(1, int(start_str.strip()))
-            end = min(total_pages, int(end_str.strip()))
-            result.extend(range(start - 1, end))
-        else:
-            page_num = int(part)
-            if 1 <= page_num <= total_pages:
-                result.append(page_num - 1)
-    return sorted(set(result))
 
 
 @ToolRegistry.register("pdf_extract")
@@ -141,7 +107,7 @@ class PDFExtractTool(BaseTool):
                 total_pages = len(pdf.pages)
 
                 if pages_param:
-                    page_indices = _parse_pages(pages_param, total_pages)
+                    page_indices = page_numbers(pages_param, total_pages)
                 else:
                     page_indices = list(range(total_pages))
 

@@ -57,6 +57,7 @@ export class GeminiProvider implements Provider {
       config: {
         systemInstruction: request.system,
         temperature: 0.2,
+        abortSignal: request.signal,
         tools: request.tools.length
           ? [{ functionDeclarations: toGeminiTools(request.tools) }]
           : undefined,

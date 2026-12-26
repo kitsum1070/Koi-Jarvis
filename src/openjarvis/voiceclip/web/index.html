@@ -53,6 +53,8 @@
   /* ask mode: which AI gets the sentence, and a stop button while it works */
   #aiBar { display: none; flex: 0 0 auto; align-items: stretch; gap: 8px; padding: 2px 0 4px; }
   body.ask #aiBar { display: flex; }
+    .ask-help { display: none; color: #aab9b3; font-size: 12px; padding: 0 4px 5px; }
+    body.ask .ask-help { display: block; }
   #aiPick { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 6px 12px; border: 1px solid #2a5a4a;
             border-radius: 12px; background: rgba(54,196,146,.08); color: #e6fff5; font-size: 14px; text-align: left; }
   #aiPick small { max-width: 100%; color: #8fbfae; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -275,6 +277,7 @@
     <select id="jarvisModel"></select>
     <small id="jarvisNote"></small>
   </div>
+  <small class="ask-help">問 AI 會將說話送去上面揀嘅 AI。轉 AI 或 Claude 資料夾會開新對話。</small>
   <div id="claudeBox" class="col" hidden>
     <label class="col" for="claudeFolder">資料夾</label>
     <select id="claudeFolder"></select>

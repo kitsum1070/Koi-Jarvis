@@ -15,11 +15,13 @@ import logging
 import queue
 import threading
 import time
+import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
 from openjarvis.core.events import EventBus, EventType
+from openjarvis.core.run_control import check_stopped, current_run, use_run
 from openjarvis.core.types import ToolCall, ToolResult
 
 logger = logging.getLogger(__name__)
@@ -252,8 +254,42 @@ class ToolExecutor:
             with self._taint_lock:
                 self._session_taint = None
 
+    def known_as(self, tool_call: ToolCall) -> str:
+        """What the user calls the thing that a call names by a number or an ID.
+
+        A list entry's title for its number, for one. "" when the tool does not
+        say or nothing has that number.
+        """
+        names = getattr(self._tools.get(tool_call.name), "known_as", None)
+        if names is None:
+            return ""
+        try:
+            params = json.loads(tool_call.arguments or "{}")
+            return str(names(**params) or "") if isinstance(params, dict) else ""
+        except Exception:  # noqa: BLE001 - a name that is not known is not shown
+            return ""
+
     def execute(self, tool_call: ToolCall) -> ToolResult:
-        """Parse arguments, dispatch to tool, measure latency, emit events."""
+        """Carry out *tool_call*, once if the same reply asks for it twice.
+
+        See ``openjarvis.tools.repeats`` for which calls that covers.
+        """
+        from openjarvis.tools.repeats import once
+
+        return once(
+            current_run(),
+            tool_call.name,
+            tool_call.arguments,
+            lambda: self._execute(tool_call),
+        )
+
+    def _execute(self, tool_call: ToolCall) -> ToolResult:
+        """Parse arguments, dispatch to tool, measure latency, emit events.
+
+        Raises ``RunStopped`` instead of starting the tool when the current run
+        has been stopped. A tool that has started always finishes.
+        """
+        check_stopped()
         tool = self._tools.get(tool_call.name)
         if tool is None:
             return ToolResult(
@@ -424,6 +460,16 @@ class ToolExecutor:
                     success=False,
                 )
 
+        # The confirmation above can wait for a long time.
+        check_stopped()
+        run = current_run()
+        run_call_id = uuid.uuid4().hex[:12]
+        if run is not None:
+            run.emit(
+                "tool_call_start",
+                {"id": run_call_id, "tool": tool_call.name, "arguments": params},
+            )
+
         # Emit start event. ``agent`` carries the managed-agent UUID so the
         # AgentExecutor's trace subscriber (which filters by agent_id) can
         # actually match this event — without it, every tool call is silently
@@ -443,7 +489,10 @@ class ToolExecutor:
         # perf_counter, not time.time(): the wall clock moves in 15.6 ms
         # steps on Windows, so fast tools would show a latency of 0.
         t0 = time.perf_counter()
-        future = _TOOL_RUNNER.submit(tool.execute, **params)
+        # A tool is one step of the run: whatever it calls itself is neither
+        # stopped halfway nor reported as a step of its own.
+        with use_run(None):
+            future = _TOOL_RUNNER.submit(tool.execute, **params)
         try:
             if future is None:
                 result = ToolResult(
@@ -480,6 +529,13 @@ class ToolExecutor:
         latency = time.perf_counter() - t0
         result.latency_seconds = latency
         result.metadata["arguments"] = params
+
+        if run is not None:
+            from openjarvis.tools.changes import left_behind
+
+            done = left_behind(tool.spec, result)
+            if done:
+                run.note_change(done)
 
         # Auto-detect taints in results and fold them into the running session
         # taint so later calls (e.g. http_request) are gated on what earlier
@@ -535,8 +591,19 @@ class ToolExecutor:
                 logger.debug("Tool-output injection scan failed", exc_info=True)
 
         # Emit end event
+        result_text = str(result.content)[:10240] if result.content else ""
+        if run is not None:
+            run.emit(
+                "tool_call_end",
+                {
+                    "id": run_call_id,
+                    "tool": tool_call.name,
+                    "success": result.success,
+                    "latency": latency * 1000,
+                    "result": result_text,
+                },
+            )
         if self._bus:
-            result_text = str(result.content)[:10240] if result.content else ""
             # Pass through ToolResult.metadata so downstream consumers
             # (TraceCollector → TraceStep.metadata → SkillOptimizer) can
             # see skill-tagged invocations.  Filter to JSON-serializable

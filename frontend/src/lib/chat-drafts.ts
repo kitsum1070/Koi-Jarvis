@@ -25,6 +25,20 @@ export function writeDraft(key: string, text: string): void {
   for (const listener of listeners) listener();
 }
 
+/** The draft waiting to be sent as soon as the chat page shows it. */
+let sendWhenShown: string | null = null;
+
+export function sendDraftWhenShown(key: string): void {
+  sendWhenShown = key;
+}
+
+/** Whether the draft for `key` should go now; true once per request. */
+export function takeSendRequest(key: string): boolean {
+  if (sendWhenShown !== key) return false;
+  sendWhenShown = null;
+  return true;
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => {

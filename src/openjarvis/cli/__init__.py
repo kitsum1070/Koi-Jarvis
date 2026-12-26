@@ -76,9 +76,9 @@ def cli(ctx: click.Context, verbose: bool, quiet: bool, pick_model_bare: bool) -
 
         from openjarvis.cli._version_check import check_for_updates
 
-        # Run the PyPI version poll off the hot path: on a cache miss it does
-        # a blocking urlopen (up to 3s) that otherwise delays every command,
-        # notably `jarvis serve` startup (#263). It's best-effort and never
+        # Run the check off the hot path: on a cache miss it waits for the Git
+        # remote (up to 15s), which otherwise delays every command, notably
+        # `jarvis serve` startup (#263). It's best-effort and never
         # raises, and the nudge prints to stderr, so a daemon thread is safe —
         # for long-lived commands (serve) it finishes; for short commands that
         # exit first, the check is simply skipped this run (same as a miss).
@@ -87,6 +87,17 @@ def cli(ctx: click.Context, verbose: bool, quiet: bool, pick_model_bare: bool) -
             args=(ctx.invoked_subcommand,),
             daemon=True,
         ).start()
+
+    # A restore of a backup that was cut short is undone before anything reads
+    # the data. ``serve`` does this itself, and ``scan`` only looks.
+    if ctx.invoked_subcommand not in ("serve", "scan"):
+        from openjarvis.backup.errors import BackupError
+        from openjarvis.backup.restore import ensure_whole
+
+        try:
+            ensure_whole()
+        except BackupError as exc:
+            raise click.ClickException(str(exc)) from None
 
     # First-run guard — routes bare `jarvis` to chat or init.
     if ctx.invoked_subcommand is None:
@@ -101,6 +112,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from openjarvis.cli.add_cmd import add
     from openjarvis.cli.agent_cmd import agent
     from openjarvis.cli.ask import ask
+    from openjarvis.cli.backup_cmd import backup
     from openjarvis.cli.bench_cmd import bench
     from openjarvis.cli.channel_cmd import channel
     from openjarvis.cli.channels_cmd import channels
@@ -144,6 +156,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     cli.add_command(pearl, "pearl")
     cli.add_command(telemetry, "telemetry")
     cli.add_command(bench, "bench")
+    cli.add_command(backup, "backup")
     cli.add_command(channel, "channel")
     cli.add_command(channels, "channels")
     cli.add_command(scheduler, "scheduler")

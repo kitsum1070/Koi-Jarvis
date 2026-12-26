@@ -1,5 +1,5 @@
 ' Runs jarvis-launcher.ps1 (in the same folder) without any window.
-' Usage: wscript.exe jarvis-launcher.vbs [all|dashboard|stop]
+' Usage: wscript.exe jarvis-launcher.vbs [all|dashboard|koi|stop]
 Option Explicit
 Dim mode, folder, fso, shell, powershell, statusFile, status, splashArg, home, stateFolder
 mode = "all"
@@ -19,8 +19,8 @@ splashArg = ""
 ' Show the "Opening Jarvis" window straight away, before the launcher has
 ' checked anything, so a click always gets a visible answer. The launcher
 ' closes it by deleting the status file once the windows are open, and only
-' one copy of the window runs at a time.
-If mode <> "stop" Then
+' one copy of the window runs at a time. Koi says herself that she restarts.
+If mode <> "stop" And mode <> "koi" Then
     statusFile = stateFolder & "\splash-status"
     Set status = fso.CreateTextFile(statusFile, True)
     status.WriteLine "starting"

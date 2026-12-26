@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const state = vi.hoisted(() => ({ sidebarOpen: true, pageShortcutsEnabled: true }));
+const state = vi.hoisted(() => ({ sidebarOpen: true, pageShortcutsEnabled: true, morePagesOpen: false }));
 
 vi.mock('../../lib/store', () => ({
   useAppStore: (selector: (s: Record<string, unknown>) => unknown) => selector({
@@ -15,7 +15,8 @@ vi.mock('../../lib/store', () => ({
     setShortcutHelpOpen: vi.fn(),
     modelLoading: false,
     deepResearch: false,
-    settings: { theme: 'dark', pageShortcutsEnabled: state.pageShortcutsEnabled },
+    settings: { theme: 'dark', pageShortcutsEnabled: state.pageShortcutsEnabled, morePagesOpen: state.morePagesOpen },
+    togglePart: vi.fn(),
     updateSettings: vi.fn(),
     messages: [],
   }),
@@ -41,6 +42,7 @@ function navLink(html: string, label: string): string {
 beforeEach(() => {
   state.sidebarOpen = true;
   state.pageShortcutsEnabled = true;
+  state.morePagesOpen = false;
   vi.stubGlobal('navigator', { platform: 'Win32', userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' });
 });
 
@@ -92,11 +94,29 @@ describe('sidebar shortcut hints', () => {
 
   it('draws badge text in a colour mixed from the main text colour', () => {
     const kbds = render().match(/<kbd[^>]*>/g) ?? [];
-    expect(kbds.length).toBe(9);
+    expect(kbds.length).toBe(7);
     for (const kbd of kbds) {
       expect(kbd).toContain('color-mix(in srgb, var(--color-text) 70%, var(--color-bg-tertiary))');
       expect(kbd).not.toContain('--color-text-tertiary');
     }
+  });
+});
+
+describe('less used pages', () => {
+  const HIDDEN = ['Data Sources', 'Insights', 'Logs', 'Get Started'];
+
+  it('are folded away, apart from the open one', () => {
+    const html = render();
+    expect(html).toContain('aria-expanded="false" aria-controls="more-pages"');
+    expect(navLink(html, 'Agents')).toContain('aria-current="page"');
+    for (const label of HIDDEN) expect(navLink(html, label)).toBe('');
+  });
+
+  it('are all there once opened', () => {
+    state.morePagesOpen = true;
+    const html = render();
+    expect(html).toContain('aria-expanded="true" aria-controls="more-pages"');
+    for (const label of HIDDEN) expect(navLink(html, label)).toContain('aria-keyshortcuts=');
   });
 });
 

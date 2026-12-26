@@ -54,6 +54,36 @@ _TEXT_EXTENSIONS = {
 # ---------------------------------------------------------------------------
 
 
+class DropboxTokenError(ValueError):
+    """The pasted Dropbox token cannot be used."""
+
+
+def _dropbox_api_validate_token(token: str) -> None:
+    """Raise :class:`DropboxTokenError` unless *token* can list files."""
+    try:
+        resp = httpx.post(
+            f"{_DROPBOX_API_BASE}/files/list_folder",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            },
+            json={"path": "", "limit": 1},
+            timeout=30.0,
+        )
+        rejected = resp.status_code in (400, 401, 403)
+        if not rejected:
+            resp.raise_for_status()
+    except httpx.HTTPError as exc:
+        raise DropboxTokenError(
+            f"Could not reach Dropbox to check the token: {exc}"
+        ) from exc
+    if rejected:
+        raise DropboxTokenError(
+            "Dropbox did not accept this token. Check the app's permissions, "
+            "then generate a new one."
+        )
+
+
 def _dropbox_api_list_folder(
     token: str,
     *,
@@ -192,8 +222,11 @@ class DropboxConnector(BaseConnector):
         """Handle the OAuth callback by persisting the authorization code.
 
         In a full implementation this would exchange the code for tokens.
-        For now the code is saved directly as the token value.
+        For now the code is saved directly as the token value, once Dropbox
+        accepts it, so a wrong one never replaces a working token.
         """
+        code = code.strip()
+        _dropbox_api_validate_token(code)
         save_tokens(self._credentials_path, {"token": code})
 
     def sync(

@@ -62,20 +62,14 @@ class MemoryHandle:
     ) -> Dict[str, Any]:
         """Index a file or directory into memory."""
         from openjarvis.tools.storage.chunking import ChunkConfig
-        from openjarvis.tools.storage.ingest import ingest_path
+        from openjarvis.tools.storage.ingest import ingest_path, store_chunks
 
         backend = self._get_backend()
         cfg = ChunkConfig(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
-        chunks = ingest_path(Path(path), config=cfg)
-
-        doc_ids: List[str] = []
-        for chunk in chunks:
-            doc_id = backend.store(
-                chunk.content,
-                source=chunk.source,
-                metadata={"index": chunk.index},
-            )
-            doc_ids.append(doc_id)
+        # The full path, so that adding a file again finds the old copy.
+        chunks = ingest_path(Path(path).expanduser().resolve(), config=cfg)
+        stored = store_chunks(backend, chunks)
+        doc_ids = [doc_id for ids in stored.values() for doc_id in ids]
 
         return {
             "chunks": len(chunks),

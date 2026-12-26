@@ -26,7 +26,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from openjarvis.igdigest.settings import EM_DASH, IgDigestSettings
+from openjarvis.igdigest.settings import CATEGORIES, EM_DASH, IgDigestSettings
 
 logger = logging.getLogger(__name__)
 
@@ -244,19 +244,41 @@ def parse_learned(text: str) -> List[str]:
     return [str(x) for x in payload if str(x).strip()]
 
 
+def _judge_labels(r: Dict[str, Any]) -> tuple[Any, Any]:
+    """A reel's category and what the judge first gave, as the judge can use them.
+
+    A topic the user made is not a category the judge can choose, so moving a
+    reel into one is not a correction: the judge's own category stands.
+    """
+    category, judged = r.get("category"), r.get("ai_category")
+    if category not in CATEGORIES:
+        return (judged if judged in CATEGORIES else None), None
+    return category, (judged if judged != category else None)
+
+
+def teaches(r: Dict[str, Any]) -> bool:
+    """Whether a rated or relabelled reel holds anything the judge can learn."""
+    if r.get("rating"):
+        return True
+    if r.get("ai_verdict") and r["ai_verdict"] != r.get("verdict"):
+        return True
+    return _judge_labels(r)[1] is not None
+
+
 def _feedback_row(r: Dict[str, Any]) -> Dict[str, Any]:
+    category, judged_category = _judge_labels(r)
     row = {
         "rating": r.get("rating"),
         "verdict": r.get("verdict"),
-        "category": r.get("category"),
+        "category": category,
         "creator": r.get("creator"),
         "title": r.get("title"),
         "takeaway": r.get("takeaway"),
     }
     if r.get("ai_verdict") and r["ai_verdict"] != r.get("verdict"):
         row["judged_verdict"] = r["ai_verdict"]
-    if r.get("ai_category") and r["ai_category"] != r.get("category"):
-        row["judged_category"] = r["ai_category"]
+    if judged_category:
+        row["judged_category"] = judged_category
     return {k: v for k, v in row.items() if v is not None}
 
 

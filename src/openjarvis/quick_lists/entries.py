@@ -5,14 +5,15 @@ list.  Items without a list go to ``inbox``.  Titles are normalised by
 collapsing whitespace, blank titles are rejected and titles are capped at
 ``MAX_TITLE_LENGTH`` characters.  Completing and reopening are idempotent, and
 completing an entry that is already complete keeps the first completion time.
+A due date is optional and is a day, without a time.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from enum import Enum
-from typing import Optional, Protocol
+from typing import Iterable, List, Optional, Protocol
 
 DEFAULT_LIST = "inbox"
 DEFAULT_LISTS = ("inbox", "shopping", "accommodation")
@@ -92,6 +93,7 @@ class Entry:
     state: State
     created_at: datetime
     completed_at: Optional[datetime] = None
+    due_on: Optional[date] = None
 
     @property
     def is_active(self) -> bool:
@@ -110,9 +112,17 @@ class Entry:
     def rename(self, title: str) -> "Entry":
         return replace(self, title=normalise_title(title))
 
+    def with_due(self, due_on: Optional[date]) -> "Entry":
+        return replace(self, due_on=due_on)
+
     def move(self, kind: Kind, list_name: Optional[str] = None) -> "Entry":
         """Return the entry as *kind* in *list_name*; state and times are kept."""
         return replace(self, kind=kind, list_name=normalise_list_name(list_name, kind))
+
+
+def soonest_first(entries: Iterable[Entry]) -> List[Entry]:
+    """Entries by due date. Those without one follow, in the order they came."""
+    return sorted(entries, key=lambda e: (e.due_on is None, e.due_on or date.min))
 
 
 __all__ = [
@@ -128,4 +138,5 @@ __all__ = [
     "normalise_list_name",
     "normalise_title",
     "parse_kind",
+    "soonest_first",
 ]

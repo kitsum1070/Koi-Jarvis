@@ -107,6 +107,25 @@ class TestCommands:
         lists.handle_command("/done", "1")
         assert lists.handle_command("/list", "shopping") == "Shopping\n#2 bread"
 
+    def test_an_open_entry_is_not_added_twice(self, lists: QuickLists) -> None:
+        lists.handle_command("/add", "shopping: oat milk")
+        again = lists.handle_command("/add", "Shopping:  Oat  Milk")
+        assert again == (
+            "Already on the list, so not added again: #1 oat milk (shopping)"
+        )
+        # On another list, as a task or once ticked off, it is another entry.
+        assert lists.handle_command("/add", "oat milk") == "Added #2 oat milk (tasks)"
+        assert "Added #3" in lists.handle_command("/add", "party: oat milk")
+        assert "Added #4" in lists.handle_command("/add", "inbox: oat milk")
+        lists.complete(1)
+        assert "Added #5" in lists.handle_command("/add", "shopping: oat milk")
+
+    def test_an_item_without_a_list_is_compared_with_the_inbox(self, lists) -> None:
+        lists.capture("oat milk", "shopping")
+        first = lists.capture("oat milk", kind=Kind.ITEM)
+        assert not first.already and first.entry.list_name == "inbox"
+        assert lists.capture("Oat milk", kind=Kind.ITEM).already
+
     def test_overview_groups_tasks_and_lists(self, lists: QuickLists) -> None:
         lists.handle_command("/add", "Book dentist")
         lists.handle_command("/add", "shopping: oat milk")

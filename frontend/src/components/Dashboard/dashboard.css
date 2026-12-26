@@ -1,0 +1,324 @@
+.dash {
+  container-type: inline-size;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 32px clamp(16px, 4cqi, 48px) 48px;
+}
+.dash-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  max-width: 1080px;
+  margin: 0 auto;
+}
+.dash h1 {
+  font-size: 1.625rem;
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -0.03em;
+}
+.dash-date {
+  margin-top: 3px;
+  color: var(--color-text-secondary);
+  font-size: 0.875rem;
+}
+
+.dash-ask {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 8px 8px 8px 16px;
+  border: 1px solid var(--color-input-border);
+  border-radius: 16px;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-sm);
+}
+.dash-ask textarea {
+  flex: 1;
+  min-width: 0;
+  max-height: 200px;
+  padding: 8px 0;
+  field-sizing: content;
+  resize: none;
+  background: transparent;
+  font-size: 0.9375rem;
+  line-height: 1.5;
+}
+.dash-ask button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  cursor: pointer;
+}
+.dash-ask button:disabled {
+  background: var(--color-disabled-bg);
+  color: var(--color-text-tertiary);
+  cursor: default;
+}
+
+.dash-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
+  gap: 14px;
+}
+.dash-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 16px 18px;
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-sm);
+}
+.dash-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  margin-bottom: 6px;
+}
+.dash-card-head > svg {
+  flex: none;
+  color: var(--color-accent);
+}
+.dash-card h2 {
+  font-size: 0.9375rem;
+  font-weight: 650;
+}
+.dash-count {
+  color: var(--color-text-secondary);
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+.dash-add {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-left: auto;
+  border-radius: 8px;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+.dash-add:hover {
+  background: var(--color-bg-secondary);
+  color: var(--color-text);
+}
+.dash-list > li + li {
+  border-top: 1px solid var(--color-border-subtle);
+}
+.dash-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 0;
+  font-size: 0.875rem;
+  line-height: 1.4;
+  text-align: left;
+}
+.dash-item > :first-child:not(button) {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dash-item small {
+  flex: none;
+  padding-top: 1px;
+  color: var(--color-text-secondary);
+  font-size: 0.75rem;
+}
+button.dash-item {
+  cursor: pointer;
+}
+button.dash-item:hover > span {
+  color: var(--color-accent);
+}
+.dash-check {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: -2px 0 -2px -3px;
+  cursor: pointer;
+}
+.dash-check > span {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 1.5px solid var(--color-text-tertiary);
+  border-radius: 50%;
+  color: transparent;
+}
+.dash-check:is(:hover, :focus-visible) > span {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+.dash-check + span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dash-entry {
+  position: relative;
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.dash-due {
+  flex-basis: 100%;
+  min-height: 24px;
+  margin-bottom: -4px;
+  padding-left: 31px;
+  color: var(--color-text-secondary);
+  font-size: 0.75rem;
+  text-align: left;
+  cursor: pointer;
+}
+.dash-due:hover {
+  color: var(--color-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.dash-due.overdue {
+  color: var(--color-error);
+  font-weight: 600;
+}
+.dash-date-add {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: -2px 0;
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+.dash-date-add:hover {
+  color: var(--color-accent);
+}
+/* With a mouse, entries without a date look as plain as before until one is
+   pointed at or reached with the keyboard. */
+@media (hover: hover) {
+  .dash-date-add {
+    position: absolute;
+    top: 9px;
+    right: 0;
+    opacity: 0;
+  }
+  .dash-entry:is(:hover, :focus-within) .dash-date-add {
+    opacity: 1;
+  }
+  .dash-entry:is(:hover, :focus-within):has(.dash-date-add) small {
+    margin-right: 28px;
+  }
+}
+.dash-due-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 2px 0 11px 31px;
+}
+.dash-note {
+  padding: 6px 0;
+  color: var(--color-text-secondary);
+  font-size: 0.875rem;
+}
+.dash-link {
+  color: var(--color-accent);
+  font-size: 0.8125rem;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.dash-more {
+  align-self: flex-start;
+  margin-top: auto;
+  padding-top: 8px;
+}
+.dash-skeleton {
+  height: 16px;
+  margin: 11px 0;
+  border-radius: 6px;
+  background: var(--color-bg-secondary);
+}
+.dash :focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.dash-ask:has(textarea:focus-visible) {
+  border-color: var(--color-accent);
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+.dash-ask textarea:focus-visible {
+  outline: none;
+}
+
+.reminders {
+  gap: 16px;
+  max-width: 760px;
+}
+.reminders-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+.dash h1:focus {
+  outline: none;
+}
+.reminders-notice {
+  font-size: 0.875rem;
+}
+.reminders-warning {
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--color-warning) 45%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--color-warning) 8%, var(--color-surface));
+  font-size: 0.875rem;
+}
+.reminders-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 11px 0;
+  font-size: 0.9375rem;
+}
+.reminders-row > div:first-child {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.reminders-row small {
+  color: var(--color-text-secondary);
+  font-size: 0.8125rem;
+}
+.reminders-later {
+  display: grid;
+  flex-basis: 100%;
+  gap: 8px;
+}
+.reminders-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+@media (max-width: 767px) {
+  .dash {
+    padding-top: 60px;
+  }
+}

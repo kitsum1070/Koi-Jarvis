@@ -107,14 +107,30 @@ Removes `~/.openjarvis/`, `~/.local/bin/jarvis`, and `~/.local/bin/jarvis-uninst
 jarvis self-update
 ```
 
-Fetches release-tag history, pulls the latest source with a fast-forward-only
-update, and rebuilds OpenJarvis in the Python environment that launched Jarvis.
+Works in a Git checkout and updates from the repository and branch the checkout
+follows. It fetches release-tag history, pulls the latest source with a
+fast-forward-only update, and rebuilds Koi-Jarvis in the Python environment that launched Jarvis.
 Previously installed extras are preserved. Older shallow installs are repaired
 automatically so `jarvis --version` reports a version derived from release tags.
 
 Use `jarvis self-update --check` to preview the update plan, or `--yes` to skip
 the confirmation prompt. If Git reports a conflict or diverged branch, resolve
 it before retrying; self-update does not reset local changes.
+
+On Windows, quit Jarvis afterwards and run `scripts\setup.ps1` again to update
+the dashboard's packages and Koi.
+
+Once a day, commands such as `jarvis chat` ask that repository whether the branch
+has newer commits, and offer the update if it has. To switch this off, set
+`OPENJARVIS_NO_UPDATE_CHECK=1`, or add this to `~/.openjarvis/config.toml`:
+
+```toml
+[updates]
+auto_update = false
+```
+
+The `openjarvis` package on PyPI is the framework Koi-Jarvis is built on. Do not
+upgrade from there: it would replace Koi-Jarvis with the framework.
 
 ## Troubleshooting
 

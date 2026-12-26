@@ -34,6 +34,11 @@ _EVENT_MAP = {
     EventType.TOOL_CALL_END: "tool_call_end",
 }
 
+TOO_LONG_TEXT = (
+    "The input is too long for the model's context window. "
+    "Please try a shorter message."
+)
+
 # Sentinel signalling that the agent thread has finished
 _DONE = object()
 
@@ -206,10 +211,7 @@ class AgentStreamBridge:
                     or looks_like_context_length_error(error_str)
                     or ("400" in error_str and "too long" in error_str.lower())
                 ):
-                    error_content = (
-                        "The input is too long for the model's context window. "
-                        "Please try a shorter message."
-                    )
+                    error_content = TOO_LONG_TEXT
                 elif "400" in error_str:
                     error_content = f"The model returned an error: {error_str}"
                 else:

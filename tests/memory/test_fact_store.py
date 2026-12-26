@@ -18,6 +18,7 @@ from openjarvis.memory.store import (
     _cross_process_lock,
     _lock_windows_blocking,
     create_fact_store,
+    fact_key,
     load_configured_facts,
 )
 
@@ -502,3 +503,120 @@ def test_load_configured_facts_skips_disabled_memory():
     config = SimpleNamespace(memory=SimpleNamespace(enabled=False))
 
     assert load_configured_facts(config) == []
+
+
+def test_forget_deletes_one_fact_and_survives_a_restart(tmp_path):
+    path = tmp_path / "facts.jsonl"
+    store = LocalFactStore(path)
+    store.add_many(["Likes tea", "Lives in Leeds", "Plays chess"])
+
+    assert store.forget(fact_key("Lives in Leeds")) is True
+    assert store.forget(fact_key("Lives in Leeds")) is False
+
+    assert [f.text for f in store.list()] == ["Likes tea", "Plays chess"]
+    assert [f.text for f in LocalFactStore(path).list()] == ["Likes tea", "Plays chess"]
+
+
+def test_a_forgotten_fact_is_not_learned_again(tmp_path):
+    path = tmp_path / "facts.jsonl"
+    LocalFactStore(path).add("Lives in Leeds")
+    LocalFactStore(path).forget(fact_key("Lives in Leeds"))
+
+    store = LocalFactStore(path)
+    assert store.add("lives in  leeds.") is False
+    assert store.add("Lives in York") is True
+    assert [f.text for f in store.list()] == ["Lives in York"]
+    # Only a hash is kept of what was deleted.
+    kept = "".join(p.read_text(encoding="utf-8") for p in tmp_path.iterdir())
+    assert "leeds" not in kept.lower()
+
+
+def test_forget_leaves_every_other_line_as_it_was(tmp_path):
+    path = tmp_path / "facts.jsonl"
+    before = b'{"text": "keep", "extra": 1}\r\nnot json\n[1]\n'
+    path.write_bytes(before + b'{"text": "drop"}\n' + b'{"text": "last"}')
+
+    assert LocalFactStore(path).forget(fact_key("drop")) is True
+
+    assert path.read_bytes() == before + b'{"text": "last"}'
+
+
+def test_forgetting_an_unknown_fact_changes_nothing(tmp_path):
+    path = tmp_path / "facts.jsonl"
+    store = LocalFactStore(path)
+    assert store.forget(fact_key("anything")) is False
+    store.add("keep")
+    before = path.read_bytes()
+
+    assert store.forget(fact_key("something else")) is False
+
+    assert path.read_bytes() == before
+    assert not list(tmp_path.glob("*.forgotten"))
+
+
+def test_forget_while_facts_are_being_added(tmp_path):
+    path = tmp_path / "facts.jsonl"
+    LocalFactStore(path).add("drop")
+    adder = LocalFactStore(path)
+    thread = threading.Thread(target=lambda: [adder.add(f"new {n}") for n in range(50)])
+    thread.start()
+    assert LocalFactStore(path).forget(fact_key("drop")) is True
+    thread.join()
+
+    assert {f.text for f in adder.list()} == {f"new {n}" for n in range(50)}
+
+
+def test_a_line_separator_inside_a_fact_is_kept(tmp_path):
+    store = LocalFactStore(tmp_path / "facts.jsonl")
+    store.add("one\u2028two")
+    assert [f.text for f in store.list()] == ["one\u2028two"]
+
+
+def test_an_unreadable_file_is_never_overwritten(tmp_path, monkeypatch):
+    path = tmp_path / "facts.jsonl"
+    store = LocalFactStore(path)
+    store.add("keep")
+
+    def refuse(*args, **kwargs):
+        raise PermissionError("in use")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("pathlib.Path.read_bytes", refuse)
+        with pytest.raises(PermissionError):
+            store.add("new")
+
+    assert [f.text for f in store.list()] == ["keep"]
+
+
+def test_lines_that_cannot_be_read_survive_a_new_fact(tmp_path):
+    path = tmp_path / "facts.jsonl"
+    path.write_bytes(b'\xef\xbb\xbf{"text": "A"}\r\n{"text": "B",}\n\xff\n')
+    store = LocalFactStore(path)
+    assert [f.text for f in store.list()] == ["A"]
+
+    store.add("C")
+    store.add("D")
+
+    assert [f.text for f in store.list()] == ["A", "C", "D"]
+    lines = path.read_bytes().split(b"\n")
+    assert lines.count(b'{"text": "B",}') == 1
+    assert lines.count(b"\xff") == 1
+
+
+def test_a_replace_waits_for_windows_to_release_the_file(tmp_path, monkeypatch):
+    from openjarvis.memory import store as module
+
+    replace, tries = module.os.replace, []
+
+    def busy_twice(source, target):
+        tries.append(target)
+        if len(tries) < 3:
+            raise PermissionError("in use")
+        replace(source, target)
+
+    monkeypatch.setattr(module.sys, "platform", "win32")
+    monkeypatch.setattr(module.os, "replace", busy_twice)
+    module.write_atomically(tmp_path / "file", b"new")
+
+    assert (tmp_path / "file").read_bytes() == b"new"
+    assert [p.name for p in tmp_path.iterdir()] == ["file"]

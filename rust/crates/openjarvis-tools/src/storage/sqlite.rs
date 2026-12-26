@@ -1,12 +1,23 @@
 //! SQLite + FTS5 memory backend.
 
+use crate::storage::chinese;
 use crate::storage::traits::MemoryBackend;
 use openjarvis_core::{OpenJarvisError, RetrievalResult};
 use parking_lot::Mutex;
 use rusqlite::Connection;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
+
+/// How many matches for the other words of a query are weighed against the
+/// matches for its Chinese.
+const MIXED_RECALL: usize = 200;
+
+/// The rows of a source. The dashboard used to leave the source column empty
+/// and name the file in the metadata only.
+const OF_SOURCE: &str = "(source = ?1 OR (source = '' AND CASE WHEN json_valid(metadata)
+    THEN json_extract(metadata, '$.source') END = ?1))";
 
 pub struct SQLiteMemory {
     conn: Mutex<Connection>,
@@ -92,6 +103,15 @@ impl SQLiteMemory {
             .map_err(|e| OpenJarvisError::Io(std::io::Error::other(e.to_string())))?;
         }
 
+        // FTS5 splits text at spaces, so it cannot find a word inside Chinese
+        // text. Searches with Chinese in them read those rows instead, and
+        // this index means they do not have to look through all the others.
+        conn.execute_batch(&format!(
+            "CREATE INDEX IF NOT EXISTS idx_documents_chinese ON documents(id) WHERE {}",
+            chinese::sql_filter(&["content", "source"])
+        ))
+        .map_err(|e| OpenJarvisError::Io(std::io::Error::other(e.to_string())))?;
+
         Ok(Self {
             conn: Mutex::new(conn),
             _db_path: db_path.to_path_buf(),
@@ -114,13 +134,15 @@ impl SQLiteMemory {
             .map_err(|e| OpenJarvisError::Io(std::io::Error::other(e.to_string())))?;
 
         tx.execute(
-            "DELETE FROM documents_fts
-             WHERE rowid IN (SELECT rowid FROM documents WHERE source = ?1)",
+            &format!(
+                "DELETE FROM documents_fts
+                 WHERE rowid IN (SELECT rowid FROM documents WHERE {OF_SOURCE})"
+            ),
             rusqlite::params![source],
         )
         .map_err(|e| OpenJarvisError::Io(std::io::Error::other(e.to_string())))?;
         tx.execute(
-            "DELETE FROM documents WHERE source = ?1",
+            &format!("DELETE FROM documents WHERE {OF_SOURCE}"),
             rusqlite::params![source],
         )
         .map_err(|e| OpenJarvisError::Io(std::io::Error::other(e.to_string())))?;
@@ -152,6 +174,96 @@ impl SQLiteMemory {
             .map_err(|e| OpenJarvisError::Io(std::io::Error::other(e.to_string())))?;
         Ok(doc_ids)
     }
+}
+
+/// The best FTS5 matches for *words*, with the row each came from.
+fn fts_search(
+    conn: &Connection,
+    words: &[String],
+    limit: usize,
+) -> Result<Vec<(i64, RetrievalResult)>, OpenJarvisError> {
+    let fts_query = words.join(" OR ");
+    let mut stmt = conn
+        .prepare(
+            "SELECT d.content, d.source, d.metadata,
+                    bm25(documents_fts, 1.0, 0.5) * -1 as score, d.rowid
+             FROM documents_fts f
+             JOIN documents d ON d.rowid = f.rowid
+             WHERE documents_fts MATCH ?1
+             ORDER BY bm25(documents_fts, 1.0, 0.5)
+             LIMIT ?2",
+        )
+        .map_err(|e| OpenJarvisError::Io(std::io::Error::other(e.to_string())))?;
+
+    let rows = stmt
+        .query_map(rusqlite::params![fts_query, limit as i64], |row| {
+            Ok((row.get(4)?, read_result(row)?))
+        })
+        .map_err(|e| OpenJarvisError::Io(std::io::Error::other(e.to_string())))?
+        .filter_map(|r| r.ok())
+        .collect();
+    Ok(rows)
+}
+
+/// The best rows for a query with Chinese in it, and maybe other words.
+fn mixed_search(
+    conn: &Connection,
+    words: &[String],
+    chinese_terms: &[String],
+    top_k: usize,
+) -> Result<Vec<RetrievalResult>, OpenJarvisError> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT content, source, metadata, 0.0, rowid FROM documents WHERE {}",
+            chinese::sql_filter(&["content", "source"])
+        ))
+        .map_err(|e| OpenJarvisError::Io(std::io::Error::other(e.to_string())))?;
+    let rows: Vec<(i64, RetrievalResult)> = stmt
+        .query_map([], |row| Ok((row.get(4)?, read_result(row)?)))
+        .map_err(|e| OpenJarvisError::Io(std::io::Error::other(e.to_string())))?
+        .filter_map(|r| r.ok())
+        .collect();
+    let texts: Vec<String> = rows
+        .iter()
+        .map(|(_, r)| format!("{} {}", r.source, r.content))
+        .collect();
+
+    let mut found: HashMap<i64, RetrievalResult> = HashMap::new();
+    for ((rowid, mut result), score) in rows.into_iter().zip(chinese::rank(chinese_terms, &texts)) {
+        if score > 0.0 {
+            result.score = score;
+            found.insert(rowid, result);
+        }
+    }
+    if !words.is_empty() {
+        for (rowid, result) in fts_search(conn, words, top_k.max(MIXED_RECALL))? {
+            match found.get_mut(&rowid) {
+                Some(known) => known.score += result.score,
+                None => {
+                    found.insert(rowid, result);
+                }
+            }
+        }
+    }
+
+    let mut best: Vec<(i64, RetrievalResult)> = found.into_iter().collect();
+    best.sort_by(|a, b| b.1.score.total_cmp(&a.1.score).then(a.0.cmp(&b.0)));
+    best.truncate(top_k);
+    Ok(best.into_iter().map(|(_, r)| r).collect())
+}
+
+/// A result from a row of content, source, metadata and score.
+fn read_result(row: &rusqlite::Row<'_>) -> rusqlite::Result<RetrievalResult> {
+    Ok(RetrievalResult {
+        content: row.get(0)?,
+        source: row.get::<_, String>(1).unwrap_or_default(),
+        metadata: row
+            .get::<_, String>(2)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default(),
+        score: row.get::<_, f64>(3).unwrap_or(0.0),
+    })
 }
 
 impl MemoryBackend for SQLiteMemory {
@@ -197,45 +309,18 @@ impl MemoryBackend for SQLiteMemory {
         // `user's` through silently fails to parse and yields zero rows with
         // no visible error. Splitting fully avoids needing to escape anything.
         let words: Vec<String> = query
-            .split(|c: char| !c.is_alphanumeric())
+            .split(|c: char| !c.is_alphanumeric() || chinese::is_chinese(c))
             .map(|w| w.to_string())
             .filter(|w| !w.is_empty())
             .collect();
+        let chinese_terms = chinese::search_terms(query);
+        if !chinese_terms.is_empty() {
+            return mixed_search(&conn, &words, &chinese_terms, top_k);
+        }
         if words.is_empty() {
             return Ok(Vec::new());
         }
-        let fts_query = words.join(" OR ");
-
-        let mut stmt = conn
-            .prepare(
-                "SELECT d.content, d.source, d.metadata,
-                        bm25(documents_fts, 1.0, 0.5) * -1 as score
-                 FROM documents_fts f
-                 JOIN documents d ON d.rowid = f.rowid
-                 WHERE documents_fts MATCH ?1
-                 ORDER BY bm25(documents_fts, 1.0, 0.5)
-                 LIMIT ?2",
-            )
-            .map_err(|e| OpenJarvisError::Io(std::io::Error::other(e.to_string())))?;
-
-        let results = stmt
-            .query_map(rusqlite::params![fts_query, top_k as i64], |row| {
-                Ok(RetrievalResult {
-                    content: row.get(0)?,
-                    source: row.get::<_, String>(1).unwrap_or_default(),
-                    metadata: row
-                        .get::<_, String>(2)
-                        .ok()
-                        .and_then(|s| serde_json::from_str(&s).ok())
-                        .unwrap_or_default(),
-                    score: row.get::<_, f64>(3).unwrap_or(0.0),
-                })
-            })
-            .map_err(|e| OpenJarvisError::Io(std::io::Error::other(e.to_string())))?
-            .filter_map(|r| r.ok())
-            .collect();
-
-        Ok(results)
+        fts_search(&conn, &words, top_k).map(|rows| rows.into_iter().map(|(_, r)| r).collect())
     }
 
     fn delete(&self, doc_id: &str) -> Result<bool, OpenJarvisError> {
@@ -326,6 +411,76 @@ mod tests {
     }
 
     #[test]
+    fn test_sqlite_finds_words_inside_chinese_text() {
+        let mem = SQLiteMemory::in_memory().unwrap();
+        mem.store("今日要交論文大綱同埋聽日開會", "notes", None)
+            .unwrap();
+        mem.store("買牛奶同麵包", "shopping", None).unwrap();
+        mem.store("The outline is due on Friday", "english", None)
+            .unwrap();
+
+        let results = mem.retrieve("論文幾時交？", 5).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].source, "notes");
+        assert!(results[0].score > 0.0);
+        assert!(mem.retrieve("天氣", 5).unwrap().is_empty());
+        assert!(mem.retrieve("？！", 5).unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_sqlite_weighs_chinese_and_english_together() {
+        let mem = SQLiteMemory::in_memory().unwrap();
+        mem.store("COMP5046 論文 deadline", "both", None).unwrap();
+        mem.store("COMP5046 lecture notes", "english", None)
+            .unwrap();
+        mem.store("論文參考書目", "chinese", None).unwrap();
+        for other in ["Cooking recipes", "Train times", "Bills", "買牛奶"] {
+            mem.store(other, "other", None).unwrap();
+        }
+
+        let results = mem.retrieve("COMP5046 論文", 5).unwrap();
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0].source, "both");
+    }
+
+    #[test]
+    fn test_sqlite_finds_chinese_file_names() {
+        let mem = SQLiteMemory::in_memory().unwrap();
+        mem.store("Chapter one", "D:/uni/論文大綱.docx", None)
+            .unwrap();
+        assert_eq!(mem.retrieve("論文大綱", 5).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_sqlite_finds_chinese_stored_before_the_index_existed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.db");
+        {
+            let mem = SQLiteMemory::new(&path).unwrap();
+            mem.store("論文大綱", "old", None).unwrap();
+            let conn = mem.conn.lock();
+            conn.execute_batch("DROP INDEX idx_documents_chinese")
+                .unwrap();
+        }
+        let mem = SQLiteMemory::new(&path).unwrap();
+        assert_eq!(mem.retrieve("大綱", 5).unwrap().len(), 1);
+
+        // The search has to read that index, not the whole table.
+        let conn = mem.conn.lock();
+        let plan: String = conn
+            .query_row(
+                &format!(
+                    "EXPLAIN QUERY PLAN SELECT content FROM documents WHERE {}",
+                    chinese::sql_filter(&["content", "source"])
+                ),
+                [],
+                |row| row.get(3),
+            )
+            .unwrap();
+        assert!(plan.contains("idx_documents_chinese"), "{plan}");
+    }
+
+    #[test]
     fn test_sqlite_delete() {
         let mem = SQLiteMemory::in_memory().unwrap();
         let id = mem.store("test content", "test", None).unwrap();
@@ -360,6 +515,20 @@ mod tests {
         let updated = mem.retrieve("updated", 5).unwrap();
         assert_eq!(updated.len(), 1);
         assert_eq!(updated[0].source, "notes.txt");
+    }
+
+    #[test]
+    fn test_sqlite_replace_source_finds_a_source_named_only_in_the_metadata() {
+        let mem = SQLiteMemory::in_memory().unwrap();
+        let named = serde_json::json!({"source": "notes.txt"});
+        mem.store("old project notes", "", Some(&named)).unwrap();
+        mem.store("a memory without a file", "", None).unwrap();
+
+        mem.replace_source("notes.txt", &[("updated project notes", None)])
+            .unwrap();
+        assert_eq!(mem.count().unwrap(), 2);
+        assert!(mem.retrieve("old", 5).unwrap().is_empty());
+        assert_eq!(mem.retrieve("memory", 5).unwrap().len(), 1);
     }
 
     #[test]

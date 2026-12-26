@@ -4,15 +4,24 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from openjarvis.core import chinese
 from openjarvis.core.events import EventType, get_event_bus
 from openjarvis.core.registry import MemoryRegistry
 from openjarvis.tools.storage._stubs import (
     MemoryBackend,
     MemoryBackendUnavailable,
     RetrievalResult,
+)
+
+# The dashboard used to leave the source column empty and name the file in the
+# metadata only.
+_SOURCE = (
+    "COALESCE(NULLIF(source, ''), CASE WHEN json_valid(metadata)"
+    " THEN json_extract(metadata, '$.source') END)"
 )
 
 
@@ -118,6 +127,25 @@ class SQLiteMemory(MemoryBackend):
             )
         return doc_ids
 
+    def sources(self) -> List[str]:
+        """What the stored text came from, each source once."""
+        with self._reading() as conn:
+            rows = conn.execute(f"SELECT DISTINCT {_SOURCE} FROM documents").fetchall()
+        return [source for (source,) in rows if source]
+
+    def source_texts(self, source: str) -> List[str]:
+        """The stored texts of *source*, in the order they were added."""
+        with self._reading() as conn:
+            rows = conn.execute(
+                f"SELECT content FROM documents WHERE {_SOURCE} = ? ORDER BY rowid",
+                (source,),
+            ).fetchall()
+        return [content for (content,) in rows]
+
+    def _reading(self) -> closing[sqlite3.Connection]:
+        uri = Path(self._db_path).resolve().as_uri() + "?mode=ro"
+        return closing(sqlite3.connect(uri, uri=True))
+
     def retrieve(
         self,
         query: str,
@@ -132,7 +160,10 @@ class SQLiteMemory(MemoryBackend):
         from openjarvis._rust_bridge import retrieval_results_from_json
 
         results = retrieval_results_from_json(
-            self._rust_impl.retrieve(query, top_k),
+            # Chinese is looked for in both scripts, whichever was typed.
+            self._rust_impl.retrieve(
+                f"{query} {chinese.other_script(query)}".rstrip(), top_k
+            ),
         )
         bus = get_event_bus()
         bus.publish(

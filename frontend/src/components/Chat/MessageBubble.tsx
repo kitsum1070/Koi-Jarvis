@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { memo, useState, useMemo, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import rehypeKatex from 'rehype-katex';
@@ -12,14 +12,25 @@ import { ResearchTimeline } from './ResearchTimeline';
 import { rehypeCitations } from '../../lib/rehype-citations';
 import { XRayFooter } from './XRayFooter';
 import { SpeakMessageButton } from './SpeakMessageButton';
+import { MessageDocuments } from './MessageDocuments';
+import { MessagePictures } from './MessagePictures';
 import { MessageTranslation, TranslateMessageButton, useMessageTranslation } from './MessageTranslation';
 import type { ChatMessage } from '../../types';
 import { stripThinkTags } from '../../lib/message-text';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog';
+import { Link } from 'react-router';
 
 interface Props {
   message: ChatMessage;
   isLive?: boolean;
 }
+
+const OUTCOMES: Record<NonNullable<ChatMessage['outcome']>['kind'], string> = {
+  stopped: 'Reply stopped.',
+  error: 'The reply could not finish.',
+  // Only the tab that writes a reply knows that it is still going on.
+  unfinished: 'This reply was cut short, unless another tab is still writing it.',
+};
 
 function getTextContent(node: any): string {
   if (typeof node === 'string' || typeof node === 'number') {
@@ -98,7 +109,34 @@ function CopyMessageButton({ content }: { content: string }) {
   );
 }
 
-export function MessageBubble({ message, isLive = false }: Props) {
+function CopyForChatDialog({ preview, setPreview, error, setError }: {
+  preview: string | null;
+  setPreview: (value: string | null) => void;
+  error: string;
+  setError: (value: string) => void;
+}) {
+  if (preview === null) return null;
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(preview);
+      setPreview(null);
+    } catch {
+      setError('Could not copy. Select the text and use Ctrl+C.');
+    }
+  };
+  return <Dialog open onOpenChange={(open) => { if (!open) setPreview(null); }}>
+    <DialogContent><DialogHeader><DialogTitle>Copy for another chat</DialogTitle>
+      <DialogDescription>Koi's chats and these are separate. Review the text before copying it into a new chat. The clipboard may retain it.</DialogDescription></DialogHeader>
+      <label className="text-sm">Text to copy<textarea value={preview} onChange={(event) => setPreview(event.target.value)} rows={5} className="mt-1 w-full rounded border border-[var(--color-border)] p-2" /></label>
+      {error && <p role="alert">{error}</p>}
+      <DialogFooter><button onClick={() => setPreview(null)} className="px-3 py-2 cursor-pointer">Cancel</button>
+        <button disabled={!preview.trim()} onClick={() => void copy()} className="px-3 py-2 cursor-pointer">Copy</button></DialogFooter>
+    </DialogContent>
+  </Dialog>;
+}
+
+/** Memoised: while a reply is written the list is redrawn many times a second. */
+export const MessageBubble = memo(function MessageBubble({ message, isLive = false }: Props) {
   const isUser = message.role === 'user';
 
   const cleanContent = useMemo(() => stripThinkTags(message.content), [message.content]);
@@ -120,13 +158,25 @@ export function MessageBubble({ message, isLive = false }: Props) {
   }, [sourcesMap]);
 
   const [translationOpen, setTranslationOpen] = useState(false);
+  const [copyPreview, setCopyPreview] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState('');
+  const messageRef = useRef<HTMLDivElement>(null);
   const translation = useMessageTranslation(isUser || isLive ? '' : cleanContent, translationOpen);
   const translationId = `translation-${message.id}`;
+  const openCopyPreview = () => {
+    const selection = window.getSelection();
+    const visibleText = isUser ? message.content : cleanContent;
+    setCopyPreview(selection && messageRef.current?.contains(selection.anchorNode) ? selection.toString() || visibleText : visibleText);
+    setCopyError('');
+  };
+  const copyDialog = <CopyForChatDialog preview={copyPreview} setPreview={setCopyPreview} error={copyError} setError={setCopyError} />;
 
   if (isUser) {
     return (
-      <div className="flex justify-end mb-4">
-        <div
+      <div className="flex flex-col items-end mb-4" ref={messageRef}>
+        <MessagePictures message={message} />
+        <MessageDocuments message={message} />
+        {message.content && <div
           className="max-w-[85%] px-4 py-2.5 text-sm leading-relaxed"
           style={{
             background: 'var(--color-user-bubble)',
@@ -137,13 +187,16 @@ export function MessageBubble({ message, isLive = false }: Props) {
           }}
         >
           {message.content}
-        </div>
+        </div>}
+        {message.content && <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={openCopyPreview}
+          className="mt-1 text-xs underline text-[var(--color-text-secondary)] cursor-pointer">Copy for another chat</button>}
+        {copyDialog}
       </div>
     );
   }
 
   return (
-    <div className="group mb-6">
+    <div className="group mb-6" ref={messageRef}>
       {/* Deep Research timeline (steps + status) */}
       {(message.isResearch || (message.researchTraces && message.researchTraces.length > 0)) && (
         <ResearchTimeline
@@ -157,7 +210,7 @@ export function MessageBubble({ message, isLive = false }: Props) {
       {message.toolCalls && message.toolCalls.length > 0 && (
         <div className="mb-3 flex flex-col gap-2">
           {message.toolCalls.map((tc) => (
-            <ToolCallCard key={tc.id} toolCall={tc} />
+            <ToolCallCard key={tc.id} toolCall={tc} replyEnded={!isLive} />
           ))}
         </div>
       )}
@@ -179,6 +232,14 @@ export function MessageBubble({ message, isLive = false }: Props) {
           </ReactMarkdown>
         </div>
       )}
+      {message.outcome && !isLive && <div className="mt-2 rounded-lg border border-[var(--color-border)] p-3 text-sm" role="status">
+        <p>{OUTCOMES[message.outcome.kind]}
+          {/* Research only reads, so there is no action to check. */}
+          {!message.isResearch && ' An action may still have completed. Check its result before asking again.'}</p>
+        {message.toolCalls?.some((call) => call.tool.startsWith('reminder_')) && <Link to="/reminders" className="mt-1 inline-block underline text-[var(--color-accent)]">Check reminders</Link>}
+        {message.toolCalls?.some((call) => call.tool.startsWith('quick_list_')) && <Link to="/dashboard" className="mt-1 inline-block underline text-[var(--color-accent)]">Check lists on the Dashboard</Link>}
+        {message.outcome.detail && <details className="mt-1 text-xs"><summary className="cursor-pointer">Technical details</summary>{message.outcome.detail}</details>}
+      </div>}
 
       {translationOpen && translation && (
         <MessageTranslation
@@ -199,7 +260,8 @@ export function MessageBubble({ message, isLive = false }: Props) {
 
       {/* Footer: copy + read aloud + translate + x-ray */}
       <div className="flex items-center gap-2 mt-1.5">
-        <CopyMessageButton content={cleanContent} />
+        {cleanContent && <CopyMessageButton content={cleanContent} />}
+        {cleanContent && !isLive && <button type="button" onMouseDown={(event) => event.preventDefault()} className="text-xs underline text-[var(--color-text-secondary)] cursor-pointer" onClick={openCopyPreview}>Copy for another chat</button>}
         {!isUser && !isLive && (
           <SpeakMessageButton messageId={message.id} content={cleanContent} />
         )}
@@ -211,6 +273,7 @@ export function MessageBubble({ message, isLive = false }: Props) {
           />
         )}
       </div>
+      {copyDialog}
       <XRayFooter
         usage={message.usage}
         telemetry={message.telemetry}
@@ -218,4 +281,4 @@ export function MessageBubble({ message, isLive = false }: Props) {
       />
     </div>
   );
-}
+});

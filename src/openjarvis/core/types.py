@@ -58,6 +58,16 @@ class ToolCall:
     arguments: str  # JSON string
 
 
+@dataclass(slots=True, frozen=True)
+class Document:
+    """The text of a file that was sent with a message."""
+
+    name: str
+    text: str
+    # The share of the file that is missing from the text, from 0 to 1.
+    left_out: float = 0.0
+
+
 @dataclass(slots=True)
 class Message:
     """A single chat message (OpenAI-compatible structure)."""
@@ -72,6 +82,10 @@ class Message:
     # qwen2.5-vl). Forwarded to Ollama's /api/chat "images" field; None or
     # empty for text-only messages (the common case).
     images: Optional[List[str]] = None
+    # Files sent with the message. ``core.documents.write_out`` puts them in the
+    # content just before the model is asked, so that until then they are not
+    # taken for the user's words.
+    documents: Optional[List[Document]] = None
 
     @property
     def text(self) -> str:

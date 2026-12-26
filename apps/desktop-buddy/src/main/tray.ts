@@ -7,12 +7,14 @@ import {
   Tray,
   type MenuItemConstructorOptions,
 } from 'electron';
-import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { DEFAULT_SPRITE_SCALE, SIZE_PRESETS } from '@shared/types';
 import { hideBuddy, moveToCorner, nudgeScale, setScale, summon } from './buddyWindow';
 import { agent, stopMusic } from './context';
-import { currentLyrics, lyricsMenu, setLyricsShown } from './lyrics';
+import { hasLauncher, runLauncher } from './launcher';
+import { currentLyrics, lyricsMenu, setLyricsShown, wrongLyrics } from './lyrics';
+import { musicForMenu, musicMenu } from './music';
+import { restartJarvis } from './restart';
 import { openSettings } from './settingsWindow';
 import { scale, ui } from './ui';
 
@@ -44,26 +46,12 @@ export function registerSummonKey(): void {
   }
 }
 
-// ---------- the launcher ----------
-
-// Set by a desktop launcher script that opens the buddy and the dashboard
-// together. It takes one argument: "dashboard" or "stop".
-const launcher = process.env['OPENJARVIS_LAUNCHER']?.trim() || '';
-
-function runLauncher(mode: 'dashboard' | 'stop'): void {
-  if (!launcher) return;
-  const command = launcher.toLowerCase().endsWith('.vbs')
-    ? { file: 'wscript.exe', args: [launcher, mode] }
-    : { file: launcher, args: [mode] };
-  spawn(command.file, command.args, { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-}
-
 // ---------- menus ----------
 
 function showItem(): MenuItemConstructorOptions {
   const key = summonLabel();
   return {
-    label: key ? `Show buddy (${key})` : 'Show buddy',
+    label: key ? `Show Koi (${key})` : 'Show Koi',
     click: () => summon(),
   };
 }
@@ -101,11 +89,12 @@ function sizeMenu(): MenuItemConstructorOptions[] {
 
 function trayMenu(): MenuItemConstructorOptions[] {
   const lyrics = currentLyrics();
-  const dashboard: MenuItemConstructorOptions[] = launcher
+  const dashboard: MenuItemConstructorOptions[] = hasLauncher
     ? [{ label: 'Open dashboard', click: () => runLauncher('dashboard') }, { type: 'separator' }]
     : [];
-  const quitAll: MenuItemConstructorOptions[] = launcher
+  const allParts: MenuItemConstructorOptions[] = hasLauncher
     ? [
+        { label: 'Restart Jarvis', click: () => void restartJarvis() },
         {
           label: 'Quit Jarvis',
           click: () => {
@@ -131,8 +120,8 @@ function trayMenu(): MenuItemConstructorOptions[] {
     },
     { label: 'Forget conversation', click: () => agent.reset() },
     { type: 'separator' },
-    { label: 'Close buddy', click: () => app.quit() },
-    ...quitAll,
+    { label: 'Close Koi', click: () => app.quit() },
+    ...allParts,
   ];
 }
 
@@ -141,20 +130,38 @@ export function refreshTray(): void {
 }
 
 /** What a right-click on her face offers. */
-export function popupBuddyMenu(): void {
+export async function popupBuddyMenu(): Promise<void> {
+  const music = await musicForMenu();
   const key = summonLabel();
+  const lyrics = currentLyrics();
   Menu.buildFromTemplate([
+    ...(hasLauncher
+      ? [
+          { label: 'Open Dashboard', click: () => runLauncher('dashboard') },
+          { type: 'separator' as const },
+        ]
+      : []),
     { label: 'Size', submenu: sizeMenu() },
     { label: 'Move to corner', click: () => moveToCorner() },
+    musicMenu(music),
     { label: 'Lyrics', submenu: lyricsMenu() },
+    {
+      label: 'Wrong lyrics',
+      enabled:
+        lyrics.connection === 'live' &&
+        lyrics.show &&
+        !!lyrics.track &&
+        ['synced', 'hidden', 'plain', 'instrumental'].includes(lyrics.lyrics.status),
+      click: () => wrongLyrics(),
+    },
     { type: 'separator' },
     { label: 'Settings', click: () => openSettings() },
     {
-      label: key ? `Hide (${key} brings her back)` : 'Hide',
+      label: key ? `Hide Koi and lyrics (${key} brings her back)` : 'Hide Koi and lyrics',
       click: () => hideBuddy(),
     },
     { type: 'separator' },
-    { label: 'Close buddy', click: () => app.quit() },
+    { label: 'Close Koi', click: () => app.quit() },
   ]).popup(ui.win ? { window: ui.win } : {});
 }
 
@@ -162,7 +169,7 @@ export function createTray(): void {
   const icon = nativeImage.createFromPath(join(app.getAppPath(), 'assets/doggy/doggy_avatar.png'));
   tray = new Tray(icon.isEmpty() ? nativeImage.createEmpty() : icon);
   const key = summonLabel();
-  tray.setToolTip(key ? `Desktop buddy (${key} shows her)` : 'Desktop buddy');
+  tray.setToolTip(key ? `Koi (${key} shows her)` : 'Koi');
   refreshTray();
   // Always brings her back; hiding is in the menu. A toggle here would hide a buddy
   // that was already lost off screen, and show her again in the same lost place.

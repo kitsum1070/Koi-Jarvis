@@ -45,7 +45,7 @@ def test_uv_tool_install_detected(tmp_path, monkeypatch):
 
     info = detect_install()
     assert info.kind == "uv-tool"
-    assert info.upgrade_command == "uv tool upgrade openjarvis"
+    assert info.upgrade_command == ""
 
 
 def test_pypi_install_detected(tmp_path, monkeypatch):
@@ -55,30 +55,30 @@ def test_pypi_install_detected(tmp_path, monkeypatch):
 
     info = detect_install()
     assert info.kind == "pypi"
-    assert info.upgrade_command == "pip install --upgrade openjarvis"
+    assert info.upgrade_command == ""
 
 
-def test_unknown_install_falls_back_to_pypi(tmp_path, monkeypatch):
+def test_unknown_install_has_no_upgrade_command(tmp_path, monkeypatch):
     fake = tmp_path / "somewhere" / "weird"
     fake.mkdir(parents=True)
     _patch_pkg_file(fake, monkeypatch)
 
     info = detect_install()
     assert info.kind == "unknown"
-    assert info.upgrade_command == "pip install --upgrade openjarvis"
+    assert info.upgrade_command == ""
 
 
-def test_missing_openjarvis_file_falls_back_to_pypi(monkeypatch):
-    """openjarvis unimportable / no __file__ — still get a sane default."""
+def test_missing_openjarvis_file_is_unknown(monkeypatch):
+    """openjarvis unimportable or without __file__: there is nothing to update."""
     with patch("openjarvis.cli._install_detect.Path") as mock_path:
         mock_path.side_effect = Exception("boom")
         info = detect_install()
     assert info.kind == "unknown"
-    assert info.upgrade_command == "pip install --upgrade openjarvis"
+    assert info.upgrade_command == ""
 
 
 def test_returns_install_info_dataclass():
     info = detect_install()
     assert isinstance(info, InstallInfo)
     assert info.kind in {"pypi", "uv-tool", "editable-git", "unknown"}
-    assert info.upgrade_command
+    assert bool(info.upgrade_command) == (info.repo_root is not None)

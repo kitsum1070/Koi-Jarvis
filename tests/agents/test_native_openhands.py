@@ -550,11 +550,8 @@ class TestUrlExpansion:
     def test_url_detected_returns_true(self, monkeypatch):
         import httpx
 
-        mock_resp = MagicMock()
-        mock_resp.text = "<html><body>Page content</body></html>"
-        mock_resp.headers = {"content-type": "text/html"}
-        mock_resp.raise_for_status = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", MagicMock(return_value=mock_resp))
+        page = httpx.Response(200, html="<html><body>Page content</body></html>")
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda *a: page)
 
         agent = NativeOpenHandsAgent(MagicMock(), "test-model")
         text, expanded = agent._expand_urls("Summarize: https://example.com/article")
@@ -566,8 +563,8 @@ class TestUrlExpansion:
         import httpx
 
         monkeypatch.setattr(
-            httpx.Client,
-            "get",
+            httpx.HTTPTransport,
+            "handle_request",
             MagicMock(side_effect=Exception("Connection error")),
         )
         agent = NativeOpenHandsAgent(MagicMock(), "test-model")
@@ -591,7 +588,7 @@ class TestUrlExpansion:
                 return True, 0.0
 
         fetch = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", fetch)
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", fetch)
         policy = CapabilityPolicy(default_deny=True)
         policy.grant("_default", "network:fetch")
         policy.deny("restricted-native", "network:fetch")
@@ -623,11 +620,8 @@ class TestUrlExpansion:
         """When URL is expanded, agent bypasses tool loop."""
         import httpx
 
-        mock_resp = MagicMock()
-        mock_resp.text = "<html><body>Article text here</body></html>"
-        mock_resp.headers = {"content-type": "text/html"}
-        mock_resp.raise_for_status = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", MagicMock(return_value=mock_resp))
+        page = httpx.Response(200, html="<html><body>Article text here</body></html>")
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda *a: page)
 
         engine = MagicMock()
         engine.engine_id = "mock"

@@ -253,3 +253,18 @@ def test_chunk_index_sequential():
     chunks = chunk_text(text, config=cfg)
     for i, chunk in enumerate(chunks):
         assert chunk.index == i
+
+
+def test_chinese_text_is_split_although_it_has_no_spaces():
+    text = "今日要交論文大綱同埋聽日開會" * 100
+    chunks = chunk_text(text, config=ChunkConfig(chunk_size=100, chunk_overlap=10))
+
+    assert len(chunks) > 5
+    assert all(len(c.content) <= 200 for c in chunks)
+    assert all(" " not in c.content for c in chunks)
+    assert chunks[0].content == text[:200]
+
+
+def test_spaces_around_chinese_are_kept_as_written():
+    text = "Hand in 論文大綱 by Friday, 記得帶USB手指"
+    assert chunk_text(text)[0].content == text

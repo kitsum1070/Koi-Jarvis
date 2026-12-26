@@ -3,7 +3,7 @@
 Neither site needs an account or key. Only the cleaned title, artist, album
 (when known) and length are sent to LRCLIB, over HTTPS, with a generic
 User-Agent and no cookies; YouTube Music gets the title and artist as a
-search. Callers count requests (at most three per site per song).
+search, and once per performer the name alone. finder.py decides who is asked what.
 """
 
 from __future__ import annotations
@@ -18,8 +18,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 from openjarvis.lyrics.lrc import MAX_BYTES
-from openjarvis.lyrics.match import Candidate
-from openjarvis.lyrics.normalise import clean_song, fold, split_artists
+from openjarvis.lyrics.match import Candidate, SongQuery, check, same_title
+from openjarvis.lyrics.names import names_meet, read_artist, read_title
 
 logger = logging.getLogger(__name__)
 
@@ -162,18 +162,14 @@ class LocalFolder:
             self._entries = entries
             return entries
 
-    def lookup(self, title: str, artist: str) -> list[Candidate]:
-        wanted = fold(clean_song(title).title or title)
-        if not wanted:
-            return []
-        artist_names = {fold(a) for a in split_artists(artist)} if artist else set()
+    def lookup(self, query: SongQuery) -> list[Candidate]:
+        """Files whose title fits; choose.py checks artist, version and length."""
         out = []
         for entry in self._index():
-            if fold(clean_song(entry.title).title or entry.title) != wanted:
+            if not same_title(query.names, read_title(entry.title)):
                 continue
-            if artist_names and entry.artist:
-                names = {fold(a) for a in split_artists(entry.artist)}
-                if not names & artist_names:
+            if entry.artist and query.performers and not query.video:
+                if not names_meet(read_artist(entry.artist), query.performers):
                     continue
             text = _read_lrc(entry.path)
             if not text:
@@ -183,7 +179,7 @@ class LocalFolder:
                     provider="local",
                     provider_id=str(entry.path),
                     title=entry.title,
-                    artist=entry.artist or artist,
+                    artist=entry.artist or query.raw_artist,
                     duration=entry.duration,
                     synced=text if re.search(r"\[\d{1,3}:\d{1,2}", text) else None,
                     plain=None if re.search(r"\[\d{1,3}:\d{1,2}", text) else text,
@@ -226,6 +222,13 @@ def candidate_from_lrclib(entry: dict[str, Any]) -> Optional[Candidate]:
         return None
 
 
+def _retry_after(res: Any) -> float:
+    try:
+        return max(0.0, float(res.headers.get("Retry-After") or 0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
 class Lrclib:
     """lrclib.net's ``/api/get`` and ``/api/search``."""
 
@@ -266,6 +269,10 @@ class Lrclib:
             self.requests += 1
         try:
             res = client.get(f"{self.base_url}{path}", params=params)
+            if res.status_code == 503 and 0 < _retry_after(res) <= 2:
+                # Busy for a moment, and it says for how long.
+                time.sleep(_retry_after(res))
+                res = client.get(f"{self.base_url}{path}", params=params)
         except httpx.HTTPError as exc:
             self._offline()
             raise LookupOffline(str(exc)) from exc
@@ -275,7 +282,9 @@ class Lrclib:
             except Exception:  # noqa: BLE001
                 pass
         if res.status_code == 429:
-            self._paused_until = time.time() + RATE_LIMIT_PAUSE_S
+            self._paused_until = time.time() + max(
+                RATE_LIMIT_PAUSE_S, _retry_after(res)
+            )
             raise LookupPaused("lrclib.net asked to slow down.")
         if res.status_code >= 500:
             self._offline()
@@ -310,6 +319,13 @@ class Lrclib:
         params: dict[str, Any] = {"track_name": title}
         if artist:
             params["artist_name"] = artist
+        return self._search(params)
+
+    def search_words(self, words: str) -> list[Candidate]:
+        """Records holding all these words in their title, artist or album."""
+        return self._search({"q": words})
+
+    def _search(self, params: dict[str, Any]) -> list[Candidate]:
         data = self._get("/api/search", params)
         if not isinstance(data, list):
             return []
@@ -375,22 +391,13 @@ def lrc_from_timed(rows: list[Any]) -> Optional[str]:
     return "\n".join(out)
 
 
-def _song_title(result_title: str, wanted: str) -> str:
-    """The part of a two-language title ("原名 - Name") naming the song played."""
-    folded = fold(clean_song(wanted).title or wanted)
-    for part in [result_title, *result_title.split(" - ")]:
-        if fold(clean_song(part.strip()).title or part) == folded:
-            return part.strip()
-    return result_title
-
-
 class YoutubeMusic:
     """Lyrics from music.youtube.com (licensed, often timed), through ``ytmusicapi``.
 
-    Asked only when lrclib.net has no timed lyrics for the song. No account
+    Asked when lrclib.net has no timed lyrics for the song, or has several that
+    disagree: these come from the publishers, so they settle it. No account
     is used: the song's title and artist go to the search, and the lyrics of
-    the one result whose title, artist and length match are fetched (three
-    requests per song at most).
+    the one result whose title, artist and length match are fetched.
     """
 
     name = "ytmusic"
@@ -439,23 +446,17 @@ class YoutubeMusic:
         self._failures = 0
         return result
 
-    def _find(self, query: Any) -> Optional[tuple[Candidate, dict[str, Any]]]:
-        """The first search result whose title, artist and length match the song."""
-        from openjarvis.lyrics.match import check  # noqa: PLC0415
-
-        artist = "" if query.artist_from_uploader else query.artist
+    def search_songs(self, words: str) -> list[tuple[Candidate, dict[str, Any]]]:
+        """Songs for a search, as candidates without words yet (one request)."""
         try:
-            results = self._call(
-                "search", f"{query.title} {artist}".strip(), filter="songs", limit=10
-            )
+            results = self._call("search", words, filter="songs", limit=10)
         except (LookupOffline, LookupPaused):
             raise
         except Exception:  # noqa: BLE001 - the site changed shape: nothing found
             logger.debug("YouTube Music search failed", exc_info=True)
-            return None
-        if not isinstance(results, list):
-            return None
-        for result in results[:YTMUSIC_RESULTS]:
+            return []
+        out = []
+        for result in results[:YTMUSIC_RESULTS] if isinstance(results, list) else []:
             if not isinstance(result, dict) or not result.get("videoId"):
                 continue
             names = [
@@ -464,27 +465,41 @@ class YoutubeMusic:
                 if isinstance(a, dict)
             ]
             duration = result.get("duration_seconds")
+            album = result.get("album")
             probe = Candidate(
                 provider=self.name,
                 provider_id=str(result["videoId"]),
-                title=_song_title(str(result.get("title") or ""), query.title),
+                title=str(result.get("title") or ""),
                 artist=", ".join(n for n in names if n),
-                album=str((result.get("album") or {}).get("name") or "")
-                if isinstance(result.get("album"), dict)
-                else "",
+                album=str(album.get("name") or "") if isinstance(album, dict) else "",
                 duration=float(duration)
                 if isinstance(duration, (int, float))
                 else None,
                 plain="?",
             )
+            out.append((probe, result))
+        return out
+
+    def artist_names(self, artist: str) -> list[str]:
+        """What YouTube Music calls this performer: "Jay Chou" for 周杰倫."""
+        try:
+            results = self._call("search", artist, filter="artists", limit=3)
+        except (LookupOffline, LookupPaused):
+            raise
+        except Exception:  # noqa: BLE001
+            logger.debug("YouTube Music artist search failed", exc_info=True)
+            return []
+        first = results[0] if isinstance(results, list) and results else None
+        name = first.get("artist") if isinstance(first, dict) else None
+        return [name] if isinstance(name, str) and name else []
+
+    def _find(self, query: Any) -> Optional[tuple[Candidate, dict[str, Any]]]:
+        """The first search result that is this very recording."""
+        artist = "" if query.artist_from_uploader else query.artist
+        for probe, result in self.search_songs(f"{query.title} {artist}".strip()):
             if check(query, probe)[0]:
                 return probe, result
         return None
-
-    def lookup(self, query: Any) -> list[Candidate]:
-        """At most one candidate: the lyrics of the best matching song."""
-        found = self._find(query)
-        return self._lyrics(found[0]) if found else []
 
     def details(self, query: Any) -> dict[str, Any]:
         """The song's page and album on YouTube Music, and the album's year.
@@ -514,7 +529,8 @@ class YoutubeMusic:
             "year": year if year.isdigit() and len(year) == 4 else "",
         }
 
-    def _lyrics(self, probe: Candidate) -> list[Candidate]:
+    def words_of(self, probe: Candidate) -> list[Candidate]:
+        """The lyrics of one search result (two requests)."""
         try:
             watch = self._call("get_watch_playlist", probe.provider_id, limit=1)
             browse_id = watch.get("lyrics") if isinstance(watch, dict) else None

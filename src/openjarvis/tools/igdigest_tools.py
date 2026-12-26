@@ -59,6 +59,11 @@ class _IgDigestTool(BaseTool):
         lines = "\n".join(f"- {h['id']}: {h['title']}" for h in hits[:10])
         return None, f"Several reels match {target!r}; ask which one:\n{lines}"
 
+    def known_as(self, **params: Any) -> str:
+        """The title of the one reel that a call is about, or ""."""
+        reel, _ = self._resolve(params)
+        return str(reel["title"]) if reel else ""
+
 
 @ToolRegistry.register("igdigest_list")
 class IgDigestListTool(_IgDigestTool):

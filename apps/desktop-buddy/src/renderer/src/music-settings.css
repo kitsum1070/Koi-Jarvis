@@ -1,0 +1,670 @@
+/* ---------- the music page of settings (MusicSettings.tsx) ---------- */
+
+/* The player reaches the panel's edges, so this page takes the panel's own padding on
+   itself: 2px of frame and 14px at the sides. */
+.settings:has(.ms-page) {
+  --ms-side: 18px;
+  --ms-raised: #fffafc;
+  height: calc(100% + 4px);
+  margin: -2px;
+  padding: 10px 16px 8px;
+}
+
+:root[data-theme='dark'] .settings:has(.ms-page) {
+  --ms-raised: #251c37;
+}
+
+.settings:has(.ms-page) .settings-nav {
+  padding-bottom: 0;
+  border-color: transparent;
+}
+
+.settings-content:has(.ms-page) {
+  overflow: hidden;
+  margin: 0 -16px -8px;
+  padding: 0;
+}
+
+.settings .settings-group:has(.ms-page),
+.ms-page {
+  height: 100%;
+}
+
+.ms-page {
+  display: flex;
+  flex-direction: column;
+}
+
+.ms-page p,
+.ms-page h3 {
+  margin: 0;
+}
+
+.ms-icon {
+  display: block;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ms-icon.filled {
+  fill: currentColor;
+  stroke: none;
+}
+
+.ms-icon.dots {
+  stroke-width: 2.6;
+}
+
+/* ---------- buttons ---------- */
+
+.settings .ms-round {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-color: transparent;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-soft);
+}
+
+.settings .ms-round[aria-pressed='true'] {
+  color: var(--settings-accent);
+}
+
+/* On is a dot as well as a colour. */
+.ms-now .ms-round[aria-pressed='true']:not(:first-child)::after {
+  position: absolute;
+  bottom: 1px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  content: '';
+}
+
+.settings :is(.ms-round, .ms-about button, .ms-choices button).main {
+  border-color: transparent;
+  background: var(--settings-accent);
+  color: var(--settings-on);
+}
+
+.ms-page button {
+  transition: background-color 120ms ease-out;
+}
+
+@media (hover: hover) {
+  .settings .ms-round:hover:not(:disabled) {
+    border-color: transparent;
+    background: color-mix(in srgb, var(--ink) 11%, transparent);
+    color: var(--ink);
+  }
+
+  .settings .ms-round[aria-pressed='true']:hover:not(:disabled) {
+    color: var(--settings-accent);
+  }
+
+  .settings :is(.ms-round, .ms-about button, .ms-choices button).main:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--settings-accent) 86%, var(--ink));
+    color: var(--settings-on);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ms-page button {
+    transition:
+      background-color 120ms ease-out,
+      scale 150ms ease-out;
+  }
+
+  .ms-page :is(.ms-round, .ms-about button, .ms-choices button):active:not(:disabled) {
+    scale: 0.96;
+  }
+}
+
+/* ---------- search ---------- */
+
+.ms-top {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 4px var(--ms-side) 0;
+}
+
+.settings .ms-top > .ms-round {
+  margin-left: -9px;
+}
+
+.ms-search {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.settings .ms-page .ms-top .ms-search input[maxlength] {
+  height: 36px;
+  padding: 0 36px;
+  border-radius: 8px;
+}
+
+.ms-search > .ms-icon {
+  position: absolute;
+  top: 9px;
+  left: 11px;
+  color: var(--ink-soft);
+  pointer-events: none;
+}
+
+.settings .ms-search > .ms-round {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+}
+
+.settings .ms-kinds {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+  margin: 12px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.ms-kinds label {
+  position: relative;
+}
+
+/* The radios stay for the keyboard and screen readers; the label shows the choice. */
+.ms-kinds input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+}
+
+.ms-kinds span {
+  display: block;
+  padding: 5px 10px;
+  border-radius: 7px;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.ms-kinds label:hover span {
+  color: var(--ink);
+}
+
+.ms-kinds input:checked + span {
+  background: var(--settings-tint);
+  color: var(--settings-accent);
+  font-weight: 600;
+}
+
+.ms-kinds input:focus-visible + span {
+  outline: 2px solid var(--settings-accent);
+}
+
+.ms-said:not(:empty) {
+  padding-top: 12px;
+  color: var(--ink-soft);
+}
+
+.ms-said.error,
+.ms-strip.error {
+  color: var(--error);
+}
+
+.ms-whole {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 10px;
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+/* ---------- lists ---------- */
+
+.ms-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* The scrollbar's own 10px are always kept, so the right edge stays put. */
+  padding: 0 calc(var(--ms-side) - 10px) 12px var(--ms-side);
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--ink-soft) 50%, transparent) transparent;
+}
+
+.settings .ms-heading {
+  margin-top: 16px;
+  font-size: 15px;
+}
+
+.ms-list {
+  margin: 6px -8px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ms-list[aria-busy='true'] {
+  opacity: 0.6;
+}
+
+.ms-row {
+  display: flex;
+  align-items: center;
+  height: 52px;
+  padding-right: 1px;
+  border-radius: 10px;
+  content-visibility: auto;
+  contain-intrinsic-height: 52px;
+}
+
+.ms-row:is(:focus-within, .held, :has(:popover-open)) {
+  background: var(--settings-tint);
+}
+
+.settings .ms-open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 7px;
+  border-color: transparent;
+  border-radius: 10px;
+  background: transparent;
+  font-weight: 400;
+  text-align: left;
+}
+
+.settings .ms-open:hover:not(:disabled) {
+  border-color: transparent;
+}
+
+.settings .ms-page .ms-open:focus-visible {
+  outline-offset: -2px;
+}
+
+.ms-names {
+  display: block;
+  flex: 1;
+  min-width: 0;
+}
+
+.ms-names :is(b, small) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-names b {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.ms-names small {
+  min-height: 17px;
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.ms-row.current b,
+.ms-sample {
+  color: var(--settings-accent);
+}
+
+.ms-sample {
+  font-variant-numeric: tabular-nums;
+}
+
+.ms-actions {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+/* Starting a playlist from the list is for the pointer and the keyboard focus; the rest
+   of a row's actions always show. */
+.ms-actions .main {
+  margin: 0 4px;
+}
+
+@media (hover: hover) {
+  .ms-row:hover {
+    background: var(--settings-tint);
+  }
+
+  .ms-row:not(:hover, :focus-within, :has(:popover-open)):has(.main) > .ms-actions > .ms-round {
+    position: absolute;
+    right: 0;
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+/* ---------- the user's playlists on YouTube ---------- */
+
+.settings .ms-youtube .ms-heading {
+  margin-top: 24px;
+}
+
+.ms-youtube .ms-said {
+  padding-top: 6px;
+}
+
+.ms-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.settings .ms-choices button {
+  min-height: 32px;
+  padding: 0 14px;
+  font-weight: 600;
+}
+
+.ms-signed {
+  display: flex;
+  gap: 12px;
+  padding-top: 10px;
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.ms-signed span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-signed button {
+  flex: none;
+}
+
+/* ---------- covers ---------- */
+
+.ms-cover {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  overflow: hidden;
+  width: 40px;
+  height: 40px;
+  border-radius: 4px;
+  background: var(--settings-tint);
+  color: var(--settings-accent);
+}
+
+.ms-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.ms-cover::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  outline: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
+  outline-offset: -1px;
+  content: '';
+}
+
+.ms-cover.playing::after {
+  background: rgb(0 0 0 / 0.55);
+}
+
+.ms-cover.playing > .ms-icon:last-child {
+  position: absolute;
+  z-index: 1;
+  color: #fff;
+}
+
+.ms-cover.playing > .ms-icon:first-child:not(:last-child) {
+  visibility: hidden;
+}
+
+/* ---------- a row's menu ---------- */
+
+.ms-menu {
+  position: absolute;
+  position-area: bottom span-left;
+  position-try-fallbacks: flip-block;
+  inset: auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-width: 170px;
+  max-width: 260px;
+  max-height: 232px;
+  margin: 2px 0;
+  padding: 4px;
+  border: 1px solid var(--settings-line);
+  border-radius: 10px;
+  background: var(--ms-raised);
+  color: inherit;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.28);
+}
+
+.settings .ms-menu button {
+  display: block;
+  width: 100%;
+  padding: 7px 10px;
+  border-color: transparent;
+  border-radius: 6px;
+  background: transparent;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.settings .ms-menu button:hover {
+  background: var(--settings-tint);
+}
+
+/* ---------- an opened playlist ---------- */
+
+.ms-about {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 80px;
+  padding: 16px 0 4px;
+}
+
+.ms-about > div {
+  min-width: 0;
+}
+
+.ms-about .ms-cover {
+  width: 80px;
+  height: 80px;
+  border-radius: 6px;
+}
+
+.settings .ms-about h3 {
+  overflow: hidden;
+  font-size: 17px;
+  line-height: 22px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-about p {
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.ms-about-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 9px;
+}
+
+.settings .ms-about-actions > button:not(.ms-round) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px 0 11px;
+  border-color: transparent;
+  font-weight: 600;
+}
+
+.settings .ms-about-actions > button:not(.ms-round, .main) {
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
+}
+
+.settings .ms-about-actions > button:not(.ms-round, .main):hover {
+  background: color-mix(in srgb, var(--ink) 16%, transparent);
+}
+
+/* ---------- above the player: what went wrong, or can be undone ---------- */
+
+.ms-strip {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  padding: 8px var(--ms-side);
+  background: var(--settings-tint);
+}
+
+.ms-strip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- the player ---------- */
+
+.ms-player {
+  flex: none;
+  padding: 12px var(--ms-side) 9px;
+  background: color-mix(in srgb, var(--settings-accent) 13%, transparent);
+}
+
+.ms-now {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: -11px;
+}
+
+.ms-now .ms-cover {
+  width: 44px;
+  height: 44px;
+  margin-right: 8px;
+}
+
+.ms-now .ms-names {
+  margin-right: 4px;
+}
+
+.settings .ms-now .main {
+  width: 40px;
+  height: 40px;
+}
+
+.ms-now .main:last-child {
+  margin-right: 11px;
+}
+
+.ms-time {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  margin-top: 5px;
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ms-time > .ms-bar,
+.ms-endless {
+  flex: 1;
+  min-width: 0;
+}
+
+.ms-volume {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  margin-left: 8px;
+}
+
+.settings .ms-volume .ms-bar {
+  width: 64px;
+}
+
+.settings .ms-bar {
+  height: 24px;
+  margin: 0;
+  background: transparent;
+  appearance: none;
+  cursor: pointer;
+}
+
+.ms-bar::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(
+    to right,
+    var(--settings-accent) var(--at),
+    color-mix(in srgb, var(--ink) 24%, transparent) var(--at)
+  );
+}
+
+.ms-bar::-webkit-slider-thumb {
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: var(--settings-accent);
+  opacity: 0;
+  appearance: none;
+}
+
+.ms-bar:is(:hover, :focus-visible, :active)::-webkit-slider-thumb {
+  opacity: 1;
+}
+
+.settings .ms-bar:focus-visible {
+  border-radius: 4px;
+  outline-offset: -2px;
+}
+
+@media (forced-colors: active) {
+  .ms-bar {
+    appearance: auto;
+  }
+
+  .ms-bar::-webkit-slider-thumb {
+    opacity: 1;
+  }
+}

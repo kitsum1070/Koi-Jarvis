@@ -179,3 +179,69 @@ def test_relabel_and_thumbs_down(client, store):
     assert down.json()["removed_at"]
     ids = [r["id"] for r in client.get("/v1/igdigest/reels").json()["reels"]]
     assert "ApiSilv01" not in ids
+
+
+def test_star(client, store):
+    r = client.post("/v1/igdigest/reels/ApiGold01/star", json={"starred": True})
+    assert r.status_code == 200 and r.json()["starred"] is True
+    assert "thumbnail" not in r.json()
+    r = client.post("/v1/igdigest/reels/ApiGold01/star", json={"starred": False})
+    assert r.json()["starred"] is False
+    assert client.post("/v1/igdigest/reels/Nope00001/star", json={}).status_code == 404
+    assert client.post("/v1/igdigest/reels/bad!id/star", json={}).status_code == 400
+
+
+def test_topics_change_one_step_at_a_time(client, store):
+    assert len(client.get("/v1/igdigest/topics").json()["topics"]) == 6
+
+    def step(what, **body):
+        return client.post(f"/v1/igdigest/topics/{what}", json=body)
+
+    assert step("rename", key="Cooking", name="Food").status_code == 200
+    r = step("add", name="Money")
+    names = [t["name"] for t in r.json()["topics"]]
+    assert names == [
+        "Food",
+        "Language",
+        "Life hacks",
+        "Study",
+        "World",
+        "Money",
+        "Other",
+    ]
+    assert client.get("/v1/igdigest/status").json()["topics"] == r.json()["topics"]
+    moved = client.post(
+        "/v1/igdigest/reels/ApiGold01/labels", json={"category": "Money"}
+    )
+    assert moved.json()["category"] == "Money"
+
+    r = step("order", keys=["Money", "Cooking"])
+    assert [t["key"] for t in r.json()["topics"]][:3] == [
+        "Money",
+        "Cooking",
+        "Language",
+    ]
+    r = step("remove", key="Money")
+    assert r.json()["removed"] == [{"key": "Money", "name": "Money"}]
+    assert client.get("/v1/igdigest/reels/ApiGold01").json()["category"] == "Money"
+    r = step("restore", key="Money")
+    assert r.json()["removed"] == []
+    assert r.json()["topics"][0] == {"key": "Money", "name": "Money"}
+
+    assert step("add", name="").status_code == 400
+    assert step("add", name="food").status_code == 400
+    assert step("rename", key="Gone", name="X").status_code == 404
+    assert step("restore", key="Gone").status_code == 404
+    assert step("remove", key="Other").status_code == 400
+    assert client.put("/v1/igdigest/topics", json={"topics": []}).status_code == 405
+
+
+def test_prefs_are_changed_a_setting_at_a_time(client):
+    assert client.get("/v1/igdigest/prefs").json() == {"prefs": {}}
+    r = client.patch("/v1/igdigest/prefs", json={"prefs": {"look": {"bg": "plain"}}})
+    assert r.status_code == 200
+    r = client.patch("/v1/igdigest/prefs", json={"prefs": {"pin": False}})
+    assert r.json()["prefs"] == {"look": {"bg": "plain"}, "pin": False}
+    assert client.get("/v1/igdigest/prefs").json() == r.json()
+    big = client.patch("/v1/igdigest/prefs", json={"prefs": {"x": "y" * 20000}})
+    assert big.status_code == 400

@@ -28,6 +28,19 @@
     "songOffsetMs": 120,
     "provider": "lrclib",
     "hasPlain": true,
-    "hidden": false
+    "hidden": false,
+    "note": "",
+    "choices": [
+      {
+        "ref": "lrclib:7",
+        "title": "Quiet Lantern",
+        "artist": "The Test Fixtures",
+        "durationMs": 201000,
+        "lang": "en",
+        "timed": true,
+        "note": "",
+        "shown": true
+      }
+    ]
   }
 }

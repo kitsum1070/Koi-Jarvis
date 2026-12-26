@@ -1,19 +1,33 @@
 import { useState, useRef, useCallback, useEffect, useId, useMemo } from 'react';
-import { Send, Square, Paperclip, Search } from 'lucide-react';
+import { Paperclip, Send, Square, Search } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAppStore, generateId } from '../../lib/store';
 import { streamChat, streamResearch } from '../../lib/sse';
 import { apiFetch, fetchSavings, getBase } from '../../lib/api';
+import { readyModel } from '../../lib/ready-model';
 import { listConnectors, getSyncStatus } from '../../lib/connectors-api';
-import { serializeToolCallArguments } from '../../lib/tool-call';
+import {
+  NO_REPLY_TEXT,
+  chunkFailure,
+  newReply,
+  requestMessages,
+  requestReplySettings,
+  researchRequest,
+  startedToolCall,
+  withFinishedToolCall,
+  withReplyPreview,
+  withReplyText,
+} from '../../lib/chat-reply';
 import {
   abortChatRequest,
   beginChatRequest,
   chatRequestRunning,
   endChatRequest,
+  pageClosing,
   useChatRequestRunning,
 } from '../../lib/chat-request';
 import {
+  attachmentsHeldBy,
   focusIsNowhere,
   handFocusOnRemoval,
   heldNotice,
@@ -22,13 +36,20 @@ import {
   repliedWithDigest,
   sendBlock,
 } from '../../lib/chat-input';
-import { draftKey, useDraft } from '../../lib/chat-drafts';
+import { draftKey, readDraft, takeSendRequest, useDraft, writeDraft } from '../../lib/chat-drafts';
+import { saveUserMessage } from '../../lib/chat-send';
+import { ATTACHABLE, DOCUMENTS_MAX, documentsForRequest, documentsRefused, sentDocuments } from '../../lib/chat-documents';
+import { PICTURES_MAX, pastedFiles, picturesForRequest, picturesRefused, sentPictures } from '../../lib/chat-pictures';
 import { modShortcutLabel } from '../../lib/platform';
 import {
   engineFromCompletionChunk,
   resolveChatEngine,
 } from '../../lib/chat-telemetry';
+import { DraftDocuments } from './DraftDocuments';
+import { DraftPictures } from './DraftPictures';
 import { MicButton } from './MicButton';
+import { SaveNotice } from './SaveNotice';
+import { useChatAttachments } from '../../hooks/useChatAttachments';
 import { useSpeech } from '../../hooks/useSpeech';
 import type {
   ChatMessage,
@@ -41,6 +62,8 @@ import type {
 
 /** Longest wait for the audio check after a morning digest reply. */
 const DIGEST_CHECK_MS = 3000;
+/** How often a reply is drawn while it is written. */
+const REPLY_DRAW_MS = 80;
 
 // While Deep Research is toggled on, poll connected sources for sync
 // progress so we can surface "Searching over N items — sync in progress"
@@ -110,14 +133,18 @@ export function InputArea() {
   const activeId = useAppStore((s) => s.activeId);
   const [input, setInput] = useDraft(draftKey(activeId));
   const selectedModel = useAppStore((s) => s.selectedModel);
+  const openModelPicker = useAppStore((s) => s.setCommandPaletteOpen);
+  const selectedModelExplicit = useAppStore((s) => s.selectedModelExplicit);
+  const models = useAppStore((s) => s.models);
+  const modelUnavailable = !!selectedModel && selectedModelExplicit && !models.some((model) => model.id === selectedModel);
   const streamState = useAppStore((s) => s.streamState);
   const messages = useAppStore((s) => s.messages);
   const speechEnabled = useAppStore((s) => s.settings.speechEnabled);
   const maxTokens = useAppStore((s) => s.settings.maxTokens);
   const temperature = useAppStore((s) => s.settings.temperature);
-  const createConversation = useAppStore((s) => s.createConversation);
+  const includeMemoryContext = useAppStore((s) => s.settings.includeMemoryContext);
   const addMessage = useAppStore((s) => s.addMessage);
-  const updateLastAssistant = useAppStore((s) => s.updateLastAssistant);
+  const updateReply = useAppStore((s) => s.updateReply);
   const setStreamState = useAppStore((s) => s.setStreamState);
   const resetStream = useAppStore((s) => s.resetStream);
   const modelLoading = useAppStore((s) => s.modelLoading);
@@ -136,9 +163,47 @@ export function InputArea() {
     modelLoading,
   });
 
+  const picturesSentBefore = messages.some((message) => sentPictures(message.id).length > 0);
+  const documentsSentBefore = messages.some((message) => sentDocuments(message.id).length > 0);
+  const attachInputRef = useRef<HTMLInputElement>(null);
+  const {
+    pictures,
+    documents,
+    addingPictures,
+    readingFiles,
+    dragging,
+    announcement,
+    pictureSupport,
+    documentSupport,
+    add,
+    removePicture,
+    removeDocument,
+  } = useChatAttachments({
+    conversationId: activeId,
+    model: selectedModel,
+    picturesSentBefore,
+    documentsSentBefore,
+    replying,
+  });
+  const picturesNotSent = pictures.length > 0 || picturesSentBefore ? picturesRefused(deepResearch, pictureSupport) : null;
+  const documentsNotSent = documents.length > 0 || documentsSentBefore ? documentsRefused(deepResearch, documentSupport) : null;
+  const attachmentsHeld = attachmentsHeldBy({
+    waiting: pictures.length > 0,
+    sentBefore: picturesSentBefore,
+    refused: picturesNotSent,
+    checking: pictureSupport.state === 'checking',
+  }) ?? attachmentsHeldBy({
+    waiting: documents.length > 0,
+    sentBefore: documentsSentBefore,
+    refused: documentsNotSent,
+    checking: documentSupport.state === 'checking',
+  }) ?? (addingPictures ? 'Adding the picture.' : readingFiles ? 'Reading the file.' : null);
+  const attachments = pictures.length + documents.length;
+  const hasDraft = !!input.trim() || attachments > 0;
+
   useEffect(() => {
-    if (!replying && !modelLoading) setHeld('');
-  }, [replying, modelLoading]);
+    if (!replying && !modelLoading && !attachmentsHeld) setHeld('');
+  }, [replying, modelLoading, attachmentsHeld]);
 
   // Opening the chat (a page shortcut, a link, a reload) leaves the keyboard
   // on the page; put it in the box, after any draft kept from before. A
@@ -149,6 +214,9 @@ export function InputArea() {
     el.focus();
     el.setSelectionRange(el.value.length, el.value.length);
   }, []);
+
+  // An open chat is about to be written in; so is a box the user comes back to.
+  useEffect(readyModel, [selectedModel]);
 
   // Stop disappears when a reply finishes on its own; if it had the keyboard,
   // the box takes it over.
@@ -177,7 +245,8 @@ export function InputArea() {
     prevModelRef.current = selectedModel;
   }, [selectedModel, streamState.isStreaming, resetStream]);
 
-  const micDisabled = !speechEnabled || !speechAvailable || streamState.isStreaming;
+  const recording = speechState === 'recording';
+  const micDisabled = !recording && (!speechEnabled || !speechAvailable || streamState.isStreaming);
   const micReason: 'not-enabled' | 'no-backend' | 'streaming' | undefined =
     !speechEnabled ? 'not-enabled'
     : !speechAvailable ? 'no-backend'
@@ -195,7 +264,10 @@ export function InputArea() {
       try {
         const text = await stopRecording();
         if (text) {
-          setInput((prev) => (prev ? prev + ' ' + text : text));
+          // A new chat may have been started while the words were worked out.
+          const key = draftKey(activeId ?? useAppStore.getState().activeId);
+          const typed = readDraft(key);
+          writeDraft(key, typed ? `${typed} ${text}` : text);
         }
       } catch {
         // Error is captured in useSpeech
@@ -203,7 +275,7 @@ export function InputArea() {
     } else {
       await startRecording();
     }
-  }, [speechState, startRecording, stopRecording, setInput]);
+  }, [activeId, speechState, startRecording, stopRecording]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -227,46 +299,38 @@ export function InputArea() {
     // loading, the message waits: the draft stays in the box for later.
     const block = sendBlock({
       text: content,
+      attachments,
+      attachmentsHeld,
       replying: chatRequestRunning() || useAppStore.getState().streamState.isStreaming,
       modelLoading,
-      selectedModel,
+      selectedModel: modelUnavailable ? '' : selectedModel,
     });
     if (block === 'no-model') toast.error(`Pick a model first (${modShortcutLabel('k')})`);
     if (block === 'replying' || block === 'model-loading') {
       setHeld((now) => now || heldNotice(hint));
     }
+    if (block === 'attachments') setHeld(heldNotice(attachmentsHeld));
     if (block) return;
 
-    setInput('');
-
-    let convId = activeId;
-    if (!convId) {
-      convId = createConversation(selectedModel);
+    const saved = saveUserMessage(input, selectedModel);
+    if (!saved.sent) {
+      toast.error(saved.reason === 'deleted'
+        ? 'This chat was deleted. Start a new chat to send your message.'
+        : 'This chat is not open yet. Your message is still in the box.');
+      return;
     }
-
-    const userMsg: ChatMessage = {
-      id: generateId(),
-      role: 'user',
-      content,
-      timestamp: Date.now(),
-    };
-    addMessage(convId, userMsg);
+    const convId = saved.conversationId;
 
     // Build API messages before adding assistant placeholder
     const currentMessages = useAppStore.getState().messages;
-    const apiMessages = currentMessages.map((m) => ({
-      role: m.role,
-      content: m.content,
-    }));
+    const apiMessages = requestMessages(
+      currentMessages,
+      picturesForRequest(currentMessages, pictureSupport.state !== 'no'),
+      documentsForRequest(currentMessages, documentSupport.state !== 'no'),
+    );
 
-    const assistantMsg: ChatMessage = {
-      id: generateId(),
-      role: 'assistant',
-      content: '',
-      timestamp: Date.now(),
-      isResearch: deepResearch || undefined,
-    };
-    addMessage(convId, assistantMsg);
+    const replyId = generateId();
+    addMessage(convId, newReply(replyId, deepResearch));
 
     // Nothing has been awaited since the check above, so no other request
     // can have started in between.
@@ -283,21 +347,35 @@ export function InputArea() {
     const controller = request.controller;
 
     let accumulatedContent = '';
+    let outcome: ChatMessage['outcome'];
     let usage: TokenUsage | undefined;
     let complexity: { score: number; tier: string; suggested_max_tokens: number } | undefined;
     let routedEngine: string | undefined;
-    const toolCalls: ToolCallInfo[] = [];
+    let toolCalls: ToolCallInfo[] = [];
     const researchTraces: ResearchSearchTrace[] = [];
     const researchSourcesByRef = new Map<number, ResearchSource>();
     const flushSources = () =>
       Array.from(researchSourcesByRef.values()).sort((a, b) => a.ref - b.ref);
-    let lastFlush = 0;
     let ttftMs: number | undefined;
+    let lastFlush = 0;
+    let reply = NO_REPLY_TEXT;
+    // Shows the reply as it is written.
+    const showReply = (next: typeof reply) => {
+      reply = next;
+      accumulatedContent = reply.text;
+      if (reply.text) ttftMs ??= Date.now() - startTime;
+      setStreamState({ content: reply.text, phase: reply.text ? '' : 'Thinking...' });
+      const now = Date.now();
+      if (reply.text && now - lastFlush < REPLY_DRAW_MS) return;
+      lastFlush = now;
+      updateReply(convId, replyId, reply.text, toolCalls.length > 0 ? toolCalls : undefined);
+    };
 
     setStreamState({
       conversationId: convId,
+      messageId: replyId,
       isStreaming: true,
-      phase: deepResearch ? 'Researching...' : 'Generating...',
+      phase: deepResearch ? 'Researching...' : 'Thinking...',
       elapsedMs: 0,
       activeToolCalls: [],
       content: '',
@@ -314,8 +392,7 @@ export function InputArea() {
     try {
       if (deepResearch) {
         for await (const ev of streamResearch(
-          content,
-          selectedModel,
+          researchRequest(currentMessages, selectedModel),
           controller.signal,
         )) {
           if (ev.type === 'search_call') {
@@ -328,8 +405,9 @@ export function InputArea() {
             };
             researchTraces.push(trace);
             setStreamState({ phase: `Searching: ${trace.query}` });
-            updateLastAssistant(
+            updateReply(
               convId,
+              replyId,
               accumulatedContent,
               undefined,
               undefined,
@@ -358,8 +436,9 @@ export function InputArea() {
                 }
               }
             }
-            updateLastAssistant(
+            updateReply(
               convId,
+              replyId,
               accumulatedContent,
               undefined,
               undefined,
@@ -374,8 +453,9 @@ export function InputArea() {
             setStreamState({ content: accumulatedContent, phase: '' });
             const now = Date.now();
             if (now - lastFlush >= 80) {
-              updateLastAssistant(
+              updateReply(
                 convId,
+                replyId,
                 accumulatedContent,
                 undefined,
                 undefined,
@@ -395,15 +475,10 @@ export function InputArea() {
               duration_s: ev.duration_s,
             });
           } else if (ev.type === 'error') {
-            // Backend setup/worker failure (Ollama down, planner model
-            // missing, KnowledgeStore locked, etc.). Without surfacing the
-            // message, the user sees only the generic "No response was
-            // generated" fallback and has no way to self-diagnose.
-            const msg = ev.message || 'Research failed (no detail provided)';
-            accumulatedContent = accumulatedContent
-              ? `${accumulatedContent}\n\n**Research stopped:** ${msg}`
-              : `**Research failed:** ${msg}`;
-            setStreamState({ content: accumulatedContent, phase: '' });
+            // Setup and worker failures (Ollama is not running, the model is
+            // missing) usually say what to fix, so the reason is shown as well.
+            const msg = ev.message || 'No reason was given.';
+            outcome = { kind: 'error', detail: msg };
             useAppStore.getState().addLogEntry({
               timestamp: Date.now(),
               level: 'error',
@@ -438,15 +513,15 @@ export function InputArea() {
         }
       } else {
       for await (const sseEvent of streamChat(
-        { model: selectedModel, messages: apiMessages, stream: true, temperature, max_tokens: maxTokens },
+          { model: selectedModel, messages: apiMessages, stream: true, ...requestReplySettings({ temperature, maxTokens }), memory_context: includeMemoryContext, preview: true, chat_id: convId },
         controller.signal,
       )) {
         const eventName = sseEvent.event;
 
         if (eventName === 'agent_turn_start') {
-          setStreamState({ phase: 'Agent thinking...' });
+          setStreamState({ phase: 'Thinking...' });
         } else if (eventName === 'inference_start') {
-          setStreamState({ phase: 'Generating...' });
+          setStreamState({ phase: 'Thinking...' });
           useAppStore.getState().addLogEntry({
             timestamp: Date.now(), level: 'info', category: 'chat',
             message: `Generating with ${selectedModel}...`,
@@ -454,62 +529,44 @@ export function InputArea() {
         } else if (eventName === 'tool_call_start') {
           try {
             const data = JSON.parse(sseEvent.data);
-            const tc: ToolCallInfo = {
-              id: generateId(),
-              tool: data.tool,
-              arguments: serializeToolCallArguments(data.arguments),
-              status: 'running',
-            };
-            toolCalls.push(tc);
-            setStreamState({
-              phase: `Calling ${data.tool}...`,
-              activeToolCalls: [...toolCalls],
-            });
-            updateLastAssistant(convId, accumulatedContent, [...toolCalls]);
+            const tc = startedToolCall(data, generateId());
+            toolCalls = [...toolCalls, tc];
+            setStreamState({ phase: 'Working...', activeToolCalls: toolCalls });
+            updateReply(convId, replyId, accumulatedContent, toolCalls);
             useAppStore.getState().addLogEntry({
               timestamp: Date.now(), level: 'info', category: 'tool',
-              message: `Calling ${data.tool}(${serializeToolCallArguments(data.arguments)})`,
+              message: `Calling ${tc.tool}(${tc.arguments})`,
             });
           } catch {}
         } else if (eventName === 'tool_call_end') {
           try {
             const data = JSON.parse(sseEvent.data);
-            const tc = toolCalls.find(
-              (t) => t.tool === data.tool && t.status === 'running',
-            );
-            if (tc) {
-              tc.status = data.success ? 'success' : 'error';
-              tc.latency = data.latency;
-              tc.result = data.result;
-            }
-            setStreamState({
-              phase: 'Generating...',
-              activeToolCalls: [...toolCalls],
-            });
-            updateLastAssistant(convId, accumulatedContent, [...toolCalls]);
+            toolCalls = withFinishedToolCall(toolCalls, data);
+            setStreamState({ phase: 'Thinking...', activeToolCalls: toolCalls });
+            updateReply(convId, replyId, accumulatedContent, toolCalls);
           } catch {}
         } else {
           try {
             const data = JSON.parse(sseEvent.data);
+            const preview = withReplyPreview(reply, eventName, data);
+            if (preview) {
+              showReply(preview);
+              continue;
+            }
+            const failure = chunkFailure(data);
+            if (failure !== null) {
+              outcome = { kind: 'error', detail: failure };
+              useAppStore.getState().addLogEntry({
+                timestamp: Date.now(), level: 'error', category: 'chat',
+                message: `Reply failed: ${failure}`,
+              });
+              break;
+            }
             const delta = data.choices?.[0]?.delta;
             if (data.usage) usage = data.usage;
             if (data.complexity) complexity = data.complexity;
             routedEngine = engineFromCompletionChunk(data) ?? routedEngine;
-            if (delta?.content) {
-              if (!ttftMs) ttftMs = Date.now() - startTime;
-              accumulatedContent += delta.content;
-              setStreamState({ content: accumulatedContent, phase: '' });
-
-              const now = Date.now();
-              if (now - lastFlush >= 80) {
-                updateLastAssistant(
-                  convId,
-                  accumulatedContent,
-                  toolCalls.length > 0 ? [...toolCalls] : undefined,
-                );
-                lastFlush = now;
-              }
-            }
+            if (delta?.content) showReply(withReplyText(reply, delta.content));
             if (data.choices?.[0]?.finish_reason === 'stop') break;
           } catch {}
         }
@@ -518,11 +575,13 @@ export function InputArea() {
     } catch (err: any) {
       if (err.name === 'AbortError') {
         // User cancelled or model switch — keep whatever was accumulated
-        if (!accumulatedContent) accumulatedContent = '(Stopped)';
+        outcome = { kind: 'stopped' };
+      } else if (pageClosing()) {
+        // The reply did not fail; it stays marked as unfinished.
+        outcome = { kind: 'unfinished' };
       } else {
         const errMsg = err?.message || String(err);
-        accumulatedContent =
-          accumulatedContent || `Error: ${errMsg}`;
+        outcome = { kind: 'error', detail: errMsg };
         useAppStore.getState().addLogEntry({
           timestamp: Date.now(), level: 'error', category: 'chat',
           message: `Stream error: ${errMsg}`,
@@ -532,9 +591,7 @@ export function InputArea() {
       // numbers don't get stuck on the last sample.
       useAppStore.getState().setLiveEnergy(null);
     } finally {
-      if (!accumulatedContent) {
-        accumulatedContent = 'No reply. Try again.';
-      }
+      if (!accumulatedContent && !outcome) outcome = { kind: 'error', detail: 'No reply was received.' };
       const totalMs = Date.now() - startTime;
       const appState = useAppStore.getState();
       const selectedOwner = appState.models.find((m) => m.id === selectedModel)?.owned_by;
@@ -577,8 +634,9 @@ export function InputArea() {
       }
 
       try {
-        updateLastAssistant(
+        updateReply(
           convId,
+          replyId,
           accumulatedContent,
           toolCalls.length > 0 ? toolCalls : undefined,
           usage,
@@ -586,6 +644,7 @@ export function InputArea() {
           audioMeta,
           researchTraces.length > 0 ? researchTraces : undefined,
           researchSourcesByRef.size > 0 ? flushSources() : undefined,
+          outcome ?? null,
         );
       } finally {
         // The reply ends even if saving it failed; otherwise the chat would
@@ -612,20 +671,28 @@ export function InputArea() {
     }
   }, [
     input,
-    setInput,
+    attachments,
+    attachmentsHeld,
+    pictureSupport.state,
+    documentSupport.state,
     hint,
-    activeId,
     selectedModel,
+    modelUnavailable,
     modelLoading,
-    createConversation,
     addMessage,
-    updateLastAssistant,
+    updateReply,
     setStreamState,
     resetStream,
     deepResearch,
     temperature,
+    includeMemoryContext,
     maxTokens,
   ]);
+
+  // A question asked on the Dashboard is sent as soon as its chat opens.
+  useEffect(() => {
+    if (takeSendRequest(draftKey(activeId))) void sendMessage();
+  }, [activeId, sendMessage]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     const action = inputKeyAction({
@@ -653,6 +720,10 @@ export function InputArea() {
 
   return (
     <div className="px-4 pb-4 pt-2" style={{ maxWidth: 'var(--chat-max-width)', margin: '0 auto', width: '100%' }}>
+      <SaveNotice />
+      {modelUnavailable && <p role="status" className="mb-2 text-sm">The selected model is not in the latest list.{' '}
+        <button type="button" onClick={() => openModelPicker(true)} className="underline text-[var(--color-accent)] cursor-pointer">Choose a model</button>
+      </p>}
       <div className="mb-2 flex flex-col gap-1">
         <div className="flex items-center gap-2">
           <button
@@ -685,69 +756,132 @@ export function InputArea() {
           </div>
         )}
       </div>
+      {[
+        { reason: picturesNotSent, earlier: !pictures.length && 'The pictures above will not be sent. ' },
+        // One reason can hold for both, such as a model that is not installed.
+        { reason: documentsNotSent === picturesNotSent ? null : documentsNotSent, earlier: !documents.length && 'The files above will not be sent. ' },
+      ].map(({ reason, earlier }, index) => reason && (
+        <p key={index} role="status" className="mb-2 text-sm">
+          {earlier}{reason}{' '}
+          <button
+            type="button"
+            onClick={() => (deepResearch ? setDeepResearch(false) : openModelPicker(true))}
+            className="underline text-[var(--color-accent)] cursor-pointer"
+          >
+            {deepResearch ? 'Turn it off' : 'Choose a model'}
+          </button>
+        </p>
+      ))}
       <div
-        className="focus-ring-within flex items-center gap-2 rounded-2xl px-4 py-3 transition-shadow"
+        className="focus-ring-within flex flex-wrap items-center gap-2 rounded-2xl px-4 py-3 transition-shadow"
         style={{
           background: 'var(--color-input-bg)',
-          border: '1px solid var(--color-input-border)',
+          border: `1px ${dragging ? 'dashed var(--color-accent)' : 'solid var(--color-input-border)'}`,
           boxShadow: 'var(--shadow-sm)',
         }}
       >
+        <DraftPictures
+          pictures={pictures}
+          adding={addingPictures}
+          onRemove={(id) => {
+            removePicture(id);
+            textareaRef.current?.focus();
+          }}
+        />
+        <DraftDocuments
+          documents={documents}
+          reading={readingFiles}
+          onRemove={(id) => {
+            removeDocument(id);
+            textareaRef.current?.focus();
+          }}
+        />
         <textarea
           ref={textareaRef}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder={selectedModel ? 'Message Koi-Jarvis...' : `Pick a model first (${modShortcutLabel('k')})...`}
+          onFocus={readyModel}
+          onPaste={(e) => {
+            const files = pastedFiles(e.clipboardData);
+            if (!files) return;
+            e.preventDefault();
+            void add(files);
+          }}
+          placeholder={dragging ? 'Drop pictures or files to add them' : modelUnavailable ? 'Choose an available model to continue...' : selectedModel ? 'Message Koi-Jarvis...' : `Pick a model first (${modShortcutLabel('k')})...`}
           rows={1}
           aria-label="Message Koi-Jarvis"
           data-page-focus=""
-          className="flex-1 bg-transparent outline-none resize-none text-sm leading-relaxed"
+          className="min-w-0 flex-1 bg-transparent outline-none resize-none text-sm leading-relaxed"
           style={{ color: 'var(--color-text)', maxHeight: '200px' }}
           aria-describedby={hint ? hintId : undefined}
         />
-        {isCurrentChatStreaming ? (
-          <button
-            ref={stopRef}
-            onMouseDown={keepFocusOffButton}
-            onClick={(e) => {
-              focusBoxIfButtonFocused(e);
-              stopStreaming();
+        <div className="flex items-center gap-1">
+          <input
+            ref={attachInputRef}
+            type="file"
+            accept={ATTACHABLE}
+            multiple
+            hidden
+            onChange={(e) => {
+              void add(Array.from(e.target.files ?? []));
+              // Or choosing the same file again would do nothing.
+              e.target.value = '';
+              textareaRef.current?.focus();
             }}
-            className="p-2 rounded-xl transition-colors shrink-0 cursor-pointer"
-            style={{ background: 'var(--color-error)', color: 'var(--color-on-accent)' }}
-            title="Stop generating"
-            aria-label="Stop generating"
+          />
+          <button
+            type="button"
+            onClick={() => attachInputRef.current?.click()}
+            disabled={pictures.length >= PICTURES_MAX && documents.length >= DOCUMENTS_MAX}
+            title={`Attach pictures or files (up to ${PICTURES_MAX} of each)`}
+            aria-label="Attach pictures or files"
+            className="p-2 rounded-xl transition-colors shrink-0 cursor-pointer disabled:opacity-30 disabled:cursor-default"
+            style={{ color: 'var(--color-text-secondary)' }}
           >
-            <Square size={16} />
+            <Paperclip size={16} aria-hidden="true" />
           </button>
-        ) : (
-          <div className="flex items-center gap-1">
-            <MicButton
-              state={speechState}
-              onClick={handleMicClick}
-              disabled={micDisabled}
-              reason={micReason}
-            />
+          <MicButton
+            state={speechState}
+            onClick={handleMicClick}
+            disabled={micDisabled}
+            reason={micReason}
+          />
+          {isCurrentChatStreaming ? (
+            <button
+              ref={stopRef}
+              onMouseDown={keepFocusOffButton}
+              onClick={(e) => {
+                focusBoxIfButtonFocused(e);
+                stopStreaming();
+              }}
+              className="p-2 rounded-xl transition-colors shrink-0 cursor-pointer"
+              style={{ background: 'var(--color-error)', color: 'var(--color-on-accent)' }}
+              title="Stop generating"
+              aria-label="Stop generating"
+            >
+              <Square size={16} />
+            </button>
+          ) : (
             <button
               onMouseDown={keepFocusOffButton}
               onClick={(e) => {
                 focusBoxIfButtonFocused(e);
                 void sendMessage();
               }}
-              disabled={replying || !input.trim() || modelLoading || !selectedModel}
+              disabled={replying || !hasDraft || !!attachmentsHeld || modelLoading || !selectedModel || modelUnavailable}
               title={selectedModel ? 'Send message' : `Pick a model first (${modShortcutLabel('k')})`}
               aria-label="Send message"
               className="p-2 rounded-xl transition-colors shrink-0 cursor-pointer disabled:opacity-30 disabled:cursor-default"
               style={{
-                background: input.trim() ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
-                color: input.trim() ? 'white' : 'var(--color-text-tertiary)',
+                background: hasDraft ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
+                color: hasDraft ? 'white' : 'var(--color-text-tertiary)',
               }}
             >
               <Send size={16} />
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
       {/* A touch stronger than the secondary text colour, for 4.5:1 at this size in both themes. */}
       <div
@@ -765,6 +899,9 @@ export function InputArea() {
       </div>
       <div role="status" className="sr-only">
         {held}
+      </div>
+      <div role="status" className="sr-only">
+        {announcement}
       </div>
     </div>
   );

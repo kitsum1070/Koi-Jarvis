@@ -33,7 +33,7 @@ const CLOUD_PRICING = [
 
 export function SystemPanel() {
   const savings = useAppStore((s) => s.savings);
-  const toggleSystemPanel = useAppStore((s) => s.toggleSystemPanel);
+  const togglePart = useAppStore((s) => s.togglePart);
   const liveEnergy = useAppStore((s) => s.liveEnergy);
   const [energy, setEnergy] = useState<EnergyData | null>(null);
   const [telemetry, setTelemetry] = useState<TelemetryStats | null>(null);
@@ -88,10 +88,11 @@ export function SystemPanel() {
           System
         </span>
         <button
-          onClick={toggleSystemPanel}
+          onClick={() => togglePart('systemPanelOpen')}
           className="p-1 rounded-md transition-colors cursor-pointer"
           style={{ color: 'var(--color-text-tertiary)' }}
           title="Close panel"
+          aria-label="Close panel"
         >
           <X size={14} />
         </button>

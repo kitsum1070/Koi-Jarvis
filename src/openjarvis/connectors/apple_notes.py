@@ -122,6 +122,7 @@ class AppleNotesConnector(BaseConnector):
     connector_id = "apple_notes"
     display_name = "Apple Notes"
     auth_type = "local"
+    macos_only = True
 
     def __init__(self, db_path: str = "") -> None:
         self._db_path: Path = Path(db_path) if db_path else _DEFAULT_DB_PATH

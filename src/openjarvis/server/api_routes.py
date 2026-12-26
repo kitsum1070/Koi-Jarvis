@@ -341,7 +341,7 @@ def memory_index(req: MemoryIndexRequest, request: Request):
         from pathlib import Path
 
         from openjarvis.security.file_policy import is_sensitive_file
-        from openjarvis.tools.storage.ingest import ingest_path
+        from openjarvis.tools.storage.ingest import ingest_path, store_chunks
 
         target = Path(req.path).expanduser().resolve()
         if not target.exists():
@@ -372,16 +372,19 @@ def memory_index(req: MemoryIndexRequest, request: Request):
         if backend is None:
             raise HTTPException(status_code=503, detail="Memory is not configured")
 
-        chunks = ingest_path(target)
-        stored = 0
-        for chunk in chunks:
-            metadata = {"source": getattr(chunk, "source", str(target))}
-            if hasattr(chunk, "metadata") and chunk.metadata:
-                metadata.update(chunk.metadata)
-            backend.store(chunk.content, metadata=metadata)
-            stored += 1
+        skipped: list[dict[str, str]] = []
 
-        result = {"status": "indexed", "chunks_indexed": stored}
+        def on_skip(path: Path, reason: str) -> None:
+            name = str(path.relative_to(target))
+            skipped.append({"file": name, "reason": reason})
+
+        chunks = ingest_path(target, on_skip=on_skip)
+        for chunk in chunks:
+            chunk.metadata.setdefault("source", chunk.source)
+        store_chunks(backend, chunks)
+        stored = len(chunks)
+
+        result = {"status": "indexed", "chunks_indexed": stored, "skipped": skipped}
         if stored == 0:
             # "indexed" must never silently mean "stored nothing". Surface why
             # so a folder of short notes doesn't look like a successful no-op
@@ -1354,6 +1357,7 @@ def include_all_routes(app) -> None:
         from openjarvis.server.ws_bridge import create_ws_router
 
         ws_router = create_ws_router(getattr(app.state, "bus", None) or get_event_bus())
+        app.state.summary_can_be_shown = ws_router.summary_can_be_shown
         app.include_router(ws_router)
     except Exception:
         logger.debug("WebSocket bridge not available", exc_info=True)

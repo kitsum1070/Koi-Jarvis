@@ -20,6 +20,10 @@ binding never blocks server start-up or the other bindings.  Network failures
 exponential backoff; invalid credentials are reported and not retried.  Only
 one listener runs per bot token: duplicate bindings are marked ``shared``, and
 a token already used by the channel from ``config.toml`` is left to it.
+
+A paused agent's bindings are stopped and marked ``paused``, and start again when
+it is resumed.  They keep their claim on a shared connection meanwhile, so that
+resuming brings back exactly what was there.
 """
 
 from __future__ import annotations
@@ -30,10 +34,21 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from fastapi import APIRouter, Request
+
+from openjarvis.agents.budget import budget_message, over_budget
+from openjarvis.agents.manager import is_paused
+from openjarvis.agents.metering import (
+    SpendMeter,
+    record_spend,
+    spend_of,
+    stop_if_over_budget,
+)
+from openjarvis.server.work import MESSAGE
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +63,7 @@ STATE_SHARED = "shared"
 STATE_SKIPPED = "skipped"
 STATE_UNSUPPORTED = "unsupported"
 STATE_STOPPED = "stopped"
+STATE_PAUSED = "paused"
 
 SUPPORTED_TYPES = ("telegram", "sendblue", "slack", "imessage")
 _TELEGRAM_TOKEN_RE = re.compile(r"^\d+:[A-Za-z0-9_-]+$")
@@ -390,12 +406,96 @@ def build_channel_agent(app_state: Any, agent_id: str) -> Any:
     engine = getattr(app_state, "engine", None)
     if engine is None:
         return None
+    meter = SpendMeter()
+    engine = meter.wrap(engine)
     record = _bound_agent_record(app_state, agent_id)
+    agent = None
     if record is not None and _has_own_setup(record):
         agent = _build_configured_channel_agent(app_state, engine, record, agent_id)
-        if agent is not None:
-            return agent
-    return _build_default_channel_agent(app_state, engine, agent_id)
+    if agent is None:
+        agent = _build_default_channel_agent(app_state, engine, agent_id)
+    if agent is not None:
+        agent._channel_meter = meter
+    return agent
+
+
+class BoundAgent:
+    """Answers a binding's chat with its agent as it is saved at that moment.
+
+    Edits can come from the dashboard, a terminal or a slash command, so the
+    record is read before every message. The agent is built again only when its
+    type, settings or model changed.
+    """
+
+    def __init__(
+        self, app_state: Any, agent_id: str, factory: Callable[[Any, str], Any]
+    ) -> None:
+        self._app_state = app_state
+        self._agent_id = agent_id
+        self._factory = factory
+        self._lock = threading.Lock()
+        self._agent: Any = None
+        self._setup: Any = None
+
+    def current(self) -> Any:
+        """The agent with its present settings, or ``None`` without an engine."""
+        return self._for(_bound_agent_record(self._app_state, self._agent_id))
+
+    def _for(self, record: Optional[Dict[str, Any]]) -> Any:
+        engine = getattr(self._app_state, "engine", None)
+        setup = (
+            engine,
+            _served_model(self._app_state, engine),
+            record and (record.get("agent_type"), record.get("config")),
+        )
+        with self._lock:
+            unreadable = record is None and self._agent is not None
+            if self._agent is None or (setup != self._setup and not unreadable):
+                self._agent = self._factory(self._app_state, self._agent_id)
+                self._setup = setup
+            return self._agent
+
+    def run(self, text: str) -> Any:
+        work = getattr(self._app_state, "work", None)
+        with work.doing(MESSAGE) if work is not None else nullcontext():
+            return self._run(text)
+
+    def _run(self, text: str) -> Any:
+        from openjarvis.agents._stubs import AgentResult
+
+        record = _bound_agent_record(self._app_state, self._agent_id)
+        if record and record.get("status") == "archived":
+            return AgentResult(content="This agent was deleted.")
+        if record and is_paused(record):
+            # Paused in a terminal or a moment ago; its channel stops shortly.
+            return AgentResult(content="This agent is paused.")
+        if record and over_budget(record):
+            self._count(None, None)
+            return AgentResult(content=budget_message(record))
+        agent = self._for(record)
+        if agent is None:
+            raise RuntimeError("No model is available to answer.")
+        result = None
+        try:
+            result = agent.run(text)
+            return result
+        finally:
+            self._count(agent, result)
+
+    def _count(self, agent: Any, result: Any) -> None:
+        """Add what a message used to the agent's totals. Never raises."""
+        manager = getattr(self._app_state, "agent_manager", None)
+        meter = getattr(agent, "_channel_meter", None)
+        try:
+            if isinstance(meter, SpendMeter):
+                spend = spend_of(result, meter.take())
+                record_spend(manager, self._agent_id, spend)
+            bus = getattr(self._app_state, "bus", None)
+            stop_if_over_budget(manager, bus, self._agent_id)
+        except Exception:
+            logger.warning(
+                "Could not count a message to agent %s", self._agent_id, exc_info=True
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -475,7 +575,7 @@ class _TelegramStarter(_Starter):
             parse_mode=str(config.get("parse_mode") or "Markdown"),
             bus=getattr(self.runtime.app_state, "bus", None),
         )
-        agent = self.runtime.agent_factory(self.runtime.app_state, binding["agent_id"])
+        agent = self.runtime.bound_agent(binding["agent_id"])
         executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix=f"telegram-{binding['id']}"
         )
@@ -578,7 +678,7 @@ class _SendBlueStarter(_Starter):
         if channel.status() == ChannelStatus.ERROR:
             raise FatalStartError("SendBlue channel rejected its credentials.")
         bridge = self.runtime.ensure_bridge()
-        agent = self.runtime.agent_factory(self.runtime.app_state, binding["agent_id"])
+        agent = self.runtime.bound_agent(binding["agent_id"])
         bridge.register_channel("sendblue", channel, agent)
         self.runtime.app_state.sendblue_channel = channel
         logger.info("SendBlue channel connected: %s", config.get("from_number", ""))
@@ -655,7 +755,7 @@ class _IMessageStarter(_Starter):
 
     def start(self, binding: Dict[str, Any]) -> Any:
         config = binding.get("config") or {}
-        agent = self.runtime.agent_factory(self.runtime.app_state, binding["agent_id"])
+        agent = self.runtime.bound_agent(binding["agent_id"])
         if agent is None:
             raise RetryableStartError("No inference engine available yet.")
 
@@ -778,6 +878,7 @@ class ChannelRuntime:
         backoff_cap: float = 300.0,
         settle_seconds: float = 3.0,
         health_interval: float = 15.0,
+        follow_interval: float = 5.0,
         platform: str = sys.platform,
         telegram_probe: Callable[[str], None] = probe_telegram_token,
         telegram_factory: Callable[..., Any] = _default_telegram_factory,
@@ -791,6 +892,7 @@ class ChannelRuntime:
         self.backoff_cap = backoff_cap
         self.settle_seconds = settle_seconds
         self.health_interval = health_interval
+        self.follow_interval = follow_interval
         self.platform = platform
         self.telegram_probe = telegram_probe
         self.telegram_factory = telegram_factory
@@ -804,6 +906,9 @@ class ChannelRuntime:
         self._workers: Dict[str, _Worker] = {}
         self._owners: Dict[str, str] = {}
         self._stopping = False
+        self._stop_event = threading.Event()
+        self._follow_lock = threading.Lock()
+        self._follower: Optional[threading.Thread] = None
         self._restored = False
         self._starters: Dict[str, _Starter] = {
             cls.channel_type: cls(self)
@@ -872,6 +977,11 @@ class ChannelRuntime:
             self.app_state.channel_bridge = bridge
             return bridge
 
+    def bound_agent(self, agent_id: str) -> Optional[BoundAgent]:
+        """The agent that answers a binding, or ``None`` if none can be built."""
+        agent = BoundAgent(self.app_state, agent_id, self.agent_factory)
+        return agent if agent.current() is not None else None
+
     def register_on_bridge(
         self, bridge: Any, channel_type: str, binding_id: str, channel: Any, agent: Any
     ) -> str:
@@ -939,6 +1049,9 @@ class ChannelRuntime:
                 self._stale_slack_cleanup()
             except Exception:
                 logger.debug("Stale Slack daemon cleanup failed", exc_info=True)
+        # Oldest first, so the binding that holds a shared connection is the same
+        # one after every start.
+        bindings.sort(key=lambda binding: binding.get("position", 0))
         for binding in bindings:
             self.start_binding(binding)
         if bindings:
@@ -978,6 +1091,7 @@ class ChannelRuntime:
             if existing is not None and binding_id in self._statuses:
                 return self._statuses[binding_id].to_dict()
             self._statuses[binding_id] = status
+            self._keep_following()
 
             starter = self._starters.get(status.channel_type)
             if starter is None:
@@ -1028,7 +1142,7 @@ class ChannelRuntime:
             key = starter.exclusive_key(config)
             if key is not None:
                 owner = self._owners.get(key)
-                if owner is not None and owner != binding_id and owner in self._workers:
+                if owner is not None and owner != binding_id and self._holds(owner):
                     status.state = STATE_SHARED
                     status.shared_with = owner
                     status.last_error = (
@@ -1037,6 +1151,10 @@ class ChannelRuntime:
                     )
                     return status.to_dict()
                 self._owners[key] = binding_id
+
+            if self._agent_paused(status.agent_id):
+                status.state = STATE_PAUSED
+                return status.to_dict()
 
             worker = _Worker(binding=dict(binding), starter=starter)
             self._workers[binding_id] = worker
@@ -1049,6 +1167,80 @@ class ChannelRuntime:
             )
             worker.thread.start()
             return status.to_dict()
+
+    # -- pausing ------------------------------------------------------------
+
+    def _holds(self, binding_id: str) -> bool:
+        """Whether a binding runs, or is only waiting for its agent to resume."""
+        status = self._statuses.get(binding_id)
+        return binding_id in self._workers or (
+            status is not None and status.state == STATE_PAUSED
+        )
+
+    def _agent_paused(self, agent_id: str) -> bool:
+        record = _bound_agent_record(self.app_state, agent_id)
+        return record is not None and is_paused(record)
+
+    def follow_agents(self) -> None:
+        """Stop the bindings of paused agents and start those of resumed ones.
+
+        Called at once when the dashboard pauses or resumes an agent, and
+        regularly for one changed in a terminal or by a chat command.
+        """
+        with self._follow_lock:
+            with self._lock:
+                agent_ids = {status.agent_id for status in self._statuses.values()}
+            for agent_id in agent_ids:
+                record = _bound_agent_record(self.app_state, agent_id)
+                if record is None or self._stopping:
+                    continue
+                if record.get("status") == "archived":
+                    self.stop_agent(agent_id)
+                else:
+                    self._follow_agent(agent_id, is_paused(record))
+
+    def _follow_agent(self, agent_id: str, paused: bool) -> None:
+        with self._lock:
+            behind = [
+                s.binding_id
+                for s in self._statuses.values()
+                if s.agent_id == agent_id
+                and (
+                    s.binding_id in self._workers if paused else s.state == STATE_PAUSED
+                )
+            ]
+        for binding_id in behind:
+            binding = self._saved_binding(binding_id)
+            if binding is None:
+                continue
+            if paused:
+                logger.info("Agent %s is paused, so its messaging stops", agent_id)
+                self.stop_binding(binding_id, remove_status=False, promote=False)
+            # For a paused agent this keeps the binding's place and says so.
+            self.start_binding(binding)
+
+    def _saved_binding(self, binding_id: str) -> Optional[Dict[str, Any]]:
+        manager = getattr(self.app_state, "agent_manager", None)
+        try:
+            return manager._get_binding(binding_id) if manager else None
+        except Exception:
+            logger.debug("Could not read binding %s", binding_id, exc_info=True)
+            return None
+
+    def _keep_following(self) -> None:
+        """Follow the agents from the first binding on."""
+        if self._follower is None:
+            self._follower = threading.Thread(
+                target=self._follow_loop, daemon=True, name="channel-agents"
+            )
+            self._follower.start()
+
+    def _follow_loop(self) -> None:
+        while not self._stop_event.wait(self.follow_interval):
+            try:
+                self.follow_agents()
+            except Exception:
+                logger.warning("Messaging could not follow the agents", exc_info=True)
 
     def _supervise(self, worker: _Worker) -> None:
         binding = worker.binding
@@ -1203,13 +1395,37 @@ class ChannelRuntime:
             self._promote(successors)
         return worker is not None
 
+    def restart_binding(
+        self, binding: Dict[str, Any], wait: float = 5.0
+    ) -> Dict[str, Any]:
+        """Start a saved binding again and return how that went."""
+        binding_id = str(binding.get("id") or "")
+        # Duplicates keep waiting: this binding takes its place again at once.
+        self.stop_binding(binding_id, promote=False)
+        status = self.start_binding(binding)
+        deadline = time.monotonic() + wait
+        while status["state"] in (STATE_PENDING, STATE_CONNECTING):
+            if time.monotonic() > deadline:
+                break
+            time.sleep(0.05)
+            status = self.status(binding_id) or status
+        return status
+
+    def stop_agent(self, agent_id: str) -> None:
+        """Stop every channel of a deleted agent.
+
+        A channel of another agent that shares the connection takes over.
+        """
+        with self._lock:
+            statuses = [s for s in self._statuses.values() if s.agent_id == agent_id]
+        # Waiting duplicates go first, so none of them takes over.
+        statuses.sort(key=lambda status: status.state != STATE_SHARED)
+        for status in statuses:
+            self.stop_binding(status.binding_id)
+
     def _promote(self, binding_ids: List[str]) -> None:
-        manager = getattr(self.app_state, "agent_manager", None)
         for successor in binding_ids:
-            try:
-                binding = manager._get_binding(successor) if manager else None
-            except Exception:
-                binding = None
+            binding = self._saved_binding(successor)
             with self._lock:
                 self._statuses.pop(successor, None)
             if binding:
@@ -1217,6 +1433,7 @@ class ChannelRuntime:
 
     def shutdown(self) -> None:
         """Stop every supervisor and channel this runtime started."""
+        self._stop_event.set()
         with self._lock:
             self._stopping = True
             binding_ids = list(self._workers)
@@ -1281,6 +1498,7 @@ def install_channel_runtime(app: Any, *, restore: bool = True) -> ChannelRuntime
 
 __all__ = [
     "BindingStatus",
+    "BoundAgent",
     "ChannelRuntime",
     "FatalStartError",
     "RetryableStartError",

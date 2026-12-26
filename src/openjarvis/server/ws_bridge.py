@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
+import time
+from collections import deque
 from typing import Any
 
 from openjarvis.core.events import Event, EventBus, EventType
@@ -30,7 +33,15 @@ _AGENT_EVENTS = {
     EventType.INFERENCE_END,
     # A reminder came due; the desktop buddy shows it in a speech bubble.
     EventType.REMINDER_DUE,
+    # It was set again elsewhere, so the buddy lets it go.
+    EventType.REMINDER_SNOOZED,
+    # Only for a client that asks for it with ``summary=1``.
+    EventType.MORNING_SUMMARY,
 }
+
+# How long a reminder waits for the desktop buddy to connect. The buddy tries
+# every 15 seconds and may start a little after the server.
+_REMINDER_WAIT_SECONDS = 600
 
 
 def create_ws_router(event_bus: EventBus) -> Any:
@@ -38,6 +49,10 @@ def create_ws_router(event_bus: EventBus) -> Any:
     router = APIRouter()
     # Each connected client gets a queue + loop ref for thread-safe event delivery
     clients: dict[WebSocket, tuple[asyncio.Queue, asyncio.AbstractEventLoop]] = {}
+    # Reminders that came due while no client that shows them was connected, as
+    # they do when the server starts after one was missed.
+    waiting: deque[dict[str, Any]] = deque(maxlen=50)
+    lock = threading.Lock()
 
     def _on_event(event: Event) -> None:
         """Forward event to all connected WebSocket client queues (thread-safe)."""
@@ -46,7 +61,22 @@ def create_ws_router(event_bus: EventBus) -> Any:
             "timestamp": event.timestamp,
             "data": event.data or {},
         }
-        for ws, (queue, loop) in list(clients.items()):
+        with lock:
+            connected = list(clients.items())
+            if event.event_type == EventType.REMINDER_DUE and not any(
+                getattr(ws, "_shows_reminders", False) for ws, _ in connected
+            ):
+                waiting.append(payload)
+            elif event.event_type == EventType.REMINDER_SNOOZED:
+                origin = payload["data"].get("origin")
+                held = [w for w in waiting if w["data"].get("origin") != origin]
+                waiting.clear()
+                waiting.extend(held)
+        for ws, (queue, loop) in connected:
+            if event.event_type == EventType.MORNING_SUMMARY and not getattr(
+                ws, "_shows_summary", False
+            ):
+                continue
             agent_filter = getattr(ws, "_agent_filter", None)
             # Tick events carry "agent_id"; tool-call events carry "agent".
             # Match either so a per-agent subscriber actually receives the
@@ -60,6 +90,12 @@ def create_ws_router(event_bus: EventBus) -> Any:
                 loop.call_soon_threadsafe(queue.put_nowait, payload)
             except (RuntimeError, asyncio.QueueFull):
                 pass  # Loop closed or client is slow
+
+    def _summary_can_be_shown() -> bool:
+        with lock:
+            return any(getattr(ws, "_shows_summary", False) for ws in clients)
+
+    router.summary_can_be_shown = _summary_can_be_shown  # type: ignore[attr-defined]
 
     # Subscribe to all agent events
     for event_type in _AGENT_EVENTS:
@@ -81,7 +117,19 @@ def create_ws_router(event_bus: EventBus) -> Any:
         websocket._agent_filter = agent_id  # type: ignore[attr-defined]
         queue: asyncio.Queue = asyncio.Queue(maxsize=100)
         loop = asyncio.get_running_loop()
-        clients[websocket] = (queue, loop)
+        shows_reminders = websocket.query_params.get("reminders") == "1"
+        websocket._shows_reminders = shows_reminders  # type: ignore[attr-defined]
+        websocket._shows_summary = (  # type: ignore[attr-defined]
+            websocket.query_params.get("summary") == "1"
+        )
+        with lock:
+            if shows_reminders:
+                oldest = time.time() - _REMINDER_WAIT_SECONDS
+                for held in waiting:
+                    if held["timestamp"] >= oldest:
+                        queue.put_nowait(held)
+                waiting.clear()
+            clients[websocket] = (queue, loop)
         recv: asyncio.Task | None = None
         payload: asyncio.Task | None = None
         disconnected = False
@@ -107,7 +155,8 @@ def create_ws_router(event_bus: EventBus) -> Any:
         except WebSocketDisconnect:
             disconnected = True
         finally:
-            clients.pop(websocket, None)
+            with lock:
+                clients.pop(websocket, None)
             pending = [task for task in (recv, payload) if task is not None]
             for task in pending:
                 task.cancel()

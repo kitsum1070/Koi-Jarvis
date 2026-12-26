@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 import threading
 import time
@@ -16,9 +17,23 @@ from functools import wraps
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
+from openjarvis.agents.budget import over_budget
 from openjarvis.core.paths import get_config_dir
 
 logger = logging.getLogger(__name__)
+
+# What an agent goes back to when a run or chat ends.
+_AFTER_TICK = "status = CASE was_paused WHEN 1 THEN 'paused' ELSE ? END"
+
+
+def is_paused(agent: Dict[str, Any]) -> bool:
+    """Whether *agent* is paused, also while it answers a chat or is run by hand."""
+    status = agent.get("status")
+    return status == "paused" or (status == "running" and bool(agent.get("was_paused")))
+
+
+# ``position`` orders bindings by when they were made.
+_SELECT_BINDINGS = "SELECT rowid AS position, * FROM channel_bindings"
 
 _CREATE_AGENTS = """\
 CREATE TABLE IF NOT EXISTS managed_agents (
@@ -108,6 +123,22 @@ def _db_locked(func):
     return wrapped
 
 
+_TOOL_LINE = re.compile(r"^- \*\*\w+\(")
+
+
+def _describe_only(prompt: str, offered: Any, chosen: Any) -> str:
+    """Leave out the prompt lines about template tools this agent does not have."""
+    from openjarvis.agents.tool_resolver import configured_tool_names
+
+    missing = configured_tool_names(offered) - configured_tool_names(chosen)
+
+    def keep(line: str) -> bool:
+        named = re.findall(r"\*\*(\w+)\(", line) if _TOOL_LINE.match(line) else []
+        return not named or any(name not in missing for name in named)
+
+    return "\n".join(line for line in prompt.split("\n") if keep(line))
+
+
 class AgentManager:
     """Persistent agent lifecycle manager with SQLite backing."""
 
@@ -145,6 +176,10 @@ class AgentManager:
             "ALTER TABLE managed_agents ADD COLUMN output_tokens INTEGER DEFAULT 0",
             # JSON-encoded array of {tool, arguments, result, success, latency}
             "ALTER TABLE agent_messages ADD COLUMN tool_calls TEXT",
+            # Whether a running agent was paused before, so that it is again after
+            "ALTER TABLE managed_agents ADD COLUMN was_paused INTEGER DEFAULT 0",
+            # What the schedule counts from; see mark_scheduled
+            "ALTER TABLE managed_agents ADD COLUMN scheduled_from REAL",
         ]
         for migration in _MIGRATIONS:
             try:
@@ -179,9 +214,9 @@ class AgentManager:
         indicator. Call this only from a process that owns tick execution.
         """
         cur = self._conn.execute(
-            "UPDATE managed_agents SET status = 'idle', current_activity = '',"
+            f"UPDATE managed_agents SET {_AFTER_TICK}, current_activity = '',"
             " updated_at = ? WHERE status = 'running'",
-            (time.time(),),
+            ("idle", time.time()),
         )
         self._conn.commit()
         if cur.rowcount:
@@ -301,6 +336,18 @@ class AgentManager:
         )
         self._conn.commit()
 
+    @_db_locked
+    def mark_scheduled(self, agent_id: str, moment: float) -> None:
+        """Count the agent's schedule from *moment* on, also after a restart.
+
+        That is when it last ran by its schedule, or when that was set.
+        """
+        self._conn.execute(
+            "UPDATE managed_agents SET scheduled_from = ? WHERE id = ?",
+            (moment, agent_id),
+        )
+        self._conn.commit()
+
     # ── Tick concurrency guard ────────────────────────────────────
 
     @_db_locked
@@ -331,6 +378,8 @@ class AgentManager:
             )
             cursor = self._conn.execute(
                 "UPDATE managed_agents SET status = 'running', "
+                "was_paused = CASE status WHEN 'paused' THEN 1 "
+                "WHEN 'running' THEN was_paused ELSE 0 END, "
                 "updated_at = ? WHERE id = ? AND "
                 "(status != 'running' OR updated_at <= ?)",
                 (now, agent_id, stale_before),
@@ -360,14 +409,34 @@ class AgentManager:
                     raise ValueError(f"Agent {agent_id} is already executing a tick")
 
     @_db_locked
-    def end_tick(self, agent_id: str) -> None:
+    def end_tick(self, agent_id: str, status: str = "idle") -> None:
+        """End a run or chat, leaving the agent in *status*.
+
+        A paused agent goes back to paused. One paused or deleted in the
+        meantime is no longer ``running`` and stays as it is.
+        """
         self._conn.execute(
-            "UPDATE managed_agents SET status = 'idle', "
+            f"UPDATE managed_agents SET {_AFTER_TICK}, "
             "current_activity = '', updated_at = ? "
             "WHERE id = ? AND status = 'running'",
+            (status, time.time(), agent_id),
+        )
+        self._conn.commit()
+
+    @_db_locked
+    def stop_if_over_budget(self, agent_id: str) -> bool:
+        """Mark an agent that used up its budget; return whether that is new."""
+        agent = self.get_agent(agent_id)
+        if agent is None or not over_budget(agent):
+            return False
+        cursor = self._conn.execute(
+            "UPDATE managed_agents SET status = 'budget_exceeded', updated_at = ? "
+            "WHERE id = ? AND status IN "
+            "('idle', 'error', 'needs_attention', 'stalled')",
             (time.time(), agent_id),
         )
         self._conn.commit()
+        return bool(cursor.rowcount)
 
     # ── Checkpoints ───────────────────────────────────────────────
 
@@ -547,7 +616,7 @@ class AgentManager:
     @_db_locked
     def list_channel_bindings(self, agent_id: str) -> List[Dict[str, Any]]:
         rows = self._conn.execute(
-            "SELECT * FROM channel_bindings WHERE agent_id = ?", (agent_id,)
+            f"{_SELECT_BINDINGS} WHERE agent_id = ?", (agent_id,)
         ).fetchall()
         return [self._row_to_binding(r) for r in rows]
 
@@ -559,7 +628,7 @@ class AgentManager:
     @_db_locked
     def _get_binding(self, binding_id: str) -> Optional[Dict[str, Any]]:
         row = self._conn.execute(
-            "SELECT * FROM channel_bindings WHERE id = ?", (binding_id,)
+            f"{_SELECT_BINDINGS} WHERE id = ?", (binding_id,)
         ).fetchone()
         return self._row_to_binding(row) if row else None
 
@@ -569,7 +638,7 @@ class AgentManager:
     ) -> Optional[Dict[str, Any]]:
         """Find a dedicated binding for a specific channel."""
         rows = self._conn.execute(
-            "SELECT * FROM channel_bindings WHERE channel_type = ?",
+            f"{_SELECT_BINDINGS} WHERE channel_type = ?",
             (channel_type,),
         ).fetchall()
         for row in rows:
@@ -619,11 +688,12 @@ class AgentManager:
 
         return templates
 
-    def create_from_template(
-        self, template_id: str, name: str, overrides: Optional[Dict[str, Any]] = None
-    ) -> Dict[str, Any]:
-        """Create an agent from a template with optional overrides."""
-        templates = self.list_templates()
+    @classmethod
+    def template_config(
+        cls, template_id: str, overrides: Optional[Dict[str, Any]] = None
+    ) -> tuple[str, Dict[str, Any]]:
+        """The agent type and config a template gives with *overrides* applied."""
+        templates = cls.list_templates()
         tpl = next((t for t in templates if t.get("id") == template_id), None)
         if not tpl:
             raise ValueError(f"Template not found: {template_id}")
@@ -636,11 +706,21 @@ class AgentManager:
         # Expand system_prompt_template with instruction
         prompt_tpl = config.pop("system_prompt_template", "")
         if prompt_tpl:
+            prompt_tpl = _describe_only(
+                prompt_tpl, tpl.get("tools"), config.get("tools")
+            )
             instruction = config.get("instruction", "")
             config["system_prompt"] = prompt_tpl.format(
                 instruction=instruction or "(No specific instruction provided)",
             )
 
+        return agent_type, config
+
+    def create_from_template(
+        self, template_id: str, name: str, overrides: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """Create an agent from a template with optional overrides."""
+        agent_type, config = self.template_config(template_id, overrides)
         return self.create_agent(name=name, agent_type=agent_type, config=config)
 
     # ── Message queue ─────────────────────────────────────────────
@@ -838,11 +918,13 @@ class AgentManager:
             "total_cost": row["total_cost"] or 0.0,
             "total_runs": row["total_runs"] or 0,
             "last_run_at": row["last_run_at"],
+            "scheduled_from": row["scheduled_from"],
             "last_activity_at": row["last_activity_at"],
             "stall_retries": row["stall_retries"] or 0,
             "current_activity": row["current_activity"] or "",
             "input_tokens": row["input_tokens"] or 0,
             "output_tokens": row["output_tokens"] or 0,
+            "was_paused": bool(row["was_paused"]),
         }
 
     @staticmethod
@@ -869,4 +951,5 @@ class AgentManager:
             "config": json.loads(config_raw) if config_raw else {},
             "session_id": row["session_id"] or "",
             "routing_mode": row["routing_mode"] or "auto",
+            "position": row["position"],
         }

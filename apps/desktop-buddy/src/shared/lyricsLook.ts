@@ -16,7 +16,7 @@ export type LyricsHighlight = 'auto' | 'cyan' | 'pink' | 'gold';
 export type LyricsBreaks = 'melody' | 'dots' | 'none';
 export type LyricsFill = 'words' | 'smooth';
 export type LinkService = 'auto' | 'ytmusic' | 'spotify' | 'apple' | 'youtube';
-export type LyricsScreen = 'her' | 'main';
+export type LyricsScreen = 'her' | 'main' | 'monitor';
 /** The designs that show more than one line, each with its own count. */
 export type MultiLineDesign = Exclude<LyricsDesign, 'island'>;
 
@@ -56,8 +56,10 @@ export interface LyricsLook {
   linkService: LinkService;
   /** The card opens when the pointer rests on the song's picture, not on a click. */
   cardOnHover: boolean;
-  /** Which screen lyrics placed on the screen use: hers or the main one. */
+  /** Which screen lyrics placed on the screen use: hers, the main one or `monitor`. */
   screen: LyricsScreen;
+  /** The monitor picked by hand, kept while it is unplugged; see shared/screens.ts. */
+  monitor: { id: number; name: string } | null;
 }
 
 export const LINE_RANGE: Record<MultiLineDesign, [number, number]> = {
@@ -92,6 +94,7 @@ export const DEFAULT_LOOK: LyricsLook = {
   linkService: 'auto',
   cardOnHover: false,
   screen: 'her',
+  monitor: null,
 };
 
 const DESIGNS: readonly LyricsDesign[] = ['island', 'captions', 'stack', 'bubble', 'columns'];
@@ -103,7 +106,7 @@ const HIGHLIGHTS: readonly LyricsHighlight[] = ['auto', 'cyan', 'pink', 'gold'];
 const BREAKS: readonly LyricsBreaks[] = ['melody', 'dots', 'none'];
 const FILLS: readonly LyricsFill[] = ['words', 'smooth'];
 const SERVICES: readonly LinkService[] = ['auto', 'ytmusic', 'spotify', 'apple', 'youtube'];
-const SCREENS: readonly LyricsScreen[] = ['her', 'main'];
+const SCREENS: readonly LyricsScreen[] = ['her', 'main', 'monitor'];
 
 type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json =>
@@ -122,6 +125,10 @@ export function cleanLook(saved: unknown): LyricsLook {
   const d = DEFAULT_LOOK;
   const lines = isObject(v['lines']) ? v['lines'] : {};
   const card = isObject(v['card']) ? v['card'] : {};
+  const { id, name } = isObject(v['monitor']) ? v['monitor'] : {};
+  const monitor =
+    Number.isFinite(id) && typeof name === 'string' ? { id: id as number, name } : null;
+  const screen = oneOf(v['screen'], SCREENS, d.screen);
   return {
     design: oneOf(v['design'], DESIGNS, d.design),
     islandPlace: oneOf(v['islandPlace'], ISLAND_PLACES, d.islandPlace),
@@ -153,7 +160,8 @@ export function cleanLook(saved: unknown): LyricsLook {
     links: bool(v['links'], d.links),
     linkService: oneOf(v['linkService'], SERVICES, d.linkService),
     cardOnHover: bool(v['cardOnHover'], d.cardOnHover),
-    screen: oneOf(v['screen'], SCREENS, d.screen),
+    screen: screen === 'monitor' && !monitor ? d.screen : screen,
+    monitor,
   };
 }
 

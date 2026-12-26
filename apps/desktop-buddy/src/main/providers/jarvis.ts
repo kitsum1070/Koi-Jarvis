@@ -41,7 +41,7 @@ export class JarvisProvider implements Provider {
         { role: 'system' as const, content: request.system },
         ...request.messages.filter((m) => m.content.trim() !== ''),
       ];
-      return await this.client.chat(messages, this.model, onEvent);
+      return await this.client.chat(messages, this.model, onEvent, request.signal, request.onText);
     } finally {
       stopWatching();
     }
@@ -55,7 +55,7 @@ export class JarvisProvider implements Provider {
         .filter((m) => m.role === 'user' || m.role === 'assistant')
         .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content })),
     ];
-    const text = await this.client.chat(messages, this.model);
+    const text = await this.client.chat(messages, this.model, undefined, request.signal);
     return { text, toolCalls: [] };
   }
 

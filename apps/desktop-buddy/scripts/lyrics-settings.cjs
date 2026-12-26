@@ -10,7 +10,7 @@
  * Uses scripts/mock-jarvis.cjs, a throwaway profile and muted sound. Set AXE to
  * the path of axe.min.js (axe-core) to run the accessibility check.
  */
-const { _electron: electron } = require('playwright');
+const { electron } = require('./hidden.cjs');
 const { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } = require('node:fs');
 const { join } = require('node:path');
 const { tmpdir } = require('node:os');
@@ -75,10 +75,9 @@ async function main() {
       settings = app.windows().find((w) => w.url().endsWith('#settings'));
       if (!settings) await her.waitForTimeout(100);
     }
-    await settings.waitForSelector('.ls');
+    await settings.locator('.settings-nav button', { hasText: 'Lyrics' }).click();
+    await settings.waitForSelector('.ls-tile');
     await settings.waitForTimeout(500);
-    const section = settings.locator('.ls');
-    await section.scrollIntoViewIfNeeded();
     await settings.screenshot({ path: join(tmpdir(), 'lyrics-settings-top.png') });
 
     // The default: the island at the top of the screen.
@@ -94,19 +93,19 @@ async function main() {
         (await her.locator('.ly-her .ly-surface').count()) === 1,
         `${name}: nothing beside her`,
       );
-      const lines = settings.locator('fieldset', { hasText: 'Lines' });
+      const lines = settings.getByRole('group', { name: 'Lines', exact: true });
       check((await lines.count()) === 1, `${name}: no lines choice`);
     }
     await tile('Captions').click();
     await settings.waitForTimeout(900);
     check(!!lyricsWindow(), 'captions: no lyrics window');
     check(
-      await settings.locator('legend', { hasText: 'Sung words fill' }).isVisible(),
+      await settings.locator('legend', { hasText: 'Words light up' }).isVisible(),
       'captions: no fill choice',
     );
     await tile('Island').click();
     await settings.waitForTimeout(500);
-    await settings.locator('.ls-seg label', { hasText: 'Beside her' }).click();
+    await settings.locator('.ls-seg label', { hasText: 'Beside Koi' }).click();
     await settings.waitForTimeout(700);
     check(!lyricsWindow(), 'island beside her: lyrics window stayed open');
     check(
@@ -168,14 +167,16 @@ async function main() {
     // More options open, and the whole section scrolls into view for a full screenshot.
     await settings.locator('.ls-more > summary').click();
     await settings.waitForTimeout(200);
-    await settings.evaluate(() => document.querySelector('.settings').scrollTo(0, 0));
+    await settings.evaluate(() => document.querySelector('.settings-content').scrollTo(0, 0));
     const shots = await settings.evaluate(() => {
-      const panel = document.querySelector('.settings');
-      const ls = document.querySelector('.ls').closest('section');
-      return { top: ls.offsetTop, height: ls.offsetHeight, view: panel.clientHeight };
+      const panel = document.querySelector('.settings-content');
+      return { top: 0, height: panel.scrollHeight, view: panel.clientHeight };
     });
     for (let y = shots.top, i = 0; y < shots.top + shots.height; y += shots.view - 40, i++) {
-      await settings.evaluate((top) => document.querySelector('.settings').scrollTo(0, top), y);
+      await settings.evaluate(
+        (top) => document.querySelector('.settings-content').scrollTo(0, top),
+        y,
+      );
       await settings.waitForTimeout(150);
       await settings.screenshot({ path: join(tmpdir(), `lyrics-settings-part${i}.png`) });
     }
@@ -187,8 +188,8 @@ async function main() {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(patch),
       });
-    const previewButton = settings.locator('.ls-preview button');
-    const hint = () => settings.locator('.ls-preview [role=status]').textContent();
+    const previewButton = settings.locator('button.ls-preview');
+    const hint = () => settings.locator('.ls-bar span[role=status]').textContent();
     const shown = () =>
       (lyricsWindow() ?? her).evaluate(
         () => document.querySelector('.ly-surface')?.textContent ?? '',

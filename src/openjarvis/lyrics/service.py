@@ -27,15 +27,16 @@ import logging
 import queue
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 from openjarvis.lyrics import lrc
-from openjarvis.lyrics.match import Candidate, SongQuery, accept_and_rank, gate
+from openjarvis.lyrics.choose import SAME_WORDS, UNSURE, alike, choose, grams
+from openjarvis.lyrics.finder import LyricsFinder, usual_performers
+from openjarvis.lyrics.language import language_of
+from openjarvis.lyrics.match import GUESSED_REASONS, Candidate, SongQuery, gate
 from openjarvis.lyrics.normalise import (
-    has_han,
-    other_script,
     script_lang,
     to_simplified,
     to_traditional,
@@ -65,11 +66,12 @@ HEARTBEAT_S = 15.0
 ANCHOR_TOLERANCE_S = 0.25
 IDLE_STOP_S = 30.0
 PAST_END_S = 5.0
-MAX_REQUESTS_PER_SONG = 3
 #: Corrections bigger than this, three times the same way within two minutes, mean the
 #: player's speed is not reported: the strip is hidden for that song.
 DRIFT_S = 1.0
 DRIFT_WINDOW_S = 120.0
+#: Two copies of the lyrics this close in time look the same on screen.
+SAME_TIME_MS = 300
 #: An offline lookup for the song still playing is tried again this long after
 #: LRCLIB's pause (1, 5, then 30 minutes; 10 after a 429) ends.
 RETRY_MARGIN_S = 1.0
@@ -126,6 +128,8 @@ class LyricsState:
     file_offset_ms: int = 0
     song_offset_ms: int = 0
     hidden: bool = False
+    #: "romanised", or "other_recording" when only the words fit this song.
+    note: str = ""
 
 
 @dataclass
@@ -135,6 +139,8 @@ class _Job:
     song_key: str
     duration_ms: Optional[int]
     attempt: int = 0
+    #: Ask the sites again, whatever is saved.
+    fresh: bool = False
 
 
 class LyricsService:
@@ -174,6 +180,12 @@ class LyricsService:
             if ytmusic is not None
             else (_youtube_music() if "ytmusic" in providers else None)
         )
+        self.finder = LyricsFinder(
+            self.lrclib,
+            self.ytmusic,
+            known_names=lambda artist: self.store.artist_names(artist),
+            remember_names=lambda a, names: self.store.save_artist_names(a, names),
+        )
         self._reader_factory = reader_factory or (lambda cb: NowPlayingReader(cb))
         self._site_of = site_of
         self._clock = clock
@@ -193,6 +205,8 @@ class LyricsService:
         self._query: Optional[SongQuery] = None
         self._song_key = ""
         self._lyrics = LyricsState()
+        #: Why the playing song was not looked up ("" when it was).
+        self._skipped = ""
         self._leaving = False
         # Playback
         self._anchor = Anchor()
@@ -482,6 +496,7 @@ class LyricsService:
         }
         match = self.store.match(song.key)
         reason = None
+        self._skipped = ""
         if session.position is None and session.duration is None:
             status = "no_timing"
         else:
@@ -493,6 +508,9 @@ class LyricsService:
                 site=site,
                 clean=query.clean,
             )
+            if reason in GUESSED_REASONS and match and match.lyrics_id:
+                reason = None  # the user asked for its lyrics before
+            self._skipped = reason or ""
             status = "not_song" if reason else "loading"
         if reason:
             logger.debug("Lyrics: not looked up (%s)", reason)
@@ -509,7 +527,7 @@ class LyricsService:
         else:
             self._lookup_done.set()
 
-    def _relookup(self) -> None:
+    def _relookup(self, *, fresh: bool = False) -> None:
         if self._query is None or not self._song_key:
             return
         self._seq += 1
@@ -522,7 +540,9 @@ class LyricsService:
         duration_ms = self._track["durationMs"] if self._track else None
         self._lookup_done.clear()
         self._ensure_worker()
-        self._jobs.put(_Job(self._seq, self._query, self._song_key, duration_ms))
+        self._jobs.put(
+            _Job(self._seq, self._query, self._song_key, duration_ms, fresh=fresh)
+        )
 
     def _update_playback(self, state: ReaderState, *, force: bool) -> None:
         s = self._session
@@ -626,7 +646,7 @@ class LyricsService:
             return
         if self._retry_timer is not None:
             self._retry_timer.cancel()
-        retry = _Job(job.seq, job.query, job.song_key, job.duration_ms, job.attempt + 1)
+        retry = replace(job, attempt=job.attempt + 1)
         paused_until = min(p.paused_until for p in sites)
         wait = max(0.0, paused_until - time.time()) + RETRY_MARGIN_S
         self._retry_timer = threading.Timer(wait, self._retry, args=(retry,))
@@ -651,9 +671,7 @@ class LyricsService:
         local: list[Candidate] = []
         if self.local is not None:
             try:
-                local = accept_and_rank(
-                    query, self.local.lookup(query.title, query.artist)
-                )
+                local = choose(query, self.local.lookup(query)).ranked
             except Exception:  # noqa: BLE001
                 logger.debug("Local lyrics lookup failed", exc_info=True)
         if local:
@@ -676,134 +694,90 @@ class LyricsService:
                 ]
                 store.save_candidates(key, online, [_lang_of(c) for c in online])
                 stored = store.candidates(key)
-        if stored:
-            return self._choose(key, stored, job.duration_ms)
-        if match and match.status in ("none",) and not match.expired(now):
-            return LyricsState(status="none")
+        if not job.fresh:
+            known_words = any(s.candidate.note != UNSURE for s in stored)
+            if known_words or (match and match.chosen):
+                return self._choose(key, stored, job.duration_ms)
+            if match and match.status == "none" and not match.expired(now):
+                return LyricsState(status="none")
         if not self.store.settings()["online"]:
             return LyricsState(status="lookup_off")
         if self.lrclib is None and self.ytmusic is None:
             return LyricsState(status="none")
-        offline = False
-        accepted: list[Candidate] = []
-        if self.lrclib is not None:
-            try:
-                accepted = accept_and_rank(query, self._online(query))
-            except (LookupOffline, LookupPaused):
-                offline = True
-        if self.ytmusic is not None and not any(
-            c.synced or c.lyricsfile or c.instrumental for c in accepted
-        ):
-            try:
-                accepted = accept_and_rank(query, accepted + self.ytmusic.lookup(query))
-            except (LookupOffline, LookupPaused):
-                offline = True
-            except Exception:  # noqa: BLE001 - LRCLIB's answer still counts
-                logger.debug("YouTube Music lookup failed", exc_info=True)
-        if not accepted and offline:
-            return LyricsState(status="offline")
-        if not accepted:
+        found = self.finder.find(query)
+        self.requests_last_song = found.requests
+        if job.fresh:
+            if found.offline and stored:  # nothing better to put in their place
+                return self._choose(key, stored, job.duration_ms)
+            store.forget_lyrics(key)
+        cands = local + found.ranked + found.others
+        store.save_candidates(key, cands, [_lang_of(c) for c in cands])
+        if not local and not found.ranked:
+            if found.offline:
+                return LyricsState(status="offline")
+            if "instrumental" in query.names.variants:
+                return LyricsState(status="instrumental")
             store.set_match(key, None, "none")
             return LyricsState(status="none")
-        store.save_candidates(key, accepted, [_lang_of(c) for c in accepted])
         return self._choose(key, store.candidates(key), job.duration_ms)
-
-    def _online(self, query: SongQuery) -> list[Candidate]:
-        """At most three requests: get, search, then other Chinese script or title."""
-        assert self.lrclib is not None
-        cands: list[Candidate] = []
-        requests = 0
-        artist = "" if query.artist_from_uploader else query.artist
-        first_artist = (query.artists[0] if query.artists else artist) if artist else ""
-
-        def done() -> bool:
-            return bool(accept_and_rank(query, cands))
-
-        try:
-            if artist:
-                requests += 1
-                got = self.lrclib.get(query.title, artist, query.duration, query.album)
-                if got is not None:
-                    cands.append(got)
-                    if done():
-                        return cands
-            requests += 1
-            cands.extend(self.lrclib.search(query.title, first_artist))
-            if done() or requests >= MAX_REQUESTS_PER_SONG:
-                return cands
-            text = query.title + first_artist
-            if has_han(text):
-                alt_title = other_script(query.title) or query.title
-                alt_artist = (
-                    (other_script(first_artist) or first_artist) if first_artist else ""
-                )
-                if (alt_title, alt_artist) != (query.title, first_artist):
-                    requests += 1
-                    cands.extend(self.lrclib.search(alt_title, alt_artist))
-                    return cands
-            if first_artist:
-                requests += 1
-                cands.extend(self.lrclib.search(query.title, ""))
-            return cands
-        finally:
-            self.requests_last_song = requests
 
     def _choose(
         self, key: str, stored: list[StoredLyrics], duration_ms: Optional[int]
     ) -> LyricsState:
         match = self.store.match(key)
         rejected = set(match.rejected_ids) if match else set()
-        usable = [s for s in stored if s.ref not in rejected]
+        usable = [
+            s for s in stored if s.ref not in rejected and s.candidate.note != UNSURE
+        ]
+        # Picked by hand, so there is nothing left to warn about.
+        picked = [
+            replace(s, candidate=replace(s.candidate, note=""))
+            for s in stored
+            if match and s.ref == match.chosen
+        ]
+        chosen = {s.ref for s in picked}
+        usable = picked + [s for s in usable if s.ref not in chosen]
         if not usable:
             self.store.set_match(key, None, "none")
             return LyricsState(status="none")
         for s in usable:
-            c = s.candidate
-            if not (c.synced or c.lyricsfile):
-                continue
-            parsed = None
-            if c.lyricsfile:
-                parsed = lrc.parse_lyricsfile(c.lyricsfile, duration_ms=duration_ms)
-            if (parsed is None or not parsed.lines) and c.synced:
-                try:
-                    parsed = lrc.parse_lrc(c.synced, duration_ms=duration_ms)
-                except lrc.LyricsTooLarge:
-                    parsed = None
-            if parsed is None or not parsed.lines:
-                continue
-            self.store.set_match(key, s.id, "synced")
-            plain = c.plain or lrc.plain_text(parsed)
+            state = self._state_of(s, duration_ms)
+            if state is not None:
+                self.store.set_match(key, s.id, state.status)
+                return state
+        self.store.set_match(key, None, "none")
+        return LyricsState(status="none")
+
+    @staticmethod
+    def _state_of(s: StoredLyrics, duration_ms: Optional[int]) -> Optional[LyricsState]:
+        """One set of lyrics ready to show, or None when nothing in it can be."""
+        c = s.candidate
+        parsed = None
+        if c.lyricsfile:
+            parsed = lrc.parse_lyricsfile(c.lyricsfile, duration_ms=duration_ms)
+        if (parsed is None or not parsed.lines) and c.synced:
+            try:
+                parsed = lrc.parse_lrc(c.synced, duration_ms=duration_ms)
+            except lrc.LyricsTooLarge:
+                parsed = None
+        common = {"provider": c.provider, "lyrics_ref": s.ref, "note": c.note}
+        if parsed is not None and parsed.lines:
+            plain = lrc.own_words(c.plain) if c.plain else lrc.plain_text(parsed)
             return LyricsState(
                 status="synced",
                 lines=parsed.lines,
                 plain=plain,
                 lang=s.lang or script_lang(plain),
-                provider=c.provider,
-                lyrics_ref=s.ref,
                 file_offset_ms=parsed.offset_ms,
+                **common,
             )
-        first = usable[0]
-        if first.candidate.instrumental and not (
-            first.candidate.plain or first.candidate.synced
-        ):
-            self.store.set_match(key, first.id, "instrumental")
+        if c.plain:
             return LyricsState(
-                status="instrumental",
-                provider=first.candidate.provider,
-                lyrics_ref=first.ref,
+                status="plain", plain=lrc.own_words(c.plain), lang=s.lang, **common
             )
-        for s in usable:
-            if s.candidate.plain:
-                self.store.set_match(key, s.id, "plain")
-                return LyricsState(
-                    status="plain",
-                    plain=lrc.plain_text(s.candidate.plain),
-                    lang=s.lang,
-                    provider=s.candidate.provider,
-                    lyrics_ref=s.ref,
-                )
-        self.store.set_match(key, None, "none")
-        return LyricsState(status="none")
+        if c.instrumental:
+            return LyricsState(status="instrumental", **common)
+        return None
 
     # ------------------------------------------------------------------
     # Messages
@@ -841,9 +815,11 @@ class LyricsService:
             "provider": self._lyrics.provider,
             "hasPlain": bool(self._lyrics.plain),
             "hidden": self._lyrics.hidden,
+            "note": self._lyrics.note,
+            "choices": self.choices(),
         }
 
-    def _chinese(self) -> tuple[str, Callable[[str], str]]:
+    def _chinese(self, lang: Optional[str] = None) -> tuple[str, Callable[[str], str]]:
         """The lyrics' ``lang`` as shown, and how to show a line of them.
 
         Chinese lyrics are converted to the reader's script when they chose
@@ -851,7 +827,7 @@ class LyricsService:
         Simplified) lyrics included; Japanese and everything else stay as
         written.
         """
-        lang = self._lyrics.lang or ""
+        lang = (self._lyrics.lang if lang is None else lang) or ""
         want = self.store.settings().get("chinese", "as_found")
         chinese = lang.startswith("zh") or lang == "yue"
         if want == "traditional" and chinese:
@@ -939,22 +915,134 @@ class LyricsService:
             return self.snapshot()
 
     def wrong(self) -> dict[str, Any]:
-        """Rejects the lyrics shown now; the next accepted candidate shows, if any."""
+        """Rejects the lyrics shown now; the next best show, if there are any.
+
+        Copies with the same words at the same times go too. One with the same
+        words at other times stays, as the timing may be what was wrong.
+        """
         with self._lock:
             if not self._song_key:
                 raise LookupError("Nothing is playing.")
             if not self._lyrics.lyrics_ref:
                 raise LookupError("No lyrics are showing for this song.")
-            self.store.reject(self._song_key, self._lyrics.lyrics_ref)
             stored = self.store.candidates(self._song_key)
-            duration_ms = self._track["durationMs"] if self._track else None
-            result = self._choose(self._song_key, stored, duration_ms)
-            match = self.store.match(self._song_key)
-            result.song_offset_ms = match.offset_ms if match else 0
-            result.hidden = bool(match and match.hidden)
-            self._lyrics = result
-            self._broadcast(self._lyrics_msg())
+            shown = self._lyrics
+            for s in stored:
+                if s.ref == shown.lyrics_ref or (
+                    s.candidate.note != UNSURE and _same_lyrics(shown, s)
+                ):
+                    self.store.reject(self._song_key, s.ref)
+            self._show(stored)
             return self.snapshot()
+
+    def choices(self) -> list[dict[str, Any]]:
+        """All lyrics found for the playing song, for choosing by hand."""
+        with self._lock:
+            if not self._song_key or self._lyrics.status in ("idle", "loading"):
+                return []
+            shown = self._lyrics.lyrics_ref
+            out = []
+            for s in self.store.candidates(self._song_key):
+                c = s.candidate
+                out.append(
+                    {
+                        "ref": s.ref,
+                        "title": c.title,
+                        "artist": c.artist,
+                        "durationMs": int(c.duration * 1000) if c.duration else None,
+                        "lang": language_of(
+                            lrc.own_words(c.plain or c.synced or "")
+                        ).code,
+                        "timed": bool(c.synced or c.lyricsfile),
+                        "note": c.note,
+                        "shown": s.ref == shown,
+                    }
+                )
+            return out
+
+    def choose(self, ref: str) -> dict[str, Any]:
+        """Shows lyrics picked from ``choices``, now and whenever this song plays."""
+        with self._lock:
+            if not self._song_key:
+                raise LookupError("Nothing is playing.")
+            stored = self.store.candidates(self._song_key)
+            if ref not in {s.ref for s in stored}:
+                raise LookupError("Those lyrics are not among the ones found.")
+            self.store.choose(self._song_key, ref)
+            self._show(stored)
+            return self.snapshot()
+
+    def look_again(self) -> dict[str, Any]:
+        """Asks the sites once more, and forgets what was rejected or picked.
+
+        Also for a video that does not look like a song: the user says it is.
+        """
+        with self._lock:
+            if not self._song_key:
+                raise LookupError("Nothing is playing.")
+            if self._skipped and self._skipped not in GUESSED_REASONS:
+                raise LookupError("This does not look like a song.")
+            if not self.store.settings()["online"]:
+                raise LookupError("Finding lyrics online is switched off.")
+            self._relookup(fresh=True)
+            return self.snapshot()
+
+    def lookup(self, title: str, artist: str = "") -> dict[str, Any]:
+        """The words of any song by name, playing or not (nothing is saved).
+
+        ``status`` is "found", "none", "ambiguous" (with the ``performers`` who
+        have a song of that title), "lookup_off" or "offline".
+        """
+        if not self.enabled or not self.store.settings()["online"]:
+            return {"status": "lookup_off"}
+        if not artist and " by " in title.lower():
+            # "Yellow by Coldplay", unless the title itself says so: "Stand by Me".
+            at = title.lower().rindex(" by ")
+            split = self.lookup(title[:at], title[at + 4 :])
+            if split["status"] in ("found", "instrumental", "offline"):
+                return split
+        query = SongQuery.from_player(title, artist, None)
+        found = self.finder.find(query)
+        performers: list[str] = []
+        if not found.ranked and not query.performers:
+            performers = usual_performers(query, found.seen)
+            performers = performers or self.finder.performers(title)
+            if len(performers) == 1:
+                query = SongQuery.from_player(title, performers[0], None)
+                found = self.finder.find(query)
+        if not found.ranked:
+            if found.offline:
+                return {"status": "offline"}
+            if performers:
+                return {"status": "ambiguous", "performers": performers[:6]}
+            return {"status": "none"}
+        best = found.ranked[0]
+        text = lrc.own_words(best.plain or best.synced or "")
+        if not text:
+            return {
+                "status": "instrumental",
+                "title": best.title,
+                "artist": best.artist,
+            }
+        lang = _lang_of(best)
+        return {
+            "status": "found",
+            "title": best.title,
+            "artist": best.artist,
+            "text": self._chinese(lang)[1](text),
+            "note": best.note if best.note == "romanised" else "",
+            "provider": best.provider,
+        }
+
+    def _show(self, stored: list[StoredLyrics]) -> None:
+        """Puts up the best of ``stored`` for the playing song (lock held)."""
+        duration_ms = self._track["durationMs"] if self._track else None
+        result = self._choose(self._song_key, stored, duration_ms)
+        match = self.store.match(self._song_key)
+        result.song_offset_ms = match.offset_ms if match else 0
+        result.hidden = bool(match and match.hidden)
+        self._lyrics = result
+        self._broadcast(self._lyrics_msg())
 
     def clear_cache(self) -> None:
         with self._lock:
@@ -1008,7 +1096,12 @@ class LyricsService:
             track = dict(self._track) if self._track else None
             text = self._lyrics.plain or "\n".join(ln.text for ln in self._lyrics.lines)
             text = self._chinese()[1](text)
-            return {"track": track, "status": self._lyrics.status, "text": text}
+            return {
+                "track": track,
+                "status": self._lyrics.status,
+                "note": self._lyrics.note,
+                "text": text,
+            }
 
     def read_now(self, timeout: float = 6.0) -> None:
         """Makes sure the playing song and its lyrics are known (for the chat tool)."""
@@ -1036,6 +1129,19 @@ class LyricsService:
             self._transient_until = self._clock()
         # Stops 30 s from now unless the buddy wants lyrics too.
         self._update_reader()
+
+
+def _same_lyrics(shown: LyricsState, other: StoredLyrics) -> bool:
+    """The same words, starting and ending at the same moments."""
+    state = LyricsService._state_of(other, None)
+    if state is None or alike(grams(shown.plain), grams(state.plain)) < SAME_WORDS:
+        return False
+    if not state.lines or not shown.lines:
+        return not state.lines
+    return all(
+        abs(shown.lines[i].start_ms - state.lines[i].start_ms) < SAME_TIME_MS
+        for i in (0, -1)
+    )
 
 
 def _youtube_music() -> Optional[YoutubeMusic]:

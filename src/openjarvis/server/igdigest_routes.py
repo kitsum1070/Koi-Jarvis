@@ -6,7 +6,7 @@ Covered by the server's API-key middleware like every other ``/v1`` route.
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
@@ -27,6 +27,22 @@ class WatchedBody(BaseModel):
 
 class RatingBody(BaseModel):
     rating: Optional[str] = None
+
+
+class StarBody(BaseModel):
+    starred: bool = True
+
+
+class TopicBody(BaseModel):
+    """One change to the topics: the topic's key, and a name or an order."""
+
+    key: str = ""
+    name: str = ""
+    keys: List[str] = []
+
+
+class PrefsBody(BaseModel):
+    prefs: Dict[str, Any]
 
 
 class LabelsBody(BaseModel):
@@ -119,6 +135,56 @@ def create_igdigest_router(
             )
         return _found(store().rate(_check_id(reel_id), body.rating))
 
+    @router.post("/reels/{reel_id}/star")
+    async def star(reel_id: str, body: StarBody):
+        return _found(store().star(_check_id(reel_id), body.starred))
+
+    def _topics(change: Callable[[CollectionStore], Dict[str, Any]]) -> Dict[str, Any]:
+        try:
+            return change(store())
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # Topics change one step at a time, each applied to the list as it is now,
+    # so two open windows cannot overwrite each other's topics.
+    @router.get("/topics")
+    async def get_topics():
+        return store().topic_state()
+
+    @router.post("/topics/add")
+    async def add_topic(body: TopicBody):
+        return _topics(lambda s: s.add_topic(body.name))
+
+    @router.post("/topics/rename")
+    async def rename_topic(body: TopicBody):
+        return _topics(lambda s: s.rename_topic(body.key, body.name))
+
+    @router.post("/topics/order")
+    async def order_topics(body: TopicBody):
+        return _topics(lambda s: s.order_topics(body.keys))
+
+    @router.post("/topics/remove")
+    async def remove_topic(body: TopicBody):
+        return _topics(lambda s: s.remove_topic(body.key))
+
+    @router.post("/topics/restore")
+    async def restore_topic(body: TopicBody):
+        return _topics(lambda s: s.restore_topic(body.key))
+
+    @router.get("/prefs")
+    async def get_prefs():
+        return {"prefs": store().prefs()}
+
+    @router.patch("/prefs")
+    async def patch_prefs(body: PrefsBody):
+        """Set the settings given and keep the rest."""
+        try:
+            return {"prefs": store().change_prefs(body.prefs)}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @router.post("/reels/{reel_id}/labels")
     async def relabel(reel_id: str, body: LabelsBody):
         try:
@@ -186,6 +252,7 @@ def create_igdigest_router(
             "undo_days": s.undo_days,
             "verdicts": list(KEPT_VERDICTS),
             "categories": list(CATEGORIES),
+            "topics": s.topics(),
         }
 
     return router

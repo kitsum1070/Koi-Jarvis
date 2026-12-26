@@ -958,6 +958,8 @@ class TestUnbackedActionClaims:
             "The window should be at the front of your desktop now.",
             "The Voice Clip window has opened on your PC.",
             "The Voice Clip window should be popping up on your screen now.",
+            "Setting volume to 20.",
+            "Sure! Adding milk to your shopping list.",
         ):
             assert claims_unbacked_action(text), text
         for text in (
@@ -966,6 +968,9 @@ class TestUnbackedActionClaims:
             "The shop is open until 10 pm.",
             "Let me know if you need anything else.",
             "I can start Voice Clip if you like.",
+            "Setting a small goal each day helps with revision.",
+            "Checking your answers is the best use of the last ten minutes.",
+            "Two ideas. Playing music quietly, or taking a walk.",
             "",
         ):
             assert not claims_unbacked_action(text), text
@@ -1039,3 +1044,23 @@ class TestUnbackedActionClaims:
         agent = OrchestratorAgent(engine, "test-model", tools=[_ThinkStub()])
         assert agent.run("start it").content == "I have not started anything yet."
         assert engine.generate.call_count == 3
+
+
+def test_the_model_is_told_about_one_tool_for_files():
+    from openjarvis.tools.file_read import FileReadTool
+    from openjarvis.tools.pdf_tool import PDFExtractTool
+
+    def told(*tools: BaseTool) -> tuple[list[str], list[str]]:
+        engine = _make_engine_no_tools()
+        agent = OrchestratorAgent(engine, "test-model", tools=list(tools))
+        agent.run("read D:/docs/slides.pdf")
+        sent = engine.generate.call_args.kwargs["tools"]
+        _, ahead = agent.opening_prompt()
+        return (
+            [tool["function"]["name"] for tool in sent],
+            [tool["function"]["name"] for tool in ahead],
+        )
+
+    files, pdfs = FileReadTool(allowed_dirs=[]), PDFExtractTool()
+    assert told(files, pdfs) == (["file_read"], ["file_read"])
+    assert told(pdfs) == (["pdf_extract"], ["pdf_extract"])

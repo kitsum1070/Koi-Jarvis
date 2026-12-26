@@ -20,18 +20,24 @@ jarvis buddy
 - `enable-tools` adds the buddy's tools to `[tools] enabled` in your `config.toml`, so the server's agent can use them. Restart `jarvis serve` afterwards if it was already running.
 - `jarvis buddy` starts `jarvis serve` in its own window if nothing answers at the configured address, waits until it is ready, then opens the buddy. It runs the built app (`npm run build` creates it) or, without one, the live-reload dev mode. Options: `--dev`, `--host`, `--port`, `--no-server`.
 
-Only one buddy runs at a time: starting her again brings the open one forward. Close the buddy from her tray icon with **Close buddy**. The tray also has **Stop music** and **Forget conversation**.
+Only one buddy runs at a time: starting her again brings the open one forward. Close the buddy from her tray icon with **Close Koi**. The tray also has **Stop music** and **Forget conversation**.
 
 ## Moving, sizing and finding her
 
 - **Move**: drag her face. She can go right up to any edge or corner; her speech bubble and message box move round her so they stay on screen without covering her. She stays where you put her, also after a restart, as long as that screen is still connected.
 - **Resize**: hold Ctrl and scroll on her face, use **Size** in her right-click menu (Small, Medium, Large, Extra large, Bigger, Smaller, Reset size), or the **Koi size** slider in her settings. With the message box focused, Ctrl+= and Ctrl+- resize her and Ctrl+0 resets her. She grows and shrinks around her feet, so she stays in place.
 - **Bring her back**: press **Win+Alt+J** (Ctrl+Alt+J if another app already uses it; the settings show which), or click her tray icon. Either way she comes back on screen, on top, with the message box ready for typing. **Move to corner**, in her right-click menu and the tray, puts her back in the bottom-right corner of the screen your pointer is on.
-- **Hide**: **Hide** in her right-click menu or the tray. She stays hidden until you bring her back.
+- **Hide**: **Hide Koi and lyrics** in her right-click menu or the tray. The lyrics window stops too. She stays hidden until you bring her back.
 
 She floats above other windows, including the taskbar, and only her face, speech bubble and message box take the mouse: clicks on the clear space around her reach the window behind. She cannot be minimised, and if a screen is unplugged, its resolution or scaling changes, or Windows wakes from sleep, she moves back onto a connected screen by herself.
 
-If the buddy is started by a desktop launcher, set `OPENJARVIS_LAUNCHER` to the launcher's path (a `.vbs` file runs through `wscript.exe`). The tray then also has **Open dashboard**, which runs the launcher with `dashboard`, and **Quit Jarvis**, which runs it with `stop` and closes the buddy.
+If the buddy is started by a desktop launcher, set `OPENJARVIS_LAUNCHER` to the launcher's path (a `.vbs` file runs through `wscript.exe`). Her right-click menu and tray then also offer **Open Dashboard**. The tray's **Quit Jarvis** runs the launcher with `stop` and closes the buddy.
+
+**Restart Jarvis**, also in the tray, restarts the server and the buddy, so that both run their newest version. The dashboard stays open. If Jarvis is in the middle of something, you choose between **Restart when finished** and **Restart now**; choosing **Restart Jarvis** again while it waits lets you cancel. If Jarvis is not running, it is started. If the server cannot restart, for example because of a mistake in `config.toml`, she says why and everything stays as it was. She comes back in the same place with her waiting reminders, but no longer knows the conversation.
+
+The buddy closes only once a new one has started. For this the launcher is run with `koi`, and should open the buddy with the environment it was given: `OPENJARVIS_REPLACES_KOI=1` tells the new buddy to take the place of the old one.
+
+Use **Wrong lyrics** in the right-click menu to correct the current song when lyrics are available. **Copy** shows in her bubble while the pointer is on it, or when you reach the bubble with Tab. It copies the whole reply, or its translation while that is shown. To copy only a part, select it and press Ctrl+C. Koi and browser Chat keep separate histories.
 
 A launcher that starts the Jarvis server and the buddy together can also set `OPENJARVIS_STARTING=1`. The buddy then appears straight away and says Jarvis is waking up. Messages typed meanwhile are held and answered as soon as the server responds, and she says when Jarvis is up. If the server has not answered after four minutes, she offers **Start Jarvis** as usual.
 
@@ -53,6 +59,14 @@ Between replies her resting face follows the time of day: bright in the morning 
 A long reply gets a taller bubble, up to most of the screen's height, and scrolls inside it if it still does not fit. The bubble stays up for about as long as the reply takes to read, and while the pointer rests on it.
 
 If Jarvis does not answer at all, the bubble says so and offers a **Start Jarvis** button.
+
+While a reply is on its way, the square in her message box or **Esc** stops it. Jarvis starts no further tool, but a tool already running may finish. Your message goes back into the box, selected, so you can change it or type another over it. If you have typed something else there meanwhile, that stays and the stopped message is dropped.
+
+A message that could not be sent, or whose reply failed, goes back into the message box. If you have typed something else there meanwhile, that stays, and **Put my message back** in the bubble adds the message above it. She never sends it again by herself. When Jarvis had already received it or used a tool, the bubble says to check first, because sending it again could do the same thing twice.
+
+### Reminders in her bubble
+
+A reminder that comes due stays in her bubble, with the time it was due, until you choose **Dismiss** or one of the **Snooze** times: 10 minutes, 1 hour, or tomorrow at 9:00. She never takes the keyboard from the app you are using. When several are waiting, the newest shows first with a count such as "1 of 3", and **Next** goes through them. Her replies come first: while one is up, **Show reminder** goes back to the reminders, and they return by themselves once the reply fades. Dismissing one here only closes it in her bubble. Snoozing one also takes its Windows notification away, and one you snooze in Chat or on the dashboard leaves her bubble. One you snooze on the Windows notification stays in her bubble, because Windows does not tell Jarvis. Of a repeating reminder she keeps only the latest time. Several that were missed while Jarvis or the PC was off come as one, and **Show them** opens the dashboard's Reminders page. Reminders not dismissed when you close her are not shown again.
 
 ### Quick replies
 
@@ -86,7 +100,23 @@ pip install yt-dlp
 
 Install FFmpeg so that `ffplay.exe` is on `PATH`, or set `OPENJARVIS_FFPLAY` (and `OPENJARVIS_YTDLP`) to the full paths before starting Jarvis.
 
-Only one track plays at a time, even across Jarvis processes: the current player is recorded in `%USERPROFILE%\.openjarvis\music\player.json`, and a new track replaces it. The player belongs to the Jarvis process that started it and stops when that process ends, so nothing keeps playing after Jarvis closes. A one-off `jarvis ask "play some music"` stops the music when the command finishes, so ask the running server (the buddy or a channel) instead. The usual background music and the volume are kept in `music\settings.json` and can be changed from the buddy's settings.
+Only one track plays at a time, even across Jarvis processes: the current player is recorded in `%USERPROFILE%\.openjarvis\music\player.json`, and a new track replaces it. The player belongs to the Jarvis process that started it and stops when that process ends, so nothing keeps playing after Jarvis closes. A one-off `jarvis ask "play some music"` stops the music when the command finishes, so ask the running server (the buddy or a channel) instead. The usual background music, the list of kept music and the volume are in `music\settings.json`, and the last track is in `music\last.json`.
+
+The **Music** page of the buddy's settings lists your music, with the player below it. Type in the box at the top to search YouTube Music for songs and playlists, or YouTube for videos and live streams. The headphones play 30 seconds of a song while your own music waits, and **+** keeps a song, playlist or search in your list. The **...** menu of an entry removes it, or picks it for `bg music`.
+
+Press a playlist to see its songs. **Play** starts from the first, **Shuffle** mixes them, and pressing a song starts there. It plays through by itself, and songs that YouTube no longer plays are passed over. To open a playlist that a search does not find, paste its link into the box. The playlist has to be public or unlisted.
+
+The player has the place in the song, the volume, and in a playlist also shuffle and the song before. Her right-click menu has the same list and controls under **Music**.
+
+#### Your own YouTube playlists
+
+**Sign in with Google** on the Music page opens Google's page in your browser. After that the page lists your playlists, private ones too, and the videos you liked. In your own playlists the **...** menu of a song moves or removes it, and **+** on any song adds it to one of them. A search also gets **In your playlists**.
+
+It uses the Google project you made for Jarvis's Google sources (Calendar, Gmail and so on). Switch on **YouTube Data API v3** once in that project: the page says so and opens the place when it is off. While the project's publishing status is **Testing**, Google ends the sign-in after 7 days and you sign in again.
+
+The sign-in is kept in `%USERPROFILE%\.openjarvis\connectors\youtube.json`, may only manage YouTube, and is never used to play music. **Sign out** deletes the file. YouTube allows each project about 200 changes a day.
+
+Quiet recordings are raised to about the level of loud ones, without clipping. If music is still too quiet at 100, raise the PC volume: "volume 80" in Koi's box does that.
 
 ### Voice Clip
 

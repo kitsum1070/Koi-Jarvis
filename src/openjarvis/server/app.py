@@ -20,14 +20,23 @@ from openjarvis.server.analytics_routes import (
     router as analytics_router,
 )
 from openjarvis.server.api_routes import include_all_routes
+from openjarvis.server.backup_routes import router as backup_router
+from openjarvis.server.chats_routes import close_chat_store
+from openjarvis.server.chats_routes import router as chats_router
 from openjarvis.server.comparison import comparison_router
 from openjarvis.server.connectors_router import create_connectors_router
+from openjarvis.server.daily_routes import create_daily_router
 from openjarvis.server.dashboard import dashboard as savings_page
 from openjarvis.server.digest_routes import create_digest_router
+from openjarvis.server.memories_routes import router as memories_router
 from openjarvis.server.origin_guard import LocalRequestGuard, hosts_from_env
 from openjarvis.server.research_router import router as research_router
+from openjarvis.server.restart import router as restart_router
 from openjarvis.server.routes import router
+from openjarvis.server.summary_routes import router as summary_router
+from openjarvis.server.tool_selection_routes import router as tool_selection_router
 from openjarvis.server.upload_router import router as upload_router
+from openjarvis.server.work import WorkMiddleware, WorkTracker
 
 logger = logging.getLogger(__name__)
 _MANAGED_SHUTDOWN_GRACE_SECONDS = 0.25
@@ -233,6 +242,10 @@ def create_app(
     app.state._managed_workers: set[threading.Thread] = set()
     app.state._managed_runtime_stopping = False
     app.state.session_start = time.time()
+    # What is under way, so that a restart from the dashboard can wait for it.
+    app.state.work = WorkTracker(bus)
+    # Set by ``serve``, which knows how this server was started.
+    app.state.restarter = None
     # Exposed so WebSocket handlers can authenticate the handshake (the HTTP
     # AuthMiddleware never sees WS upgrade requests). Empty = auth disabled.
     app.state.api_key = api_key
@@ -394,9 +407,21 @@ def create_app(
                     pass
 
     app.include_router(router)
+    app.include_router(create_daily_router(config))
+    app.include_router(summary_router)
+    app.include_router(tool_selection_router)
+    app.include_router(memories_router)
+    app.include_router(chats_router)
+
+    @app.on_event("shutdown")
+    def _shutdown_chats() -> None:
+        close_chat_store(app)
+
     # /dashboard belongs to the web app; the standalone savings page moves aside.
     app.add_api_route("/savings", savings_page, response_class=HTMLResponse)
     app.include_router(comparison_router)
+    app.include_router(backup_router)
+    app.include_router(restart_router)
     app.include_router(create_connectors_router())
     app.include_router(create_digest_router())
     app.include_router(upload_router)
@@ -447,6 +472,8 @@ def create_app(
     from openjarvis.server.channel_restore import install_channel_runtime
 
     install_channel_runtime(app)
+
+    app.add_middleware(WorkMiddleware, tracker=app.state.work)
 
     # Add security headers middleware
     try:

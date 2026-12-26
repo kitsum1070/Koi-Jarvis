@@ -88,10 +88,11 @@ export async function executeTool(
   name: string,
   args: Record<string, unknown>,
   ctx: ToolContext,
+  signal?: AbortSignal,
 ): Promise<string> {
   if (!TOOLS.some((t) => t.name === name)) throw new Error(`Unknown tool ${name}`);
   try {
-    return await ctx.jarvis.runTool(name, args);
+    return await ctx.jarvis.runTool(name, args, signal);
   } catch (e) {
     if (e instanceof JarvisOfflineError) {
       throw new Error('Jarvis is not running, so that cannot be done right now.');

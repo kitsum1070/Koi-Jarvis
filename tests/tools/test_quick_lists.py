@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from openjarvis.core.types import ToolCall
+from openjarvis.quick_lists.entries import Kind
 from openjarvis.quick_lists.service import QuickLists
 from openjarvis.quick_lists.store import Repository
 from openjarvis.security.capabilities import (
@@ -72,6 +73,35 @@ def test_add_without_list_is_a_task(service) -> None:
     assert result.metadata["entry"]["kind"] == "task"
 
 
+@pytest.mark.parametrize("name", ["購物", "購物清單", "购物清单", "我嘅購物清單"])
+def test_the_shopping_list_is_one_list_in_both_languages(service, name: str) -> None:
+    tools = _tools(service)
+    tools["quick_list_add"].execute(title="牛奶", list=name)
+    tools["quick_list_add"].execute(title="eggs", list="shopping")
+    for shown in (name, "shopping"):
+        content = tools["quick_list_show"].execute(list=shown).content
+        assert "牛奶" in content and "eggs" in content
+
+
+def test_a_chinese_list_from_before_is_still_found(service) -> None:
+    service.repository.add(Kind.ITEM, "牛奶", "購物清單")
+    service.repository.add(Kind.ITEM, "交電費", "任務")
+    show = _tools(service)["quick_list_show"]
+    for name in ("購物清單", "shopping"):
+        assert "牛奶" in show.execute(list=name).content
+    for name in ("任務", "tasks"):
+        assert "交電費" in show.execute(list=name).content
+    assert "牛奶" not in show.execute(list="tasks").content
+
+
+def test_other_chinese_lists_keep_their_names(service) -> None:
+    tools = _tools(service)
+    tools["quick_list_add"].execute(title="護照", list="旅行清單")
+    tools["quick_list_add"].execute(title="交電費", list="待辦事項")
+    assert "護照" in tools["quick_list_show"].execute(list="旅行清單").content
+    assert "交電費" in tools["quick_list_show"].execute(list="tasks").content
+
+
 def test_complete_reopen_and_rename(service) -> None:
     tools = _tools(service)
     tools["quick_list_add"].execute(title="bred", list="shopping")
@@ -88,6 +118,26 @@ def test_complete_reopen_and_rename(service) -> None:
     assert tools["quick_list_reopen"].execute(number=1).content == (
         "Reopened #1 bread (shopping)"
     )
+
+
+def test_an_entry_is_known_by_its_title(service) -> None:
+    """A question about a call names the entry, never its number."""
+    from openjarvis.core.types import ToolCall
+    from openjarvis.tools._stubs import ToolExecutor
+
+    tools = _tools(service)
+    tools["quick_list_add"].execute(title="oat milk", list="shopping")
+    executor = ToolExecutor(list(tools.values()))
+
+    def known_as(name: str, arguments: str) -> str:
+        return executor.known_as(ToolCall(id="c", name=name, arguments=arguments))
+
+    assert known_as("quick_list_complete", '{"number": 1}') == "oat milk"
+    assert known_as("quick_list_rename", '{"number": "#1", "title": "x"}') == "oat milk"
+    assert known_as("quick_list_complete", '{"number": 7}') == ""
+    assert known_as("quick_list_complete", "not json") == ""
+    assert known_as("quick_list_add", '{"title": "eggs"}') == ""
+    assert known_as("quick_list_show", "{}") == ""
 
 
 def test_errors_are_failed_results(service) -> None:
@@ -136,3 +186,13 @@ def test_all_classes_are_exported() -> None:
         QuickListRenameTool,
     ):
         assert cls().spec.category == "memory"
+
+
+def test_no_entry_is_called_by_the_letter_of_the_examples(service) -> None:
+    """The description says 'add X to shopping', and a model may copy it."""
+    add = _tools(service)["quick_list_add"]
+    for title in ("X", " X "):
+        result = add.execute(title=title, list="shopping")
+        assert not result.success and "only stands for" in result.content
+    assert not service.repository.list_entries()
+    assert add.execute(title="X-ray appointment").success

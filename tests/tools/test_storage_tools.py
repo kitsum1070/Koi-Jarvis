@@ -195,7 +195,7 @@ class TestMemoryIndexTool:
             tool = MemoryIndexTool(backend)
             result = tool.execute(path=path, chunk_size=512, chunk_overlap=64)
             assert result.success is True
-            assert "Indexed" in result.content
+            assert "Added 1 file from" in result.content
         finally:
             os.unlink(path)
 

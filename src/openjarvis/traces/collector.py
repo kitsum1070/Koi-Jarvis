@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from openjarvis.agents._stubs import AgentContext, AgentResult, BaseAgent
 from openjarvis.core.events import EventBus, EventType
-from openjarvis.core.types import StepType, Trace, TraceStep
+from openjarvis.core.types import StepType, ToolResult, Trace, TraceStep
 from openjarvis.traces.store import TraceStore
 
 
@@ -233,6 +233,7 @@ def record_response_trace(
     model: str = "",
     engine: str = "",
     agent: str = "server",
+    tool_results: Sequence[ToolResult] = (),
     started_at: float,
     ended_at: float,
 ) -> Optional[Trace]:
@@ -242,6 +243,9 @@ def record_response_trace(
     engine, bypassing the agent (and therefore ``TraceCollector``). They call
     this so those interactions still land in ``traces.db`` — otherwise streamed
     chats, which are the desktop GUI's main path, would never produce traces.
+
+    The server also calls it for a command such as "pause", which runs its tool
+    without the model; *tool_results* has what the tool said.
 
     Best-effort: returns the saved ``Trace`` or ``None`` (when *store* is
     ``None`` or persistence raised), and never propagates an exception into the
@@ -260,12 +264,23 @@ def record_response_trace(
             started_at=started_at,
             ended_at=ended_at,
             steps=[
+                *(
+                    TraceStep(
+                        step_type=StepType.TOOL_CALL,
+                        timestamp=started_at,
+                        duration_seconds=used.latency_seconds,
+                        input={"tool": used.tool_name},
+                        output={"success": used.success, "result": used.content},
+                        metadata=dict(used.metadata),
+                    )
+                    for used in tool_results
+                ),
                 TraceStep(
                     step_type=StepType.RESPOND,
                     timestamp=ended_at,
                     duration_seconds=duration,
                     output={"content": result},
-                )
+                ),
             ],
         )
         trace.total_latency_seconds = duration

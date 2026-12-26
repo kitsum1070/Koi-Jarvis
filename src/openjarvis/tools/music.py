@@ -58,7 +58,9 @@ class PlayMusicTool(_MusicTool):
                         "type": "integer",
                         "minimum": 0,
                         "maximum": 100,
-                        "description": "Optional volume from 0 to 100 for this track.",
+                        "description": (
+                            "Music volume from 0 to 100, only if the user names one."
+                        ),
                     },
                 },
                 "additionalProperties": False,

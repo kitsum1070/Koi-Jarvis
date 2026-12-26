@@ -413,16 +413,49 @@ def test_generator_close_logs_out() -> None:
     client.logout.assert_called_once()
 
 
-def test_sync_failed_login_closes_socket_and_marks_disconnected() -> None:
+def test_sync_failed_login_closes_socket_and_is_reported() -> None:
     conn = IMAPConnector(email_address="user@example.org", app_password="bad")
     client = _authenticated_client()
     client.login.side_effect = IMAP4.error("bad credentials")
 
     with patch.object(conn, "_make_imap_client", return_value=client):
-        assert list(conn.sync()) == []
+        with pytest.raises(IMAP4.error, match="IMAP login rejected"):
+            list(conn.sync())
 
     assert conn.is_connected() is False
     client.logout.assert_called_once()
+
+
+def test_saved_mailbox_stays_connected_when_its_password_expires(tmp_path) -> None:
+    path = tmp_path / "imap.json"
+    path.write_text(
+        json.dumps(
+            {
+                "email": "user@example.org",
+                "password": "old",
+                "imap_host": "imap.example.org",
+                "validated": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    conn = IMAPConnector(credentials_path=str(path))
+    client = _authenticated_client()
+    client.login.side_effect = IMAP4.error("bad credentials")
+
+    with patch.object(conn, "_make_imap_client", return_value=client):
+        with pytest.raises(IMAP4.error, match="IMAP login rejected"):
+            list(conn.sync())
+
+    assert conn.is_connected() is True
+
+
+def test_sync_reports_an_unreachable_mail_server() -> None:
+    conn = IMAPConnector(email_address="user@example.org", app_password="pass")
+
+    with patch.object(conn, "_make_imap_client", side_effect=OSError("no route")):
+        with pytest.raises(ConnectionError, match="could not be reached"):
+            list(conn.sync())
 
 
 def test_generic_imap_does_not_advertise_gmail_tools() -> None:

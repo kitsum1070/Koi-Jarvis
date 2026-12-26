@@ -55,6 +55,8 @@ export interface ChatRequest {
   tools: ToolDef[];
   /** Hint for backends that expose a thinking switch; routing work wants it off. */
   think?: boolean;
+  /** Aborted when the user stops the reply. */
+  signal?: AbortSignal;
 }
 
 export interface ChatResponse {
@@ -70,6 +72,10 @@ export interface ConverseRequest {
   system: string;
   /** Plain user and assistant turns, oldest first, ending with the new message. */
   messages: { role: 'user' | 'assistant'; content: string }[];
+  /** Aborted when the user stops the reply. */
+  signal?: AbortSignal;
+  /** Hears the text so far while it is written; empty when it is taken back. */
+  onText?: (text: string) => void;
 }
 
 export interface Provider {

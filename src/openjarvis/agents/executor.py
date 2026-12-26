@@ -9,12 +9,20 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from openjarvis.agents._stubs import AgentResult
+from openjarvis.agents.budget import over_budget
 from openjarvis.agents.errors import (
     AgentTickError,
     EscalateError,
     FatalError,
     classify_error,
     retry_delay,
+)
+from openjarvis.agents.metering import (
+    Spend,
+    SpendMeter,
+    record_spend,
+    spend_of,
+    stop_if_over_budget,
 )
 from openjarvis.agents.tool_resolver import resolve_agent_tools
 from openjarvis.core.events import EventBus, EventType
@@ -221,6 +229,14 @@ class AgentExecutor:
         guard — bailing out with no end_tick(), leaving the agent stuck in
         ``status='running'`` forever.
         """
+        agent = self._manager.get_agent(agent_id)
+        if agent is not None and over_budget(agent):
+            if lock_already_held:
+                self._manager.end_tick(agent_id)
+            logger.warning("Agent %s is over its budget, skipping tick", agent_id)
+            stop_if_over_budget(self._manager, self._bus, agent_id)
+            return
+
         if lock_already_held:
             self._set_activity(agent_id, "Preparing tick...")
         else:
@@ -288,6 +304,7 @@ class AgentExecutor:
         tick_clock = time.perf_counter()
         result = None
         error_info = None
+        meter = self._toolkit_local.meter = SpendMeter()
 
         try:
             result = self._run_with_retries(agent)
@@ -302,7 +319,9 @@ class AgentExecutor:
                 self._bus.unsubscribe(EventType.TOOL_CALL_END, _on_tool_end)
 
             tick_duration = time.perf_counter() - tick_clock
-            self._finalize_tick(agent_id, result, error_info, tick_duration)
+            self._finalize_tick(
+                agent_id, result, error_info, tick_duration, meter.take()
+            )
 
             if self._trace_store:
                 self._save_trace(
@@ -397,6 +416,9 @@ class AgentExecutor:
             model,
             type(engine).__name__,
         )
+        meter = getattr(self._toolkit_local, "meter", None)
+        if meter is not None:
+            engine = meter.wrap(engine)
         self._set_activity(agent["id"], f"Loading model {model}...")
 
         # Optionally override model via router policy
@@ -557,6 +579,10 @@ class AgentExecutor:
         }
 
         state_kwargs: dict[str, Any] = {}
+        if "only_asked_after_reading" in init_sig.parameters:
+            # What this agent is to do stands in its instruction, not in a
+            # message from a person.
+            state_kwargs["only_asked_after_reading"] = False
         if _accepts("operator_id"):
             state_kwargs["operator_id"] = agent["id"]
         if self._system is not None:
@@ -813,9 +839,12 @@ class AgentExecutor:
         result: AgentResult | None,
         error: AgentTickError | None,
         duration: float,
+        metered: Spend | None = None,
     ) -> None:
         """Update agent state after tick completion or failure."""
         self._set_activity(agent_id, "Finalizing...")
+        # A run that failed was still paid for.
+        record_spend(self._manager, agent_id, spend_of(result, metered or Spend()))
         if error is None:
             # Success
             logger.info(
@@ -827,29 +856,8 @@ class AgentExecutor:
             self._manager.end_tick(agent_id)
             self._manager.update_agent(agent_id, total_runs_increment=1)
 
-            # Accumulate budget metrics from AgentResult metadata
             if result:
-                tokens = (
-                    result.metadata.get("total_tokens")
-                    or result.metadata.get("tokens_used")
-                    or 0
-                )
-                in_tokens = result.metadata.get("prompt_tokens", 0)
-                out_tokens = result.metadata.get(
-                    "completion_tokens",
-                    0,
-                )
-                cost = result.metadata.get("cost", 0.0)
-                budget_kwargs: dict[str, Any] = {"stall_retries": 0}
-                if tokens > 0:
-                    budget_kwargs["total_tokens_increment"] = tokens
-                if in_tokens > 0:
-                    budget_kwargs["input_tokens_increment"] = in_tokens
-                if out_tokens > 0:
-                    budget_kwargs["output_tokens_increment"] = out_tokens
-                if cost > 0:
-                    budget_kwargs["total_cost_increment"] = cost
-                self._manager.update_agent(agent_id, **budget_kwargs)
+                self._manager.update_agent(agent_id, stall_retries=0)
 
                 # Store the full response. update_summary_memory enforces the
                 # rolling-summary cap (_SUMMARY_MAX) itself, and the chat
@@ -862,29 +870,7 @@ class AgentExecutor:
                     tool_calls=_tool_calls_for_storage(result),
                 )
 
-            # Budget enforcement (post-tick check)
-            agent_data = self._manager.get_agent(agent_id)
-            if agent_data:
-                config = agent_data.get("config", {})
-                max_cost = config.get("max_cost", 0)
-                max_tokens = config.get("max_tokens", 0)
-                exceeded = False
-                if max_cost > 0 and agent_data["total_cost"] > max_cost:
-                    exceeded = True
-                if max_tokens > 0 and agent_data["total_tokens"] > max_tokens:
-                    exceeded = True
-                if exceeded:
-                    self._manager.update_agent(agent_id, status="budget_exceeded")
-                    self._bus.publish(
-                        EventType.AGENT_BUDGET_EXCEEDED,
-                        {
-                            "agent_id": agent_id,
-                            "total_cost": agent_data["total_cost"],
-                            "total_tokens": agent_data["total_tokens"],
-                            "max_cost": max_cost,
-                            "max_tokens": max_tokens,
-                        },
-                    )
+            stop_if_over_budget(self._manager, self._bus, agent_id)
             self._bus.publish(
                 EventType.AGENT_TICK_END,
                 {
@@ -900,8 +886,7 @@ class AgentExecutor:
                 duration,
                 error,
             )
-            self._manager.end_tick(agent_id)
-            self._manager.update_agent(agent_id, status="needs_attention")
+            self._manager.end_tick(agent_id, "needs_attention")
             self._bus.publish(
                 EventType.AGENT_TICK_ERROR,
                 {
@@ -919,8 +904,7 @@ class AgentExecutor:
                 error,
                 exc_info=error,
             )
-            self._manager.end_tick(agent_id)
-            self._manager.update_agent(agent_id, status="error")
+            self._manager.end_tick(agent_id, "error")
             # Write error detail to summary_memory so frontend can display it
             error_msg = str(error)[:2000]
             self._manager.update_summary_memory(agent_id, f"ERROR: {error_msg}")

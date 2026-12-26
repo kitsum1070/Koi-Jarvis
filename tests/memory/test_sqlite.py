@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from openjarvis.core.events import EventBus, EventType
 from openjarvis.core.registry import MemoryRegistry
 from openjarvis.tools.storage.sqlite import SQLiteMemory
@@ -175,4 +177,14 @@ def test_event_bus_integration_retrieve(tmp_path: Path):
         assert events[0].data["backend"] == "sqlite"
     finally:
         mod.get_event_bus = original
+    backend.close()
+
+
+def test_finds_chinese_in_either_script(tmp_path: Path):
+    pytest.importorskip("opencc")
+    backend = _make_backend(tmp_path)
+    backend.store("今日要交論文大綱")
+    backend.store("买牛奶和面包")
+    assert [r.content for r in backend.retrieve("论文")] == ["今日要交論文大綱"]
+    assert [r.content for r in backend.retrieve("麵包")] == ["买牛奶和面包"]
     backend.close()

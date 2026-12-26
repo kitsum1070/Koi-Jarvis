@@ -77,6 +77,7 @@ class IMessageConnector(BaseConnector):
     connector_id = "imessage"
     display_name = "iMessage"
     auth_type = "local"
+    macos_only = True
 
     def __init__(self, db_path: str = "") -> None:
         self._db_path: Path = Path(db_path) if db_path else _DEFAULT_DB_PATH

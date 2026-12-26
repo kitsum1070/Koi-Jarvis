@@ -219,3 +219,176 @@ class TestSchedulerBasic:
         scheduler.stop()
 
         executor.execute_tick.assert_not_called()
+
+
+class TestSync:
+    """Registering the saved agents, at start-up and while running."""
+
+    @pytest.fixture
+    def scheduler(self, manager):
+        from openjarvis.agents.scheduler import AgentScheduler
+
+        return AgentScheduler(manager=manager, executor=MagicMock())
+
+    @staticmethod
+    def _add(manager, **config) -> str:
+        return manager.create_agent(name="A", config=config)["id"]
+
+    @pytest.mark.parametrize("status", ["error", "needs_attention", "paused"])
+    def test_a_failed_or_paused_agent_keeps_its_schedule(
+        self, manager, scheduler, status
+    ):
+        agent = self._add(manager, schedule_type="interval", schedule_value="60")
+        manager.update_agent(agent, status=status)
+        scheduler.sync()
+        assert agent in scheduler.registered_agents
+
+    @pytest.mark.parametrize(
+        "broken",
+        [
+            {"schedule_type": "cron", "schedule_value": "9am every day"},
+            {"schedule_type": "cron", "schedule_value": "0 9 * * *", "timezone": 5},
+            {"schedule_type": "interval", "schedule_value": "often"},
+            {"schedule_type": "sometimes"},
+        ],
+    )
+    def test_one_unreadable_schedule_does_not_stop_the_others(
+        self, manager, scheduler, caplog, broken
+    ):
+        before = self._add(manager, schedule_type="interval", schedule_value=20)
+        bad = self._add(manager, **broken)
+        after = self._add(manager, schedule_type="cron", schedule_value="0 9 * * *")
+        with caplog.at_level("WARNING"):
+            scheduler.sync()
+            scheduler.sync()
+        assert scheduler.registered_agents == {before, after}
+        assert [bad in record.getMessage() for record in caplog.records] == [True]
+
+        manager.update_agent(
+            bad, config={"schedule_type": "interval", "schedule_value": 20}
+        )
+        scheduler.sync()
+        assert bad in scheduler.registered_agents
+
+    def test_changes_from_another_process_are_picked_up(self, manager, scheduler):
+        agent = self._add(manager, schedule_type="manual")
+        scheduler.sync()
+        assert scheduler.registered_agents == set()
+
+        config = {"schedule_type": "interval", "schedule_value": 600}
+        manager.update_agent(agent, config=config)
+        scheduler.sync()
+        due = scheduler._agents[agent]["next_fire"]
+        assert due == pytest.approx(time.time() + 600, abs=30)
+
+        scheduler.sync()
+        assert scheduler._agents[agent]["next_fire"] == due
+
+        manager.delete_agent(agent)
+        scheduler.sync()
+        assert scheduler.registered_agents == set()
+
+    def test_an_unreadable_store_does_not_raise(self, manager, scheduler, monkeypatch):
+        agent = self._add(manager, schedule_type="interval", schedule_value=60)
+        scheduler.sync()
+        monkeypatch.setattr(manager, "list_agents", MagicMock(side_effect=OSError))
+        scheduler.sync()
+        assert agent in scheduler.registered_agents
+
+
+class TestAcrossRestarts:
+    """What a schedule counts from when Jarvis was closed in between."""
+
+    HOUR = 3600.0
+
+    @pytest.fixture
+    def clock(self, monkeypatch):
+        from openjarvis.agents import manager as manager_module
+        from openjarvis.agents import scheduler as scheduler_module
+
+        now = [datetime(2026, 12, 21, 8, 0).timestamp()]
+        for module in (manager_module, scheduler_module):
+            fake = MagicMock(wraps=time, time=lambda: now[0])
+            monkeypatch.setattr(module, "time", fake)
+        return now
+
+    @staticmethod
+    def _start(manager):
+        from openjarvis.agents.scheduler import AgentScheduler
+
+        scheduler = AgentScheduler(manager=manager, executor=MagicMock())
+        scheduler.sync()
+        return scheduler
+
+    @staticmethod
+    def _runs(scheduler) -> int:
+        scheduler._check_due_agents()
+        return scheduler._executor.execute_tick.call_count
+
+    def _agent(self, manager, kind, value) -> str:
+        config = {"schedule_type": kind, "schedule_value": value}
+        return manager.create_agent(name="A", config=config)["id"]
+
+    def test_an_interval_longer_than_the_pc_is_on_comes_round(self, manager, clock):
+        self._agent(manager, "interval", 12 * self.HOUR)
+        assert self._runs(self._start(manager)) == 0
+        clock[0] += 14 * self.HOUR  # closed for most of it
+        scheduler = self._start(manager)
+        assert self._runs(scheduler) == 0  # not in the first moments
+        clock[0] += 60
+        assert self._runs(scheduler) == 1
+        assert self._runs(scheduler) == 1
+        ran = clock[0]
+
+        clock[0] += 5 * self.HOUR
+        scheduler = self._start(manager)
+        (info,) = scheduler._agents.values()
+        assert info["next_fire"] == ran + 12 * self.HOUR
+
+    def test_a_daily_time_missed_for_days_runs_once(self, manager, clock):
+        agent = self._agent(manager, "cron", "0 9 * * *")
+        clock[0] += 3 * 24 * self.HOUR + 2 * self.HOUR  # 10:00, three days on
+        scheduler = self._start(manager)
+        clock[0] += 60
+        assert self._runs(scheduler) == 1
+        clock[0] += self.HOUR
+        assert self._runs(scheduler) == 1
+        assert self._runs(self._start(manager)) == 0
+        next_day = datetime(2026, 12, 25, 9, 0).timestamp()
+        assert scheduler._agents[agent]["next_fire"] == next_day
+
+    def test_an_agent_from_before_this_counts_from_its_last_run(self, manager, clock):
+        agent = self._agent(manager, "cron", "0 9 * * *")
+        clock[0] += 2 * self.HOUR
+        manager.update_agent(agent, total_runs_increment=1)  # today, at 10:00
+        clock[0] += self.HOUR
+        scheduler = self._start(manager)
+        clock[0] += 60
+        assert self._runs(scheduler) == 0
+
+    def test_a_schedule_set_late_does_not_run_for_earlier_times(self, manager, clock):
+        agent = self._agent(manager, "manual", "")
+        clock[0] += 2 * self.HOUR
+        config = {"schedule_type": "cron", "schedule_value": "0 9 * * *"}
+        manager.update_agent(agent, config=config)
+        self._start(manager).register_agent(agent)
+        clock[0] += 60
+        scheduler = self._start(manager)
+        clock[0] += 60
+        assert self._runs(scheduler) == 0
+
+    def test_a_paused_agent_does_not_catch_up_until_resumed(self, manager, clock):
+        agent = self._agent(manager, "interval", 2 * self.HOUR)
+        manager.pause_agent(agent)
+        clock[0] += 9 * self.HOUR
+        scheduler = self._start(manager)
+        clock[0] += 60
+        assert self._runs(scheduler) == 0
+        manager.resume_agent(agent)
+        assert self._runs(scheduler) == 1
+
+    def test_a_clock_set_back_does_not_hold_up_the_schedule(self, manager, clock):
+        agent = self._agent(manager, "interval", self.HOUR)
+        manager.mark_scheduled(agent, clock[0] + 1000 * self.HOUR)
+        scheduler = self._start(manager)
+        assert scheduler._agents[agent]["next_fire"] == clock[0] + self.HOUR

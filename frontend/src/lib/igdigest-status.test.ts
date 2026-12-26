@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { collectFailure, loginNotice, nextCollection, pauseText } from './IgDigestPage';
-import type { IgDigestSchedule, IgDigestStatus } from '../lib/igdigest-api';
+import { collectFailure, collectionNote, loginNotice, nextCollection, pauseText } from './igdigest-status';
+import type { IgDigestSchedule, IgDigestStatus } from './igdigest-api';
 
 describe('loginNotice', () => {
   it('uses the command named in the stop message', () => {
@@ -64,6 +64,37 @@ describe('collectFailure', () => {
     expect(collectFailure(status({ login: 'needs you', message: 'collect failed: x', pending_now: 0, running: false }))).toBeNull();
     expect(collectFailure(status({ login: 'ok', message: '', pending_now: 0, running: false }))).toBeNull();
     expect(collectFailure(null)).toBeNull();
+  });
+});
+
+describe('collectionNote', () => {
+  const status = (run: Partial<IgDigestStatus['run']>) => ({ run: { pending_now: 0, running: false, ...run } }) as IgDigestStatus;
+
+  it('says nothing when the sign-in is fine', () => {
+    expect(collectionNote(status({ login: 'ok', message: '' }))).toBeNull();
+    // Before the first collection the server has neither field.
+    expect(collectionNote(status({}))).toBeNull();
+    expect(collectionNote(null)).toBeNull();
+  });
+
+  it('asks for a sign-in only when the server says it needs the user', () => {
+    expect(collectionNote(status({ login: 'needs you', message: 'no saved login; run: jarvis igdigest login --setup' }))).toEqual({
+      kind: 'sign-in',
+      reason: 'No saved login',
+      command: 'jarvis igdigest login --setup',
+    });
+    expect(collectionNote(status({ login: 'needs you' }))).toEqual({
+      kind: 'sign-in',
+      reason: 'Instagram wants you to sign in again',
+      command: 'jarvis igdigest login --show',
+    });
+  });
+
+  it('shows a failed collection while the sign-in is fine', () => {
+    expect(collectionNote(status({ login: 'ok', message: 'collect failed: Page.goto: Timeout 30000ms exceeded' }))).toEqual({
+      kind: 'failed',
+      reason: 'Timeout 30000ms exceeded',
+    });
   });
 });
 

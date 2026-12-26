@@ -1,7 +1,9 @@
 """Tests for extended API routes."""
 
 import inspect
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -240,6 +242,23 @@ class TestMemoryRustMissing:
         # Must not falsely report a healthy backend when none could be built.
         assert data["available"] is False
         assert "openjarvis_rust" in (data["detail"] or "")
+
+
+def test_indexing_a_folder_names_the_files_it_skipped(monkeypatch, tmp_path):
+    from openjarvis.server import api_routes
+
+    (tmp_path / "bills").mkdir()
+    (tmp_path / "bills" / "may.pdf").write_bytes(b"not a pdf")
+    (tmp_path / "note.txt").write_text("word " * 100)
+    monkeypatch.setattr(api_routes, "_get_memory_backend", lambda _: MagicMock())
+    answer = TestClient(_make_app()).post(
+        "/v1/memory/index", json={"path": str(tmp_path)}
+    )
+    data = answer.json()
+    assert data["chunks_indexed"] >= 1
+    (skipped,) = data["skipped"]
+    assert skipped["file"] == str(Path("bills/may.pdf"))
+    assert skipped["reason"]
 
 
 class TestBudgetRoutes:

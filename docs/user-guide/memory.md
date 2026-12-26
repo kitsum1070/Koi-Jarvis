@@ -247,7 +247,9 @@ The `ingest_path()` function reads files or recursively walks directories, produ
 | Text     | `.txt` and other plain text files                           |
 | Markdown | `.md`, `.markdown`, `.mdx`                                  |
 | Code     | `.py`, `.js`, `.ts`, `.rs`, `.go`, `.java`, `.c`, `.cpp`, `.rb`, `.sh`, `.yaml`, `.json`, `.html`, `.css`, and more |
-| PDF      | `.pdf` (requires `pdfplumber`: `uv sync --extra memory-pdf`) |
+| PDF      | `.pdf` (requires `pdfplumber`: `uv sync --inexact --extra memory-pdf`; `scripts\setup.ps1` installs it) |
+| Word     | `.docx`, with its tables and text boxes                     |
+| PowerPoint | `.pptx`, slide by slide, with the notes                   |
 
 ### Automatic Skipping
 
@@ -256,7 +258,15 @@ The ingestion pipeline automatically skips:
 - Hidden files and directories (starting with `.`)
 - Common non-content directories: `__pycache__`, `node_modules`, `.venv`, `.git`, etc.
 - Binary files: images, audio, video, archives, compiled files
-- Files that cannot be read (permission errors, encoding issues)
+- Files that cannot be read: damaged or password-protected files, scans without text, old `.doc` and `.ppt` files, spreadsheets. Each one is listed with the reason.
+
+### Adding Something Again
+
+Adding a file or folder again replaces what was stored for each file, so nothing is stored twice. This also finds files that were once added from a terminal by a short path such as `notes\plan.txt`, as long as the folder name fits and most of the text is the same. A copy stored under a bare file name, such as `plan.txt`, could be a file from any folder, so it is only replaced when its text is exactly the same. A file stays as it was read until you add it again: Jarvis does not re-read a folder by itself. Reading takes roughly a tenth of a second per page of a PDF, and much less for other files.
+
+Files uploaded on the Data Sources page have no folder, and a name proves little: next month's bill has the name and most of the words of last month's. So an upload never removes an earlier one by itself. If the text is exactly the same, nothing is added. Otherwise both are kept, and the new one gets a title such as `bill (2).pdf`; of two files with one name, the higher number is always the newer. The page then lists the earlier files with the time each was added, and you can delete one there if the new file is a newer version of it. Text pasted there is always added as it is.
+
+Word and PowerPoint files added by a version that could not read them are stored as unreadable code, which can turn up in searches. Add the folder again to replace them.
 
 ### Usage
 
@@ -321,6 +331,25 @@ Use it to inform your response, citing sources where applicable:
     ```python
     response = j.ask("Tell me about Python", context=False)
     ```
+
+---
+
+## What Jarvis Remembers
+
+Settings > **What Jarvis remembers** in the dashboard lists every memory and deletes them one at a time. Memories are kept in four places:
+
+| On the page | Where it is kept | How it reaches a reply |
+|---|---|---|
+| Learned from chats | `memory_facts.jsonl` | Added to chat requests while `[memory] enabled` is true |
+| Saved text | `memory.db`, without passages of indexed files | Found by searching for the words of the request |
+| About you | `USER.md` | Part of the system prompt |
+| Notes | `MEMORY.md` | Part of the system prompt |
+
+Deleting a memory removes it from the server's next reply, and removes saved text from the search index as well. Exact copies in the same place are deleted together. A `jarvis chat` session that is already open in a terminal keeps `USER.md` and `MEMORY.md` as they were until it is started again.
+
+A learned fact that you delete is not learned again in the same words. Jarvis keeps only a hash of it, in `memory_facts.jsonl.forgotten`; delete that file to let everything be learned again. Jarvis can still learn the same thing in other words.
+
+Chats, logs, traces and backups that mention a deleted memory are not changed.
 
 ---
 

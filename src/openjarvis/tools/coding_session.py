@@ -25,6 +25,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from openjarvis.core import chinese
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
 from openjarvis.platform import processes as proc_util
@@ -41,6 +42,13 @@ _MAX_TASK = 4000
 _HEADER = (
     "(This request was sent from Jarvis, the user's desktop assistant, by "
     "chat or voice, so it may be short or transcribed loosely.)\n\n"
+)
+
+
+# Words around a folder's name that are not part of it.
+_NOT_THE_NAME = re.compile(
+    r"\b(?:the|my|repo|project|folder)\b|^(?:我的|我嘅)"
+    r"|(?:嘅|的)?(?:資料夾|资料夹|文件夾|文件夹)$"
 )
 
 
@@ -84,7 +92,7 @@ def find_command(configured: str = "") -> str:
 
 
 def _norm(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "", text.lower())
+    return re.sub(r"[\W_]+", "", chinese.to_simplified(text.lower()))
 
 
 def resolve_folder(name: str, roots: list[str], default: str = "") -> Path:
@@ -105,7 +113,7 @@ def resolve_folder(name: str, roots: list[str], default: str = "") -> Path:
         if path.is_dir() and allowed(path):
             return path.resolve()
         raise SessionError(f"{text} is not a folder Jarvis may start a session in.")
-    wanted = _norm(re.sub(r"\b(?:the|my|repo|project|folder)\b", "", text.lower()))
+    wanted = _norm(_NOT_THE_NAME.sub("", text.lower()))
     children: dict[str, Path] = {}
     for root in root_paths:
         children[_norm(root.name)] = root
@@ -115,10 +123,12 @@ def resolve_folder(name: str, roots: list[str], default: str = "") -> Path:
                     children.setdefault(_norm(child.name), child)
         except OSError:
             continue
+    if not wanted:
+        raise SessionError(f"No project folder called '{text}' was found.")
     if wanted in children:
         return children[wanted].resolve()
     partial = [
-        p for key, p in children.items() if wanted and (wanted in key or key in wanted)
+        p for key, p in children.items() if key and (wanted in key or key in wanted)
     ]
     if len(partial) == 1:
         return partial[0].resolve()

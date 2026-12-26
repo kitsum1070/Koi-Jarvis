@@ -1,20 +1,21 @@
-"""Tests for the post-command "new version available" hint."""
+"""Tests for the offer of an update."""
 
 from __future__ import annotations
 
-import io
 import json
+import os
+import subprocess
 import time
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from openjarvis.cli import _version_check
+from openjarvis.cli._install_detect import InstallInfo
 from openjarvis.cli._version_check import (
     _check_disabled,
     _config_disabled,
-    _fetch_latest_stable,
-    _get_latest_version,
     check_for_updates,
 )
 
@@ -29,31 +30,37 @@ def _clean_env(monkeypatch, tmp_path):
     monkeypatch.setattr(_version_check, "_CACHE_PATH", tmp_path / "version-check.json")
 
 
-def _pypi_response(
-    versions: dict[str, list] | None = None, info_version: str = ""
-) -> io.BytesIO:
-    """Build a minimal PyPI JSON payload."""
-    payload = {
-        "info": {"version": info_version},
-        "releases": versions if versions is not None else {},
-    }
-    return io.BytesIO(json.dumps(payload).encode())
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    ).stdout.strip()
 
 
-class _FakeResponse:
-    """Context-manager-able stand-in for urllib's response."""
+def _commit(repo: Path, message: str) -> None:
+    _git(repo, "commit", "--allow-empty", "-m", message)
 
-    def __init__(self, body: bytes) -> None:
-        self._body = body
 
-    def __enter__(self) -> "_FakeResponse":
-        return self
-
-    def __exit__(self, *exc) -> None:
-        pass
-
-    def read(self) -> bytes:
-        return self._body
+@pytest.fixture()
+def checkout(tmp_path, monkeypatch) -> tuple[Path, Path]:
+    """A repository and a clone of it that Jarvis appears to run from."""
+    for name in ("GIT_AUTHOR", "GIT_COMMITTER"):
+        monkeypatch.setenv(f"{name}_NAME", "Update Test")
+        monkeypatch.setenv(f"{name}_EMAIL", "test@example.invalid")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    source, clone = tmp_path / "source", tmp_path / "clone"
+    source.mkdir()
+    _git(source, "init", "-b", "main")
+    _commit(source, "first")
+    _git(tmp_path, "clone", str(source), str(clone))
+    monkeypatch.setattr(
+        "openjarvis.cli._install_detect.detect_install",
+        lambda: InstallInfo("editable-git", "jarvis self-update", clone),
+    )
+    return source, clone
 
 
 class TestCheckDisabled:
@@ -120,118 +127,104 @@ class TestConfigDisabled:
         assert _check_disabled() is True
 
 
-class TestFetchLatestStable:
-    def test_picks_highest_non_dev_release(self):
-        body = _pypi_response(
-            versions={
-                "1.0.0": [{}],
-                "1.0.1": [{}],
-                "1.0.2.dev500": [{}],
-                "1.0.2.dev499": [{}],
-            },
-            info_version="1.0.2.dev500",  # PyPI's "latest upload" may be a dev
-        )
-        with patch(
-            "urllib.request.urlopen", return_value=_FakeResponse(body.getvalue())
-        ):
-            assert _fetch_latest_stable() == "1.0.1"
+class TestOffer:
+    def test_nothing_new_offers_nothing(self, checkout, capsys):
+        _version_check._do_check()
+        assert capsys.readouterr().err == ""
 
-    def test_returns_info_version_when_no_stable(self):
-        body = _pypi_response(
-            versions={"1.0.0.dev1": [{}]},
-            info_version="1.0.0.dev1",
-        )
-        with patch(
-            "urllib.request.urlopen", return_value=_FakeResponse(body.getvalue())
-        ):
-            # No stable release yet — fall back to info.version so we still
-            # report *something* rather than silently returning None.
-            assert _fetch_latest_stable() == "1.0.0.dev1"
+    def test_a_new_commit_on_the_followed_branch_is_offered(self, checkout, capsys):
+        _commit(checkout[0], "second")
+        _version_check._do_check()
+        said = capsys.readouterr().err
+        assert "An update to Koi-Jarvis is available" in said
+        assert "jarvis self-update" in said
 
-    def test_skips_invalid_version_strings(self):
-        body = _pypi_response(
-            versions={
-                "1.0.0": [{}],
-                "garbage-version": [{}],
-                "1.1.0": [{}],
-            },
-            info_version="1.1.0",
-        )
-        with patch(
-            "urllib.request.urlopen", return_value=_FakeResponse(body.getvalue())
-        ):
-            assert _fetch_latest_stable() == "1.1.0"
+    def test_the_offer_ends_once_updated(self, checkout, capsys):
+        source, clone = checkout
+        _commit(source, "second")
+        _version_check._do_check()
+        _git(clone, "pull", "--ff-only")
+        capsys.readouterr()
+        _version_check._do_check()
+        assert capsys.readouterr().err == ""
 
-    def test_network_error_returns_none(self):
-        with patch("urllib.request.urlopen", side_effect=OSError("offline")):
-            assert _fetch_latest_stable() is None
+    def test_fetched_but_not_merged_is_still_offered(self, checkout, capsys):
+        source, clone = checkout
+        _commit(source, "second")
+        _git(clone, "fetch")
+        _version_check._do_check()
+        assert "available" in capsys.readouterr().err
 
-    def test_filters_prereleases(self):
-        body = _pypi_response(
-            versions={"1.0.0": [{}], "1.1.0rc1": [{}], "1.1.0b2": [{}]},
-            info_version="1.1.0rc1",
-        )
-        with patch(
-            "urllib.request.urlopen", return_value=_FakeResponse(body.getvalue())
-        ):
-            assert _fetch_latest_stable() == "1.0.0"
+    def test_commits_only_here_offer_nothing(self, checkout, capsys):
+        _commit(checkout[1], "local work")
+        _version_check._do_check()
+        assert capsys.readouterr().err == ""
 
+    def test_another_branch_offers_nothing(self, checkout, capsys):
+        source, _ = checkout
+        _git(source, "checkout", "-b", "other")
+        _commit(source, "elsewhere")
+        _version_check._do_check()
+        assert capsys.readouterr().err == ""
 
-class TestGetLatestVersion:
-    def test_fresh_cache_short_circuits_network(self, tmp_path):
+    @pytest.mark.parametrize("args", [("--detach",), ("-b", "mine")])
+    def test_a_checkout_that_follows_nothing_asks_nobody(self, checkout, args, capsys):
+        source, clone = checkout
+        _commit(source, "second")
+        _git(clone, "checkout", *args)
+        with patch("openjarvis.cli._version_check._latest_commit") as latest:
+            _version_check._do_check()
+        latest.assert_not_called()
+        assert capsys.readouterr().err == ""
+
+    def test_the_remote_is_asked_once_a_day(self, checkout, capsys):
+        source, _ = checkout
+        _version_check._do_check()
+        _commit(source, "second")
+        _version_check._do_check()
+        assert capsys.readouterr().err == ""
+
         cache = _version_check._CACHE_PATH
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(
-            json.dumps({"last_check": time.time(), "latest_version": "9.9.9"})
+        data = json.loads(cache.read_text())
+        data["last_check"] = time.time() - 999_999
+        cache.write_text(json.dumps(data))
+        _version_check._do_check()
+        assert "available" in capsys.readouterr().err
+
+    def test_a_remote_that_cannot_be_reached_is_not_remembered(self, checkout, capsys):
+        source, clone = checkout
+        _git(clone, "remote", "set-url", "origin", str(source.parent / "gone"))
+        _version_check._do_check()
+        assert capsys.readouterr().err == ""
+        assert not _version_check._CACHE_PATH.exists()
+
+    @pytest.mark.parametrize(
+        "text", ["", "[]", '{"last_check": 9999999999, "latest_version": "9.9.9"}']
+    )
+    def test_a_cache_without_a_commit_is_replaced(self, checkout, text, capsys):
+        _version_check._CACHE_PATH.write_text(text)
+        _version_check._do_check()
+        assert capsys.readouterr().err == ""
+        assert "commit" in json.loads(_version_check._CACHE_PATH.read_text())
+
+    def test_git_never_asks_for_a_password(self, tmp_path):
+        with patch("openjarvis.cli._version_check.subprocess.run") as run:
+            _version_check._git(tmp_path, "ls-remote")
+        assert run.call_args.kwargs["env"]["GIT_TERMINAL_PROMPT"] == "0"
+        assert run.call_args.kwargs["env"]["GCM_INTERACTIVE"] == "never"
+
+    def test_a_copy_that_is_not_a_checkout_offers_nothing(self, monkeypatch, capsys):
+        monkeypatch.setattr(
+            "openjarvis.cli._install_detect.detect_install",
+            lambda: InstallInfo("pypi"),
         )
-        with patch("urllib.request.urlopen") as mock_open:
-            assert _get_latest_version("1.0.0") == "9.9.9"
-            mock_open.assert_not_called()
-
-    def test_stale_cache_refetches(self, tmp_path):
-        cache = _version_check._CACHE_PATH
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(
-            json.dumps({"last_check": time.time() - 999_999, "latest_version": "0.0.1"})
-        )
-        body = _pypi_response(versions={"1.2.3": [{}]}, info_version="1.2.3")
-        with patch(
-            "urllib.request.urlopen", return_value=_FakeResponse(body.getvalue())
-        ):
-            assert _get_latest_version("1.0.0") == "1.2.3"
-
-    def test_empty_version_is_not_cached(self, tmp_path):
-        """An empty PyPI ``info.version`` must not poison the cache for 24h."""
-        cache = _version_check._CACHE_PATH
-        body = _pypi_response(versions={}, info_version="")
-        with patch(
-            "urllib.request.urlopen", return_value=_FakeResponse(body.getvalue())
-        ):
-            assert _get_latest_version("1.0.0") is None
-        assert not cache.exists(), "empty version must not be written to cache"
-
-    def test_cached_empty_string_returns_none(self, tmp_path):
-        """A previously-cached empty string from older builds must not crash."""
-        cache = _version_check._CACHE_PATH
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(json.dumps({"last_check": time.time(), "latest_version": ""}))
-        with patch("urllib.request.urlopen") as mock_open:
-            assert _get_latest_version("1.0.0") is None
-            mock_open.assert_not_called()
+        with patch("openjarvis.cli._version_check.subprocess.run") as run:
+            _version_check._do_check()
+        run.assert_not_called()
+        assert capsys.readouterr().err == ""
 
 
 class TestCheckForUpdates:
-    @pytest.mark.parametrize(
-        "version", ["0.0.0+unknown", "0.0.1.dev1+unknown.gc1af3c94"]
-    )
-    def test_unknown_source_version_never_prompts_or_fetches(
-        self, monkeypatch, version
-    ):
-        monkeypatch.setattr("openjarvis.__version__", version)
-        with patch("openjarvis.cli._version_check._get_latest_version") as latest:
-            _version_check._do_check()
-        latest.assert_not_called()
-
     @patch("openjarvis.cli._version_check._do_check")
     def test_runs_for_ask_command(self, mock_do):
         check_for_updates("ask")

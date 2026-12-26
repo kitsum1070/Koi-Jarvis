@@ -1,11 +1,11 @@
 /**
- * Drives the built app with Playwright's Electron support and saves
+ * Drives the real app with nothing on the screen (hidden.cjs) and saves
  * screenshots to %TEMP%.
  *
  *   node scripts/drive.cjs [message ...]
  *
  * By default the buddy talks to scripts/mock-jarvis.cjs on a spare port; set
- * OPENJARVIS_URL to drive it against a real `jarvis serve` instead. Audio is
+ * OPENJARVIS_URL to drive it against a test server instead (never the one on port 8000). Audio is
  * muted (--mute-audio) and a throwaway profile folder keeps your settings
  * untouched. Set BUDDY_SHOT to also save the first reply to that path.
  *
@@ -15,7 +15,7 @@
  * (buddy-lyrics-*.png) against the mock's song, and checks that they never
  * cover her face or the bubble. scripts/lyrics-looks.cjs covers every design.
  */
-const { _electron: electron } = require('playwright');
+const { electron } = require('./hidden.cjs');
 const { mkdtempSync, rmSync, copyFileSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { tmpdir } = require('node:os');

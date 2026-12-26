@@ -6,8 +6,9 @@ import logging
 import os
 import signal
 import subprocess
+import sys
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,11 @@ _SAFE_ENV_VARS = frozenset(
         "TMPDIR",
         "TZ",
     }
+)
+
+# Windows programs cannot start reliably without these.
+_SAFE_WINDOWS_ENV_VARS = frozenset(
+    {"SYSTEMROOT", "COMSPEC", "PATHEXT", "TEMP", "TMP", "USERPROFILE"}
 )
 
 
@@ -50,6 +56,8 @@ def build_safe_env(
     """
     env: Dict[str, str] = {}
     allowed = _SAFE_ENV_VARS | frozenset(passthrough or [])
+    if sys.platform == "win32":
+        allowed |= _SAFE_WINDOWS_ENV_VARS
     for key in allowed:
         val = os.environ.get(key)
         if val is not None:
@@ -61,6 +69,17 @@ def build_safe_env(
 
 def kill_process_tree(pid: int) -> None:
     """Kill a process and all its children (best effort)."""
+    if sys.platform == "win32":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(pid)],
+                capture_output=True,
+                timeout=10,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            logger.debug("Failed to kill process %d: %s", pid, exc)
+        return
     try:
         os.killpg(os.getpgid(pid), signal.SIGTERM)
     except (OSError, ProcessLookupError) as exc:
@@ -91,6 +110,14 @@ def run_sandboxed(
     env = build_safe_env(passthrough=env_passthrough, extra=env_extra)
     cwd = working_dir if working_dir and os.path.isdir(working_dir) else None
 
+    if sys.platform == "win32":
+        isolation: Dict[str, Any] = {
+            "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP
+            | subprocess.CREATE_NO_WINDOW
+        }
+    else:
+        isolation = {"start_new_session": True}
+
     result = SandboxResult()
     try:
         proc = subprocess.Popen(
@@ -102,7 +129,7 @@ def run_sandboxed(
             text=True,
             env=env,
             cwd=cwd,
-            preexec_fn=os.setsid,  # New process group
+            **isolation,
         )
         try:
             stdout, stderr = proc.communicate(timeout=timeout)

@@ -113,6 +113,28 @@ def test_ok_after_a_question_is_an_answer_for_the_model(last_reply):
     assert match_acknowledgement("ok", last_reply) is None
 
 
+@pytest.mark.parametrize("text", ["ok", "sure", "OK!", "okay thanks", "fine"])
+@pytest.mark.parametrize(
+    "last_reply",
+    [
+        "\u8981\u6211\u5e6b\u4f60\u958b\u555f Spotify \u55ce\uff1f",
+        "\u8981\u5514\u8981\u6211\u5e6b\u4f60\u8a2d\u5b9a\u63d0\u9192",
+        "\u6211\u53ef\u4ee5\u5e6b\u4f60\u52a0\u5165\u6e05\u55ae\uff0c\u8981\u55ce\uff1f",
+        "Shall I add it\uff1f",
+        "Add it to your tasks\ufe56",
+    ],
+)
+def test_ok_after_a_question_in_chinese_is_an_answer_for_the_model(text, last_reply):
+    assert match_acknowledgement(text, last_reply) is None
+
+
+def test_ok_after_a_statement_in_chinese_is_acknowledged():
+    assert (
+        match_acknowledgement("ok", "\u5df2\u7d93\u52a0\u5165\u6e05\u55ae\u3002")
+        == "OK."
+    )
+
+
 def test_ok_after_a_statement_is_acknowledged():
     last = (
         "Reminder #2 set for 20:00 today (Mon 30 Nov): do the lecture check in. "
@@ -220,6 +242,21 @@ def test_orchestrator_leaves_ok_after_a_question_to_the_model():
     ctx.conversation.add(Message(role=Role.USER, content="the buddy freezes"))
     ctx.conversation.add(
         Message(role=Role.ASSISTANT, content="Shall I start a Claude Code session?")
+    )
+    OrchestratorAgent(engine, "m", tools=[_VoiceClip()]).run("ok", context=ctx)
+    engine.generate.assert_called()
+
+
+def test_orchestrator_leaves_ok_after_a_question_in_chinese_to_the_model():
+    engine = MagicMock()
+    engine.generate.return_value = {"content": "\u597d\u3002", "tool_calls": []}
+    ctx = AgentContext()
+    ctx.conversation.add(Message(role=Role.USER, content="spotify"))
+    ctx.conversation.add(
+        Message(
+            role=Role.ASSISTANT,
+            content="\u8981\u6211\u5e6b\u4f60\u958b\u555f Spotify \u55ce\uff1f",
+        )
     )
     OrchestratorAgent(engine, "m", tools=[_VoiceClip()]).run("ok", context=ctx)
     engine.generate.assert_called()

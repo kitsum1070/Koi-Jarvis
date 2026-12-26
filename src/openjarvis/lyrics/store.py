@@ -82,7 +82,8 @@ CREATE TABLE IF NOT EXISTS matches (
     checked_at REAL,
     offset_ms INTEGER NOT NULL DEFAULT 0,
     hidden INTEGER NOT NULL DEFAULT 0,
-    rejected_ids TEXT NOT NULL DEFAULT '[]'
+    rejected_ids TEXT NOT NULL DEFAULT '[]',
+    chosen TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
@@ -93,9 +94,20 @@ CREATE TABLE IF NOT EXISTS details (
     data TEXT NOT NULL,
     fetched_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS artists (
+    fartist TEXT PRIMARY KEY,
+    names TEXT NOT NULL,
+    fetched_at REAL NOT NULL
+);
 """
+#: Raised when the rules for choosing lyrics change (choose.py): lyrics chosen by
+#: older rules are looked up again the next time their song plays.
+RULES = 2
 #: Song details found missing are asked for again after this long.
 DETAILS_NONE_TTL_S = 7 * 24 * 3600.0
+#: A performer's other names hardly ever change.
+ARTIST_TTL_S = 90 * 24 * 3600.0
+ARTIST_NONE_TTL_S = 7 * 24 * 3600.0
 
 
 @dataclass
@@ -129,6 +141,8 @@ class Match:
     hidden: bool = False
     #: "provider:provider_id" of lyrics the user marked wrong for this song.
     rejected_ids: list[str] = field(default_factory=list)
+    #: The lyrics the user picked for this song, over whatever ranks first.
+    chosen: str = ""
 
     def expired(self, now: float) -> bool:
         if self.status in ("none", ""):
@@ -159,6 +173,7 @@ class LyricsStore:
             conn = sqlite3.connect(str(self.path), check_same_thread=False)
             conn.executescript(_SCHEMA)
             conn.execute("SELECT count(*) FROM songs").fetchone()
+            self._upgrade(conn)
             return conn
         except sqlite3.DatabaseError:
             logger.warning("The lyrics cache was unreadable; starting a new one")
@@ -173,7 +188,34 @@ class LyricsStore:
                 self.path.unlink(missing_ok=True)
             conn = sqlite3.connect(str(self.path), check_same_thread=False)
             conn.executescript(_SCHEMA)
+            self._upgrade(conn)
             return conn
+
+    @staticmethod
+    def _upgrade(conn: sqlite3.Connection) -> None:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(lyrics)")}
+        if "note" not in columns:
+            conn.execute("ALTER TABLE lyrics ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(matches)")}
+        if "chosen" not in columns:
+            conn.execute(
+                "ALTER TABLE matches ADD COLUMN chosen TEXT NOT NULL DEFAULT ''"
+            )
+        row = conn.execute("SELECT value FROM meta WHERE key = 'rules'").fetchone()
+        if row is None or int(row[0]) < RULES:
+            # A song whose timing was set, or whose lyrics were corrected by hand,
+            # keeps what it has: the timing belongs to those very lyrics.
+            conn.execute(
+                "DELETE FROM lyrics WHERE song_key NOT IN (SELECT song_key FROM "
+                "matches WHERE offset_ms != 0 OR rejected_ids != '[]' "
+                "OR chosen != '')"
+            )
+            conn.execute("UPDATE matches SET status = '' WHERE status = 'none'")
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('rules', ?)",
+                (str(RULES),),
+            )
+        conn.commit()
 
     def close(self) -> None:
         with self._lock:
@@ -275,8 +317,8 @@ class LyricsStore:
                 cur = self._conn.execute(
                     "INSERT INTO lyrics (song_key, rank, provider, provider_id, title, "
                     "artist, album, duration_ms, synced, plain, lyricsfile, word_sync, "
-                    "instrumental, lang, fetched_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "instrumental, lang, fetched_at, note) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         key,
                         rank,
@@ -293,6 +335,7 @@ class LyricsStore:
                         1 if c.instrumental else 0,
                         lang,
                         now,
+                        c.note,
                     ),
                 )
                 ids.append(int(cur.lastrowid))
@@ -304,7 +347,8 @@ class LyricsStore:
             rows = self._conn.execute(
                 "SELECT id, song_key, rank, provider, provider_id, title, artist, "
                 "album, duration_ms, "
-                "synced, plain, lyricsfile, word_sync, instrumental, lang FROM lyrics "
+                "synced, plain, lyricsfile, word_sync, instrumental, lang, note "
+                "FROM lyrics "
                 "WHERE song_key = ? ORDER BY rank",
                 (key,),
             ).fetchall()
@@ -315,7 +359,8 @@ class LyricsStore:
             row = self._conn.execute(
                 "SELECT id, song_key, rank, provider, provider_id, title, artist, "
                 "album, duration_ms, "
-                "synced, plain, lyricsfile, word_sync, instrumental, lang FROM lyrics "
+                "synced, plain, lyricsfile, word_sync, instrumental, lang, note "
+                "FROM lyrics "
                 "WHERE id = ?",
                 (lyrics_id,),
             ).fetchone()
@@ -339,6 +384,7 @@ class LyricsStore:
                 lyricsfile=r[11],
                 has_word_sync=bool(r[12]),
                 instrumental=bool(r[13]),
+                note=r[15],
             ),
             lang=r[14],
         )
@@ -349,7 +395,7 @@ class LyricsStore:
         with self._lock:
             row = self._conn.execute(
                 "SELECT song_key, lyrics_id, status, checked_at, offset_ms, hidden, "
-                "rejected_ids "
+                "rejected_ids, chosen "
                 "FROM matches WHERE song_key = ?",
                 (key,),
             ).fetchone()
@@ -360,18 +406,26 @@ class LyricsStore:
         except (ValueError, TypeError):
             rejected = []
         return Match(
-            row[0], row[1], row[2], row[3], int(row[4] or 0), bool(row[5]), rejected
+            row[0],
+            row[1],
+            row[2],
+            row[3],
+            int(row[4] or 0),
+            bool(row[5]),
+            rejected,
+            row[7],
         )
 
     def _save_match(self, m: Match) -> None:
         with self._lock:
             self._conn.execute(
                 "INSERT INTO matches (song_key, lyrics_id, status, checked_at, "
-                "offset_ms, hidden, rejected_ids) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(song_key) DO UPDATE SET "
+                "offset_ms, hidden, rejected_ids, chosen) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(song_key) DO UPDATE SET "
                 "lyrics_id = excluded.lyrics_id, status = excluded.status, "
                 "checked_at = excluded.checked_at, offset_ms = excluded.offset_ms, "
-                "hidden = excluded.hidden, rejected_ids = excluded.rejected_ids",
+                "hidden = excluded.hidden, rejected_ids = excluded.rejected_ids, "
+                "chosen = excluded.chosen",
                 (
                     m.song_key,
                     m.lyrics_id,
@@ -380,6 +434,7 @@ class LyricsStore:
                     m.offset_ms,
                     1 if m.hidden else 0,
                     json.dumps(m.rejected_ids),
+                    m.chosen,
                 ),
             )
             self._conn.commit()
@@ -410,8 +465,54 @@ class LyricsStore:
         m = self.match(key) or Match(key)
         if ref not in m.rejected_ids:
             m.rejected_ids.append(str(ref))
+        if m.chosen == ref:
+            m.chosen = ""
         self._save_match(m)
         return m
+
+    def choose(self, key: str, ref: str) -> Match:
+        """The user's own pick; it stands until they pick again or reject it."""
+        m = self.match(key) or Match(key)
+        m.chosen = ref
+        m.rejected_ids = [r for r in m.rejected_ids if r != ref]
+        self._save_match(m)
+        return m
+
+    def forget_lyrics(self, key: str) -> None:
+        """Drops what was found for a song, so it is looked up again; timing stays."""
+        with self._lock:
+            self._conn.execute("DELETE FROM lyrics WHERE song_key = ?", (key,))
+            self._conn.execute(
+                "UPDATE matches SET status = '', lyrics_id = NULL, chosen = '', "
+                "rejected_ids = '[]' WHERE song_key = ?",
+                (key,),
+            )
+            self._conn.commit()
+
+    def artist_names(self, artist: str) -> Optional[list[str]]:
+        """A performer's other names, once looked up; None when not (or long ago)."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT names, fetched_at FROM artists WHERE fartist = ?",
+                (fold(artist),),
+            ).fetchone()
+        if not row:
+            return None
+        try:
+            names = [str(n) for n in json.loads(row[0])]
+        except (ValueError, TypeError):
+            return None
+        ttl = ARTIST_TTL_S if names else ARTIST_NONE_TTL_S
+        return names if time.time() - float(row[1]) <= ttl else None
+
+    def save_artist_names(self, artist: str, names: list[str]) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO artists (fartist, names, fetched_at) "
+                "VALUES (?, ?, ?)",
+                (fold(artist), json.dumps(names, ensure_ascii=False), time.time()),
+            )
+            self._conn.commit()
 
     def details(
         self, key: str, now: Optional[float] = None
@@ -449,6 +550,7 @@ class LyricsStore:
             self._conn.execute("DELETE FROM matches")
             self._conn.execute("DELETE FROM lyrics")
             self._conn.execute("DELETE FROM songs")
+            self._conn.execute("DELETE FROM artists")
             self._conn.commit()
             try:
                 self._conn.execute("VACUUM")

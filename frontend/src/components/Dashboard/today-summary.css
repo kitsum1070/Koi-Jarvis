@@ -1,0 +1,89 @@
+.today {
+  container-type: inline-size;
+  padding: 14px 18px;
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-sm);
+}
+.today-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  margin-bottom: 4px;
+}
+.today-head > svg {
+  flex: none;
+  color: var(--color-accent);
+}
+.today-head h2 {
+  font-size: 0.9375rem;
+  font-weight: 650;
+}
+.today-head a {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin: 0 -6px 0 auto;
+  border-radius: 8px;
+  color: var(--color-text-secondary);
+}
+.today-head a:hover {
+  background: var(--color-bg-secondary);
+  color: var(--color-text);
+}
+.today-lines {
+  display: grid;
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
+  gap: 6px 16px;
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+.today-lines > li {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+}
+.today-label {
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.today-label.overdue {
+  color: var(--color-error);
+}
+.today-text {
+  overflow-wrap: anywhere;
+}
+.today-place {
+  margin-left: 8px;
+  color: var(--color-text-secondary);
+  font-size: 0.8125rem;
+}
+.today-note {
+  color: var(--color-text-secondary);
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+.today-lines:not(:empty) + .today-note,
+.today-note + .today-note {
+  margin-top: 6px;
+}
+.today-note a,
+.today-lines a {
+  color: var(--color-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.today-skeleton {
+  height: 14px;
+  margin: 8px 0;
+  border-radius: 6px;
+  background: var(--color-bg-secondary);
+}
+.today :focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}

@@ -93,18 +93,60 @@ describe('JarvisClient.watchReminders', () => {
     vi.useFakeTimers();
     try {
       const { client, sockets } = setup(() => new Response('{}'));
-      const seen: { text: string; note: string }[] = [];
-      const stop = client.watchReminders((r) => seen.push(r), 1000);
+      const seen: unknown[] = [];
+      const snoozed: number[] = [];
+      const stop = client.watchReminders(
+        (r) => seen.push(r),
+        (origin) => snoozed.push(origin),
+        1000,
+      );
       expect(sockets).toHaveLength(1);
-      expect(sockets[0]!.url).toBe('ws://127.0.0.1:8123/v1/agents/events');
+      expect(sockets[0]!.url).toBe('ws://127.0.0.1:8123/v1/agents/events?reminders=1&summary=1');
       sockets[0]!.onmessage?.({
         data: JSON.stringify({
           type: 'reminder_due',
-          data: { text: 'cook dinner', note: 'Due 16:30' },
+          data: { id: 12, origin: 5, text: 'cook dinner', note: 'Due 16:30' },
         }),
       });
+      sockets[0]!.onmessage?.({
+        data: JSON.stringify({
+          type: 'reminder_due',
+          data: { text: '2 reminders were missed.', note: 'rent, mum', missed: 2 },
+        }),
+      });
+      // From a Jarvis older than her.
+      sockets[0]!.onmessage?.({
+        data: JSON.stringify({ type: 'reminder_due', data: { text: 'stretch' } }),
+      });
       sockets[0]!.emit('tool_call_start');
-      expect(seen).toEqual([{ text: 'cook dinner', note: 'Due 16:30' }]);
+      sockets[0]!.onmessage?.({
+        data: JSON.stringify({ type: 'reminder_snoozed', data: { id: 12, origin: 5 } }),
+      });
+      expect(snoozed).toEqual([5]);
+      expect(seen).toEqual([
+        { id: 12, origin: 5, text: 'cook dinner', note: 'Due 16:30' },
+        {
+          id: null,
+          origin: null,
+          text: '2 reminders were missed.',
+          note: 'rent, mum',
+          missed: 2,
+        },
+        { id: null, origin: null, text: 'stretch', note: '' },
+      ]);
+      sockets[0]!.onmessage?.({
+        data: JSON.stringify({
+          type: 'morning_summary',
+          data: { text: 'Today\n10:00 Lecture', note: 'Morning summary' },
+        }),
+      });
+      expect(seen.at(-1)).toEqual({
+        id: null,
+        origin: -1,
+        text: 'Today\n10:00 Lecture',
+        note: 'Morning summary',
+        summary: true,
+      });
       sockets[0]!.onclose?.({});
       vi.advanceTimersByTime(1000);
       expect(sockets).toHaveLength(2);
@@ -141,6 +183,7 @@ describe('JarvisClient.chat', () => {
       messages: [{ role: 'user', content: 'bg music' }],
       stream: true,
       memory_context: false,
+      from_koi: true,
     });
     expect(body).not.toHaveProperty('tools');
   });
@@ -155,6 +198,29 @@ describe('JarvisClient.chat', () => {
     const events: string[] = [];
     await client.chat([], '', (e) => events.push(e));
     expect(events).toEqual(['tool_call_start', 'tool_call_end']);
+  });
+
+  it('shows the reply while it is written, and only when asked to', async () => {
+    const { client, fetchMock } = setup(() =>
+      streamed([
+        sse(
+          'event: reply_text\ndata: {"text":"I have "}',
+          'event: reply_text\ndata: {"text":"added',
+        ),
+        sse('event: reply_text\ndata: not json', 'event: reply_withdrawn\ndata: {}'),
+        sse('event: reply_text\ndata: {"text":"I could "}', chunk('I could not add it.')),
+        sse('data: [DONE]'),
+      ]),
+    );
+    const seen: string[] = [];
+    const show = (soFar: string) => seen.push(soFar);
+    expect(await client.chat([], '', undefined, undefined, show)).toBe('I could not add it.');
+    expect(seen).toEqual(['I have ', 'I have ', 'I have ', '', 'I could ']);
+    expect(await client.chat([], '')).toBe('I could not add it.');
+    const asked = fetchMock.mock.calls.map(
+      ([, init]) => (JSON.parse(String(init?.body)) as { preview?: boolean }).preview,
+    );
+    expect(asked).toEqual([true, undefined]);
   });
 
   it('turns an error streamed as content into an error', async () => {
@@ -240,6 +306,16 @@ describe('webSocketProtocols', () => {
 });
 
 describe('JarvisProvider.converse', () => {
+  it('ends the request when the reply is stopped', async () => {
+    const { client, fetchMock } = setup(() => streamed([sse(chunk('Hi.'), 'data: [DONE]')]));
+    const { signal } = new AbortController();
+    const messages = [{ role: 'user' as const, content: 'hi' }];
+    const chat = vi.spyOn(client, 'chat');
+    await new JarvisProvider(client, 'm').converse({ system: 's', messages, signal }, () => {});
+    expect(chat.mock.calls[0]![3]).toBe(signal);
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
   it('moves from thinking to working while a tool runs, then back', async () => {
     let sockets: FakeSocket[] = [];
     const { client, sockets: made } = setup(async () => {

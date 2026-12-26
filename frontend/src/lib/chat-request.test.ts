@@ -80,3 +80,18 @@ describe('one chat reply at a time', () => {
     expect(chatRequestRunning()).toBe(false);
   });
 });
+
+describe('a page that closes', () => {
+  it('is known as closing from the moment it is hidden for good, until it is shown again', async () => {
+    const page = new EventTarget();
+    vi.stubGlobal('window', page);
+    vi.resetModules();
+    const { pageClosing } = await import('./chat-request');
+    expect(pageClosing()).toBe(false);
+    page.dispatchEvent(new Event('pagehide'));
+    expect(pageClosing()).toBe(true);
+    page.dispatchEvent(new Event('pageshow'));
+    expect(pageClosing()).toBe(false);
+    vi.unstubAllGlobals();
+  });
+});

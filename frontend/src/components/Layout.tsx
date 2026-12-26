@@ -4,7 +4,7 @@ import { ApprovalBell } from './ApprovalBell';
 import { Sidebar } from './Sidebar/Sidebar';
 import { SystemPulse } from './SystemPulse';
 import { useAppStore } from '../lib/store';
-import { checkHealth } from '../lib/api';
+import { checkServerStatus, type ServerStatus } from '../lib/server-status';
 import { usePageShortcuts } from '../hooks/usePageShortcuts';
 import { useNewChat } from '../hooks/useNewChat';
 import { focusPageStart, MAIN_ID, mainRegion } from '../lib/keyboard-nav';
@@ -13,7 +13,9 @@ import { KeyboardShortcutsDialog } from './KeyboardShortcutsDialog';
 
 export function Layout() {
   const sidebarOpen = useAppStore((s) => s.sidebarOpen);
-  const [apiReachable, setApiReachable] = useState<boolean | null>(null);
+  const apiUrl = useAppStore((s) => s.settings.apiUrl);
+  const [status, setStatus] = useState<ServerStatus | null>(null);
+  const apiReachable = status ? status.reachability === 'reachable' : null;
   const shortcutHelpOpen = useAppStore((s) => s.shortcutHelpOpen);
   const newChat = useNewChat();
   usePageShortcuts(newChat);
@@ -27,6 +29,9 @@ export function Layout() {
     document.title = pageTitle(pathname);
     if (shownPath.current === pathname) return;
     shownPath.current = pathname;
+    if (window.matchMedia?.('(max-width: 767px)').matches) {
+      useAppStore.getState().setSidebarOpen(false);
+    }
     const main = mainRegion();
     const active = document.activeElement;
     if (main && active && active !== main && main.contains(active)) return;
@@ -34,18 +39,29 @@ export function Layout() {
   }, [pathname]);
 
   useEffect(() => {
-    const check = () => checkHealth().then(setApiReachable);
+    let active = true;
+    const check = () => checkServerStatus().then((result) => { if (active) setStatus(result); });
     check();
     const interval = setInterval(check, 30000);
     const onFocus = () => check();
     window.addEventListener('focus', onFocus);
     return () => {
+      active = false;
       clearInterval(interval);
       window.removeEventListener('focus', onFocus);
     };
-  }, []);
+  }, [apiUrl]);
 
   const navigate = useNavigate();
+
+  useEffect(() => {
+    const narrow = window.matchMedia('(max-width: 767px)');
+    const onChange = () => {
+      if (narrow.matches) useAppStore.getState().setSidebarOpen(false);
+    };
+    narrow.addEventListener('change', onChange);
+    return () => narrow.removeEventListener('change', onChange);
+  }, []);
 
   return (
     <div className="flex flex-col h-full w-full overflow-hidden relative" style={{ paddingTop: '3px' }}>
@@ -61,10 +77,9 @@ export function Layout() {
       </a>
       <div className="hud-backdrop" aria-hidden="true" />
       <SystemPulse apiReachable={apiReachable} />
-      <ApprovalBell />
 
       {/* Health check banner */}
-      {apiReachable === false && (
+      {status && (status.reachability === 'unreachable' || status.engine !== 'healthy') && (
         <div
           className="flex items-center gap-3 px-4 py-2 text-sm shrink-0"
           style={{
@@ -77,23 +92,28 @@ export function Layout() {
             className="w-1.5 h-1.5 rounded-full shrink-0"
             style={{ background: 'var(--color-error)' }}
           />
-          <span>Cannot reach the Jarvis server</span>
+          <span role="status">{status.reachability === 'unreachable' ? 'Cannot reach the Jarvis server' : status.engine === 'unhealthy' ? 'Jarvis reports that its engine is not ready' : 'Jarvis engine status is unknown'} · {status.target}</span>
+          <button onClick={() => { void checkServerStatus().then(setStatus); }} className="text-sm underline cursor-pointer ml-auto shrink-0">Retry</button>
           <button
-            onClick={() => navigate('/settings')}
-            className="text-sm underline cursor-pointer ml-auto shrink-0"
-            style={{ color: 'var(--color-accent)' }}
+            onClick={() => navigate('/settings?section=advanced')}
+            className="text-sm underline cursor-pointer shrink-0"
+            style={{ color: 'var(--color-text)' }}
           >
-            Change URL
+            Settings
           </button>
         </div>
       )}
 
       <div className="flex flex-1 min-h-0 relative z-10">
+        <ApprovalBell />
         <Sidebar />
         {sidebarOpen && (
           <div
             className="fixed inset-0 z-20 bg-black/40 md:hidden"
-            onClick={() => useAppStore.getState().setSidebarOpen(false)}
+            onClick={() => {
+              useAppStore.getState().setSidebarOpen(false);
+              requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[aria-label="Show sidebar"]')?.focus());
+            }}
           />
         )}
         <main

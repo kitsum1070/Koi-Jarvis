@@ -130,6 +130,7 @@ class AppleMusicConnector(BaseConnector):
     connector_id = "apple_music"
     display_name = "Apple Music"
     auth_type = "local"
+    macos_only = True
 
     def __init__(self) -> None:
         self._status = SyncStatus()

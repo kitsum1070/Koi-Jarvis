@@ -1,5 +1,20 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type {
+  MusicMatch,
+  MusicRequest,
+  MusicPatch,
+  MusicSettings,
+  MusicStatus,
+  OwnPlaylist,
+  Playlist,
+  PlaylistChange,
+  PlaylistMatch,
+  PlaylistRequest,
+  Song,
+  YouTubeAccount,
+} from '@shared/music';
 import type { Point } from '@shared/placement';
+import type { ScreenInfo } from '@shared/screens';
 import type { LookupResult, TextResult } from '@shared/translate';
 import type {
   BuddyMood,
@@ -13,27 +28,44 @@ import type {
   Settings,
   SongDetails,
   StartpageStatus,
+  WaitingReminder,
 } from '@shared/types';
-
-export interface MusicStatus {
-  playing: boolean;
-  title: string | null;
-  volume: number;
-  defaultQuery: string;
-}
 
 const api = {
   send: (text: string): Promise<ReplyEvent> => ipcRenderer.invoke('buddy:send', text),
+  /** Stops the reply being made; `send` then resolves with `stopped`. */
+  stop: (): void => ipcRenderer.send('buddy:stop'),
   onMood: (cb: (mood: BuddyMood) => void): (() => void) => {
     const handler = (_e: unknown, mood: BuddyMood) => cb(mood);
     ipcRenderer.on('buddy:mood', handler);
     return () => ipcRenderer.removeListener('buddy:mood', handler);
+  },
+  /** The reply so far while it is written; empty when it is taken back. `send` has the last word. */
+  onReplyText: (cb: (text: string) => void): (() => void) => {
+    const handler = (_e: unknown, text: string) => cb(text);
+    ipcRenderer.on('buddy:reply-text', handler);
+    return () => ipcRenderer.removeListener('buddy:reply-text', handler);
   },
   /** Messages the buddy says on her own, such as while Jarvis is starting. */
   onNotice: (cb: (reply: ReplyEvent) => void): (() => void) => {
     const handler = (_e: unknown, reply: ReplyEvent) => cb(reply);
     ipcRenderer.on('buddy:notice', handler);
     return () => ipcRenderer.removeListener('buddy:notice', handler);
+  },
+  /** Reminders that have come due and are not dismissed yet, newest first. */
+  reminders: {
+    get: (): Promise<WaitingReminder[]> => ipcRenderer.invoke('reminders:get'),
+    onChange: (cb: (waiting: WaitingReminder[]) => void): (() => void) => {
+      const handler = (_e: unknown, waiting: WaitingReminder[]) => cb(waiting);
+      ipcRenderer.on('buddy:reminders', handler);
+      return () => ipcRenderer.removeListener('buddy:reminders', handler);
+    },
+    dismiss: (id: number): void => ipcRenderer.send('reminders:dismiss', id),
+    /** Opens the dashboard's Reminders page in the browser. */
+    openPage: (): void => ipcRenderer.send('reminders:open-page'),
+    /** Sets it again for one of SNOOZE_CHOICES, and resolves to what to say about it. */
+    snooze: (id: number, choice: string): Promise<string> =>
+      ipcRenderer.invoke('reminders:snooze', id, choice),
   },
   /** Tells the main process the buddy is on screen and listening for notices. */
   ready: (): void => ipcRenderer.send('buddy:ready'),
@@ -60,11 +92,42 @@ const api = {
   music: {
     stop: (): Promise<boolean> => ipcRenderer.invoke('music:stop'),
     status: (): Promise<MusicStatus> => ipcRenderer.invoke('music:status'),
-    settings: (patch: {
-      volume?: number;
-      defaultQuery?: string;
-    }): Promise<{ volume: number; defaultQuery: string }> =>
+    settings: (patch: MusicPatch): Promise<MusicSettings> =>
       ipcRenderer.invoke('music:settings', patch),
+    /** Resolves once it plays, to what is playing then: a newer request may have won. */
+    play: (what: MusicRequest): Promise<MusicStatus> => ipcRenderer.invoke('music:play', what),
+    pause: (): Promise<MusicStatus> => ipcRenderer.invoke('music:pause'),
+    /** Carries on from a pause, or plays the last track again. */
+    resume: (): Promise<MusicStatus> => ipcRenderer.invoke('music:resume'),
+    next: (): Promise<MusicStatus> => ipcRenderer.invoke('music:next'),
+    /** Goes to the song before, or to the start of this one after a few seconds. */
+    previous: (): Promise<MusicStatus> => ipcRenderer.invoke('music:previous'),
+    shuffle: (on: boolean): Promise<MusicStatus> => ipcRenderer.invoke('music:shuffle', on),
+    seek: (seconds: number): Promise<MusicStatus> => ipcRenderer.invoke('music:seek', seconds),
+    /** Plays part of a song while the music waits; an empty link ends it. */
+    preview: (page: string): Promise<MusicStatus> => ipcRenderer.invoke('music:preview', page),
+    /** Videos and live streams on YouTube. */
+    search: (query: string): Promise<MusicMatch[]> => ipcRenderer.invoke('music:search', query),
+    songs: (words: string): Promise<Song[]> => ipcRenderer.invoke('music:songs', words),
+    playlists: (words: string): Promise<PlaylistMatch[]> =>
+      ipcRenderer.invoke('music:playlists', words),
+    playlist: (link: string): Promise<Playlist> => ipcRenderer.invoke('music:playlist', link),
+    playPlaylist: (what: PlaylistRequest): Promise<MusicStatus> =>
+      ipcRenderer.invoke('music:playPlaylist', what),
+    /** Changes one of the user's playlists on YouTube, and gives it as it is then. */
+    change: (change: PlaylistChange): Promise<Playlist & OwnPlaylist> =>
+      ipcRenderer.invoke('music:changePlaylist', change),
+    /** The user's own playlists, once signed in to YouTube. */
+    account: {
+      status: (): Promise<YouTubeAccount> => ipcRenderer.invoke('music:account'),
+      /** Opens Google's page in the browser. */
+      signIn: (): Promise<void> => ipcRenderer.invoke('music:signIn'),
+      signOut: (): Promise<YouTubeAccount> => ipcRenderer.invoke('music:signOut'),
+      /** Opens the page that lets the user's Google project use YouTube. */
+      switchOn: (): Promise<void> => ipcRenderer.invoke('music:switchOn'),
+      playlists: (): Promise<OwnPlaylist[]> => ipcRenderer.invoke('music:ownPlaylists'),
+      songs: (words: string): Promise<Song[]> => ipcRenderer.invoke('music:ownSongs', words),
+    },
   },
   /** The playing song and its lyrics, from Jarvis (see shared/lyrics.ts). */
   lyrics: {
@@ -106,6 +169,15 @@ const api = {
   translate: {
     lookup: (text: string): Promise<LookupResult> => ipcRenderer.invoke('translate:lookup', text),
     text: (text: string): Promise<TextResult> => ipcRenderer.invoke('translate:text', text),
+  },
+  /** The connected monitors. */
+  screens: {
+    get: (): Promise<ScreenInfo[]> => ipcRenderer.invoke('screens:get'),
+    onChange: (cb: (screens: ScreenInfo[]) => void): (() => void) => {
+      const handler = (_e: unknown, screens: ScreenInfo[]) => cb(screens);
+      ipcRenderer.on('screens:changed', handler);
+      return () => ipcRenderer.removeListener('screens:changed', handler);
+    },
   },
   /** Settings changed anywhere (settings panel, her right-click menu, Ctrl+scroll). */
   onSettings: (cb: (settings: Settings) => void): (() => void) => {

@@ -1,10 +1,13 @@
-"""Outlook / Microsoft 365 connector — reads email via IMAP with app password.
+"""Outlook / Microsoft 365 connector: reads email via IMAP with a password.
 
 Thin subclass of GmailIMAPConnector that defaults to the Outlook IMAP host
 and relabels documents with source='outlook'.
 
-Setup: enable 2FA on your Microsoft account, then generate an app password
-at https://account.microsoft.com/security
+Microsoft switched off passwords and app passwords for IMAP, for Microsoft 365
+from October 2022 and for Outlook.com on 16 September 2024, so a new sign-in
+needs OAuth, which this connector does not have. It is kept for mail that is
+already indexed, and is not offered as a source to add.
+https://learn.microsoft.com/exchange/clients-and-mobile-in-exchange-online/deprecation-of-basic-authentication-exchange-online
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ class OutlookConnector(GmailIMAPConnector):
 
     connector_id = "outlook"
     display_name = "Outlook / Microsoft 365"
+    retired = True
     _default_imap_host = "outlook.office365.com"
 
     def __init__(

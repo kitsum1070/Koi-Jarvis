@@ -83,6 +83,17 @@ describe('look helpers', () => {
     expect(lookAlpha(look({ backdrop: 'solid', background: 10, text: 40 })).text).toBe(1);
   });
 
+  it('keeps a picked monitor, and falls back to her screen without one', () => {
+    const monitor = { id: 7, name: 'VA249' };
+    expect(cleanLook({ screen: 'monitor', monitor })).toMatchObject({ screen: 'monitor', monitor });
+    for (const bad of [undefined, 'VA249', { id: '7', name: 'VA249' }, { id: 7 }]) {
+      expect(cleanLook({ screen: 'monitor', monitor: bad })).toMatchObject({
+        screen: 'her',
+        monitor: null,
+      });
+    }
+  });
+
   it('knows which designs go on the screen and which beside her', () => {
     expect(placedOnScreen(look())).toBe(true);
     expect(placedOnScreen(look({ islandPlace: 'her' }))).toBe(false);

@@ -17,11 +17,12 @@ import {
   ArrowRight,
   TriangleAlert,
 } from 'lucide-react';
-import { checkHealth } from '../lib/api';
+import { checkServerStatus, type ServerStatus } from '../lib/server-status';
 import { shortcutGroups } from '../lib/shortcuts';
 import { modShortcutLabel } from '../lib/platform';
 import { ShortcutTable } from '../components/KeyboardShortcutsDialog';
 import { useAppStore } from '../lib/store';
+import { ReadinessCard } from '../components/ReadinessCard';
 
 const REPO_URL = 'https://github.com/kitsum1070/Koi-Jarvis.git';
 
@@ -36,17 +37,17 @@ function detectContext(): DeployContext {
 }
 
 /** Polls /health every few seconds until the server answers. */
-function useServerHealth(pollMs = 5000): boolean | null {
-  const [healthy, setHealthy] = useState<boolean | null>(null);
+function useServerHealth(pollMs = 5000): ServerStatus | null {
+  const [healthy, setHealthy] = useState<ServerStatus | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     let timer: number | undefined;
     const check = async () => {
-      const ok = await checkHealth();
+      const status = await checkServerStatus();
       if (cancelled) return;
-      setHealthy(ok);
-      if (!ok) timer = window.setTimeout(check, pollMs);
+      setHealthy(status);
+      if (status.engine !== 'healthy') timer = window.setTimeout(check, pollMs);
     };
     check();
     return () => {
@@ -246,7 +247,7 @@ function StartChattingButton() {
   );
 }
 
-function StatusCard({ healthy, showStartCommand }: { healthy: boolean | null; showStartCommand: boolean }) {
+function StatusCard({ healthy, showStartCommand }: { healthy: ServerStatus | null; showStartCommand: boolean }) {
   return (
     <div
       className="rounded-xl p-6 mb-8 text-center"
@@ -259,7 +260,7 @@ function StatusCard({ healthy, showStartCommand }: { healthy: boolean | null; sh
         </p>
       )}
 
-      {healthy === true && (
+      {healthy?.engine === 'healthy' && (
         <div className="flex flex-col items-center gap-4">
           <div className="flex items-center gap-2 text-sm font-medium" style={{ color: 'var(--color-accent)' }}>
             <CheckCircle2 size={18} />
@@ -269,10 +270,10 @@ function StatusCard({ healthy, showStartCommand }: { healthy: boolean | null; sh
         </div>
       )}
 
-      {healthy === false && (
+      {healthy && healthy.engine !== 'healthy' && (
         <div className="flex flex-col gap-3 text-left">
           <div className="flex items-center justify-center gap-2 text-sm font-medium" style={{ color: 'var(--color-error)' }}>
-            <span>Jarvis isn&rsquo;t answering</span>
+            <span>{healthy.reachability === 'unreachable' ? 'Cannot reach Jarvis' : healthy.engine === 'unhealthy' ? 'The Jarvis engine is not ready' : 'Jarvis engine status is unknown'}</span>
           </div>
           {showStartCommand ? (
             <>
@@ -347,7 +348,7 @@ function InstallOnWindows() {
       <Text>
         Windows 10 or 11, with 8 GB of RAM or more. Install Git, uv, Node.js 22.22 or later, Rust
         with the Visual Studio C++ build tools, and Ollama first; the setup script names the install
-        command for anything missing. uv fetches a suitable Python (3.10 to 3.13) if you
+        command for anything missing. uv fetches a suitable Python (3.11 to 3.13) if you
         don&rsquo;t have one.
       </Text>
       <CodeBlock
@@ -488,18 +489,22 @@ function QuickListsGuide() {
           the number after <Code>{'"chat":{"id":'}</Code>.
         </li>
         <li>
-          On the Agents page, create an agent with the <Code>quick_list_*</Code> tools. In its
-          Messaging tab choose Telegram, paste the token and your chat ID, and click Connect.
+          On the Data Sources page, open Messaging Channels and choose the assistant that should
+          answer. Next to Telegram click Set Up, paste the token and your chat ID, and click Connect.
+        </li>
+        <li>
+          To write in your own words as well as with commands, open that assistant on the Agents page,
+          choose Edit next to Configuration and switch on the list tools under Reminders and lists.
         </li>
       </Steps>
       <Warning>
-        Always fill in the chat ID. Without it, anyone who finds the bot can read and change your
-        lists.
+        Only the chat IDs you enter can use the bot. Everyone in a listed group chat can read and
+        change your lists.
       </Warning>
       <Text muted>
         Send <Code>/help</Code> to the bot to check it works.
       </Text>
-      <PageLink to="/agents">Open Agents</PageLink>
+      <PageLink to="/data-sources?tab=messaging">Open Messaging Channels</PageLink>
       <GuidePath file="quick-lists-telegram.md" />
     </Section>
   );
@@ -559,6 +564,8 @@ export function GetStartedPage() {
   return (
     <div className="flex-1 overflow-y-auto">
       <div className="max-w-2xl mx-auto px-6 py-16">
+          <ReadinessCard />
+          <p className="mb-6 text-xs text-[var(--color-text-secondary)]">The launcher opens a separate Firefox profile when available. Closing that window and Koi stops a server started by the launcher. With the default-browser fallback, use Quit Jarvis in Koi to stop it.</p>
         {context === 'hosted' && <HostedView />}
         {context === 'selfhosted' && <SelfHostedView />}
       </div>

@@ -154,3 +154,23 @@ def test_show_toast_off_windows_raises_without_running_anything(monkeypatch):
     with pytest.raises(RuntimeError, match="only shown on Windows"):
         notify.show_toast("t", "b")
     assert calls == []
+
+
+def test_withdraw_toast_names_the_same_tag_group_and_app(windows, monkeypatch):
+    calls = _fake_run(monkeypatch, stdout=b"withdrawn")
+    notify.withdraw_toast("r-42")
+    script = _script(calls[0][0])
+    assert f"History.Remove('r42', 'reminders', '{notify.APP_ID}')" in script
+    assert "$toast.Group = 'reminders'" in notify._SCRIPT_PATH.read_text("utf-8")
+
+
+def test_withdraw_toast_reports_a_failure(windows, monkeypatch):
+    _fake_run(monkeypatch, stdout=b"", stderr=b"no such type", code=1)
+    with pytest.raises(RuntimeError, match="no such type"):
+        notify.withdraw_toast("r42")
+
+
+def test_withdraw_toast_off_windows_raises(monkeypatch):
+    monkeypatch.setattr(notify, "sys", types.SimpleNamespace(platform="linux"))
+    with pytest.raises(RuntimeError, match="only shown on Windows"):
+        notify.withdraw_toast("r42")

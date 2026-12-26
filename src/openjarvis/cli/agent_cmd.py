@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import sys
 import threading
-from typing import Optional
+from typing import Any, Optional
 
 import click
 from rich.console import Console
@@ -94,6 +95,62 @@ def list_agents() -> None:
         console.print(f"[red]Error:[/red] {escape(str(exc))}")
 
 
+def _at_a_terminal() -> bool:
+    return sys.stdin.isatty()
+
+
+def _uses_mcp_servers(config: Any) -> bool:
+    """Whether the agent would get tools from servers set up in config.toml."""
+    if config.get("mcp_tools", True) is False:
+        return False
+    from openjarvis.core.config import load_config
+
+    try:
+        mcp = load_config().tools.mcp
+        return bool(mcp.enabled and mcp.servers)
+    except Exception:  # noqa: BLE001 - no readable config, so no servers either
+        return False
+
+
+def _agree_to_risks(agent_type: str, config: Any) -> dict[str, Any]:
+    """Ask before an agent gets tools that act without asking.
+
+    Returns the settings to add: none after a yes, or the ones that leave
+    those tools out. Only a person at a terminal is asked, so scripts that
+    create agents keep working.
+    """
+    from openjarvis.agents.risks import runs_code, unasked_tools
+    from openjarvis.agents.tool_resolver import switch_tools
+
+    if not _at_a_terminal():
+        return {}
+    if runs_code(agent_type):
+        click.echo(
+            f"\nA {agent_type} agent runs code and changes files. In a chat or a "
+            "messaging app it does so without asking you first."
+        )
+        if not click.confirm("Create it?", default=False):
+            click.echo("No agent was created.")
+            raise SystemExit(1)
+    risky = unasked_tools(config)
+    servers = _uses_mcp_servers(config)
+    if not risky and not servers:
+        return {}
+    click.echo("\nIn a chat or a messaging app, the agent uses these without asking:")
+    for name, reason in risky.items():
+        click.echo(f"  {name}: {reason}")
+    if servers:
+        click.echo("  Tools from the MCP servers in config.toml")
+    if click.confirm("Give them to the agent?", default=False):
+        return {}
+    click.echo("The agent is created without them.")
+    without: dict[str, Any] = {"mcp_tools": False} if servers else {}
+    if risky:
+        off = {*risky, "browser"} if "browser_click" in risky else set(risky)
+        without["tools"] = switch_tools(config.get("tools"), (), off)
+    return without
+
+
 @agent.command("create")
 @click.option("--name", "-n", required=True, help="Agent name")
 @click.option("--template", "-t", default=None, help="Template ID to use")
@@ -103,10 +160,16 @@ def create_agent(name: str, template: Optional[str], agent_type: str) -> None:
     console = Console(stderr=True)
     try:
         mgr = _get_manager()
+        config: dict[str, Any] = {}
         if template:
-            result = mgr.create_from_template(template, name)
+            agent_type, config = mgr.template_config(template)
+        without = _agree_to_risks(agent_type, config)
+        if template:
+            result = mgr.create_from_template(template, name, overrides=without)
         else:
-            result = mgr.create_agent(name=name, agent_type=agent_type)
+            result = mgr.create_agent(
+                name=name, agent_type=agent_type, config=without or None
+            )
         console.print(
             f"[green]Created agent:[/green] {result['id']} ({result['name']})"
         )
@@ -169,7 +232,7 @@ def tasks(agent_id: str) -> None:
 @agent.command("pause")
 @click.argument("agent_id")
 def pause(agent_id: str) -> None:
-    """Pause an agent."""
+    """Pause an agent: no scheduled runs, and no answers to messages."""
     console = Console(stderr=True)
     try:
         mgr = _get_manager()
@@ -402,6 +465,31 @@ def _run_tick_with_live_trace(executor, agent_id: str, console: Console) -> None
                 bus.unsubscribe(et, cb)
 
 
+def _prompt_schedule() -> tuple:
+    """Ask for a schedule until it is one the scheduler can run."""
+    from openjarvis.agents.schedule import schedule_problem
+
+    schedule_type = click.prompt(
+        "Schedule type",
+        type=click.Choice(["cron", "interval", "manual"]),
+        default="manual",
+    )
+    while True:
+        value = ""
+        if schedule_type == "cron":
+            value = click.prompt("Cron expression", default="0 9 * * *")
+        elif schedule_type == "interval":
+            value = click.prompt("Interval (seconds)", type=int, default=3600)
+        problem = schedule_problem(
+            {"schedule_type": schedule_type, "schedule_value": value}
+        )
+        if not problem:
+            return schedule_type, value
+        click.echo(problem)
+        if schedule_type == "cron":
+            click.echo('For example, "0 9 * * *" is every day at 9:00.')
+
+
 @agent.command()
 def launch():
     """Interactive agent launcher."""
@@ -432,16 +520,7 @@ def launch():
             "What should this agent focus on? (research topic / instruction)"
         ).strip()
 
-    schedule_type = click.prompt(
-        "Schedule type",
-        type=click.Choice(["cron", "interval", "manual"]),
-        default="manual",
-    )
-    schedule_value = ""
-    if schedule_type == "cron":
-        schedule_value = click.prompt("Cron expression", default="0 9 * * *")
-    elif schedule_type == "interval":
-        schedule_value = click.prompt("Interval (seconds)", type=int, default=3600)
+    schedule_type, schedule_value = _prompt_schedule()
     max_cost = click.prompt("Budget limit ($, 0=unlimited)", type=float, default=0.0)
     config = {
         "schedule_type": schedule_type,
@@ -449,21 +528,17 @@ def launch():
         "max_cost": max_cost,
     }
     manager = _get_manager()
+    config["instruction"] = instruction
     if template:
-        # Pass the instruction as an override so create_from_template can
-        # expand the template's {instruction} placeholder into system_prompt.
+        # The template's {instruction} placeholder is filled from the config.
+        agent_type, settings = manager.template_config(template["id"], config)
+        without = _agree_to_risks(agent_type, settings)
         agent_data = manager.create_from_template(
-            template["id"],
-            name=name,
-            overrides={"instruction": instruction},
+            template["id"], name=name, overrides={**config, **without}
         )
-        agent_config = agent_data.get("config", {})
-        agent_config.update(config)
-        manager.update_agent(agent_data["id"], config=agent_config)
-        agent_data = manager.get_agent(agent_data["id"])
     else:
         agent_type = click.prompt("Agent type", default="monitor_operative")
-        config["instruction"] = instruction
+        config.update(_agree_to_risks(agent_type, config))
         agent_data = manager.create_agent(
             name=name, agent_type=agent_type, config=config
         )
@@ -504,6 +579,15 @@ def stop_agent(agent_id):
     click.echo(f'Agent "{agent_data["name"]}" deregistered from scheduler')
 
 
+def _refuse_over_budget(agent_data: Any) -> None:
+    """Say why nothing would happen instead of starting a run that stops."""
+    from openjarvis.agents.budget import budget_message, over_budget
+
+    if agent_data and over_budget(agent_data):
+        click.echo(budget_message(agent_data), err=True)
+        raise SystemExit(1)
+
+
 @agent.command("run")
 @click.argument("agent_id")
 def run_agent(agent_id):
@@ -516,6 +600,8 @@ def run_agent(agent_id):
     if agent_data["status"] == "archived":
         click.echo(f"Agent {agent_id} is archived and cannot be run", err=True)
         raise SystemExit(1)
+
+    _refuse_over_budget(agent_data)
 
     # Refuse to run an agent with nothing to do: no standing instruction and
     # no queued message means every tick would spin on an empty prompt.
@@ -737,11 +823,7 @@ def daemon():
     if scheduler is None:
         click.echo("Scheduler not available (agent_manager not configured)", err=True)
         raise SystemExit(1)
-    manager = system.agent_manager
-    for agent_data in manager.list_agents():
-        cfg = agent_data.get("config", {})
-        if cfg.get("schedule_type") in ("cron", "interval"):
-            scheduler.register_agent(agent_data["id"])
+    scheduler.sync()
     scheduler.start()
     n = len(scheduler.registered_agents)
     click.echo(f"Scheduler running ({n} agents). Ctrl+C to stop.")
@@ -825,6 +907,7 @@ def ask(agent_id, message, auto_approve):
     """Ask an agent a question (immediate response)."""
     manager = _get_manager()
     agent_id = _resolve_agent_id(manager, agent_id)
+    _refuse_over_budget(manager.get_agent(agent_id))
     manager.send_message(agent_id, message, mode="immediate")
     console = Console()
     console.print("[bold]Asking agent…[/bold]")

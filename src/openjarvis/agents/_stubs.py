@@ -14,8 +14,10 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from openjarvis.core.config import load_config
+from openjarvis.core.documents import write_out
 from openjarvis.core.events import EventBus, EventType
-from openjarvis.core.types import Conversation, Message, Role, ToolResult
+from openjarvis.core.run_control import check_stopped
+from openjarvis.core.types import Conversation, Document, Message, Role, ToolResult
 from openjarvis.engine._stubs import InferenceEngine
 
 _ALLOWED_ENGINE_OPTION_KEYS = frozenset({"num_ctx", "num_gpu"})
@@ -28,6 +30,10 @@ class AgentContext:
     conversation: Conversation = field(default_factory=Conversation)
     tools: List[str] = field(default_factory=list)
     memory_results: List[Any] = field(default_factory=list)
+    # Base64 pictures and files sent with this input. Only agents with
+    # ``accepts_attachments`` look at them.
+    images: List[str] = field(default_factory=list)
+    documents: List[Document] = field(default_factory=list)
     metadata: Dict[str, Any] = field(default_factory=dict)
 
 
@@ -59,6 +65,9 @@ class BaseAgent(ABC):
 
     agent_id: str
     accepts_tools: bool = False
+    # Whether the agent passes the pictures and files in ``AgentContext`` and in
+    # earlier messages on to the model.
+    accepts_attachments: bool = False
     # Plain conversational agents may opt into the managed runtime's generic
     # function-calling loop.  Specialized agents keep their own execution
     # class even when process-wide MCP tools are available.
@@ -259,7 +268,14 @@ class BaseAgent(ABC):
             )
         if context_messages:
             messages.extend(context_messages)
-        messages.append(Message(role=Role.USER, content=input))
+        messages.append(
+            Message(
+                role=Role.USER,
+                content=input,
+                images=list(context.images) or None if context else None,
+                documents=list(context.documents) or None if context else None,
+            )
+        )
         return messages
 
     def _generate(self, messages: list[Message], **extra_kwargs: Any) -> dict:
@@ -268,7 +284,9 @@ class BaseAgent(ABC):
         Extra kwargs (e.g. ``tools``) are forwarded to the engine.
         Publishes INFERENCE_START/END events on the bus when the engine
         does not publish its own (i.e. non-instrumented engines).
+        Raises ``RunStopped`` instead when the current run has been stopped.
         """
+        check_stopped()
         if self._bus and not getattr(self._engine, "_publishes_events", False):
             engine_id = getattr(self._engine, "engine_id", "")
             self._bus.publish(
@@ -288,7 +306,7 @@ class BaseAgent(ABC):
         }
         gen_kwargs.update(extra_kwargs)
         result = self._engine.generate(
-            messages,
+            write_out(messages),
             model=self._model,
             temperature=self._temperature,
             max_tokens=self._max_tokens,

@@ -101,6 +101,17 @@ _TAG_WORDS = (
     "歌詞版",
     "官方mv",
     "官方",
+    "公式",
+    "videoclip oficial",
+    "video oficial",
+    "clip officiel",
+    "clipe oficial",
+    "resmi video",
+    "официальный клип",
+    "официальный видеоклип",
+    "премьера клипа",
+    "حصريا",
+    "فيديو كليب",
     "官方版",
     "首播",
     "中日字幕",
@@ -135,6 +146,10 @@ _VARIANT_WORDS = {
         "concert",
         "ライブ",
         "live ver",
+        "en vivo",
+        "ao vivo",
+        "en directo",
+        "dal vivo",
     ),
     "acoustic": (
         "acoustic",
@@ -205,6 +220,8 @@ _ARTIST_SPLIT = re.compile(
     r"\s*(?:,|&|、|/|;|\+|×|\bx\b|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b|\band\b|和|与|與)\s*",
     re.IGNORECASE,
 )
+#: Indian labels name the film a song is from: (From "Baaghi 2").
+_FROM_FILM = re.compile(r"\(from\s+[\"\N{LEFT DOUBLE QUOTATION MARK}]", re.IGNORECASE)
 _CHANNEL_MARKS = re.compile(
     r"(?:\s*-\s*topic|vevo|\s*official(?:\s+(?:youtube\s+)?channel)?|\s*官方(?:频道|頻道)?"
     r"|\s*music\s+official)\s*$",
@@ -519,7 +536,7 @@ def clean_song(
             text = words[1]
 
     clean_name, channel_marked = clean_artist(artist)
-    if channel_marked:
+    if channel_marked or _FROM_FILM.search(title):
         evidence = True
 
     # "Artist - Title" (or "Title | tags").

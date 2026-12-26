@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
   current: {} as Record<string, unknown>,
+  speech: 'idle',
 }));
 
 vi.mock('../../lib/store', () => ({
@@ -14,7 +15,7 @@ vi.mock('../../lib/store', () => ({
 }));
 vi.mock('../../hooks/useSpeech', () => ({
   useSpeech: () => ({
-    state: 'idle',
+    state: state.speech,
     error: null,
     available: false,
     startRecording: vi.fn(),
@@ -25,12 +26,15 @@ vi.mock('../../hooks/useSpeech', () => ({
 import { InputArea } from './InputArea';
 import { beginChatRequest, endChatRequest, type ChatRequest } from '../../lib/chat-request';
 import { writeDraft } from '../../lib/chat-drafts';
+import { writeDraftDocuments } from '../../lib/chat-documents';
+import { keepSentPictures } from '../../lib/chat-pictures';
 
 function setState(overrides: {
   streaming?: 'here' | 'elsewhere';
   modelLoading?: boolean;
   activeId?: string;
   selectedModel?: string;
+  saveProblem?: string;
 }) {
   state.current = {
     activeId: overrides.activeId ?? 'chat-a',
@@ -44,10 +48,11 @@ function setState(overrides: {
       content: '',
     },
     messages: [],
+    messagesStatus: 'ready',
+    saveProblem: overrides.saveProblem ?? null,
     settings: { speechEnabled: false, maxTokens: 1024, temperature: 0.7 },
-    createConversation: vi.fn(),
     addMessage: vi.fn(),
-    updateLastAssistant: vi.fn(),
+    updateReply: vi.fn(),
     setStreamState: vi.fn(),
     resetStream: vi.fn(),
     modelLoading: overrides.modelLoading ?? false,
@@ -128,6 +133,80 @@ describe('chat message box', () => {
     expect(ready).not.toMatch(/<button[^>]*disabled=""[^>]*title="Send message"/);
     expect(ready).toContain('title="Send message"');
     expect(ready).toContain('Shift+Enter');
+  });
+
+  it('says when the latest messages are not saved', () => {
+    expect(renderToStaticMarkup(<InputArea />)).not.toContain('Not saved yet');
+    setState({ saveProblem: 'waiting' });
+    expect(renderToStaticMarkup(<InputArea />)).toContain('kept in this browser and sent again');
+    setState({ saveProblem: 'page-only' });
+    expect(renderToStaticMarkup(<InputArea />)).toContain('Leave this page open');
+    setState({ saveProblem: 'deleted' });
+    expect(renderToStaticMarkup(<InputArea />)).toContain('This chat was deleted');
+  });
+
+  it('says a follow-up goes without the pictures above, and holds it while the model is checked', () => {
+    writeDraft('chat-a', 'and how much is it worth?');
+    keepSentPictures('sent-1', [{ id: 'p1', data: 'AAAA' }]);
+    state.current.messages = [{ id: 'sent-1', role: 'user', content: 'what is this?', timestamp: 1, pictureCount: 1 }];
+    const sendTag = (html: string) => html.match(/<button[^>]*aria-label="Send message"[^>]*>/)?.[0];
+
+    // Effects do not run here, so the model has not been checked yet.
+    const checking = renderToStaticMarkup(<InputArea />);
+    expect(sendTag(checking)).toContain('disabled=""');
+    expect(checking).not.toContain('will not be sent');
+
+    state.current.deepResearch = true;
+    const refused = renderToStaticMarkup(<InputArea />);
+    expect(refused).toContain('The pictures above will not be sent. Deep Research works with text only.');
+    expect(sendTag(refused)).not.toContain('disabled=""');
+
+    // After a reload nothing is left to send or to check.
+    state.current.deepResearch = false;
+    keepSentPictures('sent-1', []);
+    expect(sendTag(renderToStaticMarkup(<InputArea />))).not.toContain('disabled=""');
+    writeDraft('chat-a', '');
+  });
+
+  it('shows the files waiting to be sent, each with a way to remove it', () => {
+    writeDraftDocuments('chat-a', [{ id: 'd1', name: 'week 6 <slides>.pptx', text: 'Slide 1' }]);
+    try {
+      const html = renderToStaticMarkup(<InputArea />);
+      expect(html).toContain('aria-label="Files to send"');
+      expect(html).toContain('week 6 &lt;slides&gt;.pptx</span>');
+      expect(html).toContain('aria-label="Remove week 6 &lt;slides&gt;.pptx"');
+      expect(html).not.toContain('Slide 1');
+      // The model is still being checked, so the file waits.
+      expect(html.match(/<button[^>]*aria-label="Send message"[^>]*>/)?.[0]).toContain('disabled=""');
+
+      state.current.deepResearch = true;
+      expect(renderToStaticMarkup(<InputArea />)).toContain('Deep Research cannot read attached files.');
+    } finally {
+      writeDraftDocuments('chat-a', []);
+    }
+  });
+
+  it('offers pictures and readable files through one button', () => {
+    const html = renderToStaticMarkup(<InputArea />);
+    expect(html).toContain('aria-label="Attach pictures or files"');
+    expect(html).toContain('accept="image/*,.pdf,.docx,.pptx,.txt,.md,.csv"');
+    expect(html).not.toContain('Files to send');
+  });
+
+  it('keeps a way to stop the microphone while a reply streams', () => {
+    state.speech = 'recording';
+    try {
+      for (const streaming of ['here', 'elsewhere'] as const) {
+        setState({ streaming });
+        const button = renderToStaticMarkup(<InputArea />).match(/<button[^>]*aria-label="Voice input"[^>]*>/)?.[0];
+        expect(button).toContain('aria-pressed="true"');
+        expect(button).not.toContain('aria-disabled');
+      }
+    } finally {
+      state.speech = 'idle';
+    }
+    setState({ streaming: 'here' });
+    expect(renderToStaticMarkup(<InputArea />)).toMatch(/<button[^>]*aria-disabled="true"[^>]*aria-label="Voice input"/);
   });
 
   it('brings back the unsent draft of each chat when the box is shown again', () => {

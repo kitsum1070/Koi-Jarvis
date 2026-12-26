@@ -1,0 +1,14 @@
+CS310 Language and Computation: module handbook
+
+Lectures are on Tuesdays at 10am in room 2.14. Seminars are on Thursdays.
+
+Assessment
+The essay is worth 40% of the mark. It is 2,500 words long and is due on Friday 19 March at noon. Late essays lose 5 marks a day.
+The exam is worth 60% and takes place in May.
+
+Reading
+Week 3: Jurafsky and Martin, chapter 6, on vector semantics.
+Week 4: Jurafsky and Martin, chapter 9, on sequence models.
+
+Contact
+Questions go to the module leader, Dr Imani Achebe, in the office hour on Wednesdays at 2pm.

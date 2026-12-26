@@ -2,6 +2,34 @@
 
 A personalized daily briefing that collects data from your connected services, synthesizes a spoken narrative with a local LLM, and delivers it as audio via text-to-speech.
 
+There are two forms:
+
+- The **morning summary** is a few lines on the dashboard and in Koi: today's events, what is due and the weather. It needs no model and no speech service.
+- The **spoken digest** is written by the model from more sources, such as email and news, and read aloud. The rest of this page, from the quickstart on, is about it.
+
+Each has its own switch, and both are off at first.
+
+## Morning summary
+
+Switch it on in the dashboard under **Settings > Connections and tools > Morning summary**. It applies at once.
+
+- **Events** come from Google Calendar, once it is connected under Data Sources. Events that are over, cancelled or declined are left out.
+- **Due** lists the open entries of your lists that are due today or overdue.
+- **Weather** is for the town you give there, from Open-Meteo. It is saved as `[tools.weather] default_location`, so Jarvis also uses it when you ask about the weather without naming a place. That part applies after a restart.
+
+It shows on Chat's first screen and on the Dashboard, where the lists already show what is due. Koi shows it once a day, the first time she is open between 6:00 and 15:00, and stays quiet if there is nothing to say. "Koi shows it too" switches that off.
+
+Every line is copied from its source, and no model is involved. If the calendar, the lists or the weather cannot be read, the summary says so instead of showing an empty day. A source that is not connected is left out. While the summary is off, nothing is looked up for it.
+
+```toml
+[digest]
+summary = true
+summary_in_koi = true
+
+[tools.weather]
+default_location = "Bristol, UK"
+```
+
 ## Quickstart (5 minutes)
 
 ### 1. Install and set up OpenJarvis
@@ -133,6 +161,8 @@ jarvis digest --schedule       # Show current schedule
 When chatting with Jarvis (CLI, desktop or browser), saying "Good morning" or "morning digest" starts the digest without the `digest` command.
 
 ## Configuration Reference
+
+This is for the spoken digest.
 
 ### Sections
 

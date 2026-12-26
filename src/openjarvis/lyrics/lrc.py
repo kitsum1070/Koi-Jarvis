@@ -11,6 +11,8 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from openjarvis.lyrics.language import scripts
+
 MAX_BYTES = 256 * 1024
 MAX_LINES = 3000
 #: A line with no end (and no next line) is hidden this long after it starts.
@@ -173,13 +175,19 @@ def parse_lrc(
     except ValueError:
         offset = 0
     timed.sort(key=lambda t: (t[0], t[1]))
-    # The same stamp twice with different text: the second is a translation.
+    # The same stamp twice with different text: one of them is a translation or
+    # a romanisation, nearly always the second.
+    main = main_script("\n".join(t[2] for t in timed))
     lines: list[LyricLine] = []
     for stamp, _order, shown, words in timed:
         if lines and lines[-1].start_ms == stamp and not is_gap(shown):
             if not keep_translation:
+                if in_script(shown, main) and not in_script(lines[-1].text, main):
+                    lines[-1] = LyricLine(stamp, shown, words=words)
                 continue
         lines.append(LyricLine(stamp, shown, words=words))
+    if not keep_translation:
+        lines = _own_lines(lines)
     lines = _drop_credits(lines)
     if duration_ms:
         lines = [ln for ln in lines if ln.start_ms <= duration_ms + PAST_END_MS]
@@ -189,6 +197,60 @@ def parse_lrc(
         offset_ms=offset,
         has_word_timing=any(ln.words for ln in lines),
     )
+
+
+def main_script(text: str) -> str:
+    """The writing system of the words when it is not Latin letters, else ""."""
+    count = scripts(text)
+    total = sum(count.values())
+    kana = count.pop("KATAKANA", 0) + count.pop("HIRAGANA", 0)
+    if kana:
+        count["CJK"] = count.get("CJK", 0) + kana
+    count.pop("LATIN", None)
+    if not count:
+        return ""
+    script, letters = count.most_common(1)[0]
+    return script if letters >= 0.15 * total else ""
+
+
+def in_script(text: str, script: str) -> bool:
+    if not script:
+        return False
+    found = scripts(text)
+    if script == "CJK" and (found.get("KATAKANA") or found.get("HIRAGANA")):
+        return True
+    return bool(found.get(script))
+
+
+def _own_lines(lines: list[LyricLine]) -> list[LyricLine]:
+    """Lines without the translation some uploads put next to or under each one."""
+    sung = [ln for ln in lines if not is_gap(ln.text)]
+    if len(sung) < 6:
+        return lines
+    joined = sum(1 for ln in sung if "^" in ln.text)
+    if joined >= 0.5 * len(sung):  # "original^translation"
+        return [
+            LyricLine(ln.start_ms, ln.text.split("^", 1)[0].strip(), ln.end_ms)
+            if "^" in ln.text
+            else ln
+            for ln in lines
+        ]
+    script = main_script("\n".join(ln.text for ln in sung))
+    if not script:
+        return lines
+    own = [in_script(ln.text, script) for ln in sung]
+    changes = sum(1 for a, b in zip(own, own[1:]) if a != b)
+    # Songs mix in English lines, but not every other line all the way through.
+    if changes < 0.85 * (len(sung) - 1):
+        return lines
+    return [ln for ln in lines if is_gap(ln.text) or in_script(ln.text, script)]
+
+
+def own_words(text: str) -> str:
+    """Untimed words without credits, tags or a translation under each line."""
+    lines = [LyricLine(i, ln) for i, ln in enumerate(plain_text(text).split("\n"))]
+    lines = _own_lines(lines)
+    return "\n".join(ln.text for ln in _drop_credits(lines)).strip()
 
 
 def _drop_credits(lines: list[LyricLine]) -> list[LyricLine]:
@@ -293,7 +355,7 @@ def parse_lyricsfile(
             )
         )
     lines.sort(key=lambda ln: ln.start_ms)
-    lines = _drop_credits(lines)
+    lines = _drop_credits(_own_lines(lines))
     if duration_ms:
         lines = [ln for ln in lines if ln.start_ms <= duration_ms + PAST_END_MS]
     meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
@@ -325,6 +387,7 @@ __all__ = [
     "ParsedLyrics",
     "finish_lines",
     "is_gap",
+    "own_words",
     "parse_lrc",
     "parse_lyricsfile",
     "plain_text",

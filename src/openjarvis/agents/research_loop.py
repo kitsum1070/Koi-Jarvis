@@ -21,10 +21,12 @@ import logging
 import re
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from datetime import datetime, time, timedelta
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from openjarvis.agents._stubs import BaseAgent
 from openjarvis.connectors.hybrid_search import HybridSearch, SearchHit
+from openjarvis.core.run_control import check_stopped
 from openjarvis.core.types import Message, Role, ToolCall
 from openjarvis.engine._base import InferenceEngine
 
@@ -96,10 +98,12 @@ SEARCH_TOOL_SPEC: Dict[str, Any] = {
                 },
                 "time_range": {
                     "type": "object",
-                    "description": "ISO 8601 datetime range. Either bound may be omitted.",
+                    "description": (
+                        "Plain dates, both days included. Either bound may be omitted."
+                    ),
                     "properties": {
-                        "start": {"type": "string", "description": "ISO 8601 start"},
-                        "end": {"type": "string", "description": "ISO 8601 end"},
+                        "start": {"type": "string", "description": "YYYY-MM-DD"},
+                        "end": {"type": "string", "description": "YYYY-MM-DD"},
                     },
                 },
                 "sources": {
@@ -139,8 +143,9 @@ You answer questions by calling two tools:
 
 Strategy:
   1. If the user names a person, ALWAYS pass `person=` rather than relying on lexical match. Hybrid search will fuzzy-match name or address fragments.
-  2. When the user mentions ANY time window — "this past week", "recently", "last month", "past few days", "yesterday" — you MUST translate it to a `time_range` parameter. Today is {today}.
-  3. The `time_range` argument is a JSON object: `{{"start": "<ISO 8601>", "end": "<ISO 8601>"}}`. Either bound may be omitted, but pass at least one whenever the user gave you a temporal cue.
+  2. When the user mentions ANY time window — "this past week", "recently", "last month", "past few days", "yesterday" — you MUST translate it to a `time_range` parameter. Today is {today}. {periods}
+  2a. For emails, messages and notes, `time_range` is when they were sent or written, not the dates they talk about. If the user gives no time, leave it out: the booking for a trip next spring may have been sent months ago.
+  3. The `time_range` argument is a JSON object: `{{"start": "YYYY-MM-DD", "end": "YYYY-MM-DD"}}`, and both days are included. Either bound may be omitted, but pass at least one whenever the user gave you a temporal cue.
   4. When the user names a specific data source — "my Granola notes", "in Slack", "from my email" — you MUST pass `sources=[...]` with the matching connector ID. Only use IDs that appear in the connected-sources list above; do NOT invent or assume sources that are not connected. Common synonyms: "meeting notes"/"meetings"/"transcripts" → granola; "email"/"inbox" → gmail; "DMs"/"channels" → slack. Without this filter the search returns mail/messages ABOUT a tool instead of records FROM that tool.
   4a. Never apologize about sources that aren't in the connected-sources list — if the user asks about "Notion" but Notion isn't connected, just say "Notion isn't connected, but here's what I found in {available_sources}" and answer from what is available.
   5. When the user asks for "next", "upcoming", "future", or "soon" calendar events/meetings/appointments, use `sources=["gcalendar"]` if gcalendar is connected, set `time_range={{"start": "{today}"}}`, and use `query=""` unless the user gave a specific topic such as "dentist" or "music lesson". This returns the nearest upcoming calendar items across calendars instead of keyword-matching only birthdays or event titles.
@@ -152,11 +157,79 @@ Strategy:
 Synthesis rules:
   - Cite sources as individual numbers in square brackets. Always separate — write [4] [7] [20], never [4, 7, 20]. Never format citations as markdown links. Just the number in brackets: [1]. The `ref` field on each hit is the citation number.
   - Quote sender / date / subject when relevant — the user wants attribution.
+  - Give a day the way the source does. If it names no year ("by 14 May"), name none.
   - If the search returned nothing relevant, say so plainly. Do not invent results.
   - Only state facts that appear in the retrieved search results. Never supplement with your own knowledge or training data. If you are unsure whether a fact came from the search results, do not include it.
 
 Today's date is {today}.
 """
+
+# The research itself never sees the earlier messages. With them in view, small
+# models answer from an old reply without searching, or keep an old filter for a
+# question about something else.
+FOLLOW_UP_PROMPT = """You rewrite the latest question of a conversation so that it makes sense on its own.
+
+- If it depends on the earlier messages, put in what is missing: the person, topic or time they were about. Change only what the user changed.
+- If it asks to say an earlier reply differently, such as shorter or as a list, repeat the question that reply answered and add how to answer it.
+- If it is about something else, repeat it word for word.
+- Keep the user's own words for times, such as "last month".
+- Never answer the question. Reply with the rewritten question and nothing else.
+
+Examples:
+Earlier: "What did Maya write to me yesterday?" Latest: "what about this week?" -> What did Maya write to me this week?
+Earlier: "What did Maya write to me yesterday?" Latest: "and Tom?" -> What did Tom write to me yesterday?
+Earlier: "Which train did I book?" with a reply about the 9:15 to York. Latest: "how much was it?" -> How much was the 9:15 train to York that I booked?
+Earlier: "What did Maya write to me yesterday?" Latest: "shorter please" -> What did Maya write to me yesterday? Answer in one or two sentences.
+Earlier: "What did Maya write to me yesterday?" Latest: "when is the dentist?" -> When is the dentist?"""
+
+# A longer question is researched as it is: a small model may shorten it.
+_FOLLOW_UP_CHARS = 500
+# Room for a reasoning model to think before it writes the question.
+_QUESTION_TOKENS = 1000
+_EARLIER_MESSAGES = 6
+_EARLIER_MESSAGE_CHARS = 1500
+# Source numbers in an earlier answer, but not Markdown links.
+_OLD_CITATIONS_RE = re.compile(r"(?<![ \t])[ \t]*\[\d+(?:\s*,\s*\d+)*\](?!\()")
+
+
+def _periods(now: datetime) -> str:
+    """The dates behind "last week" and the like, which small models get wrong."""
+    today = now.date()
+    monday = today - timedelta(days=today.weekday())
+    first = today.replace(day=1)
+    last_month_end = first - timedelta(days=1)
+    return (
+        f"Yesterday was {today - timedelta(days=1)}. "
+        f"This week began on {monday}; last week was {monday - timedelta(days=7)} "
+        f"to {monday - timedelta(days=1)}. "
+        f"This month began on {first}; last month was "
+        f"{last_month_end.replace(day=1)} to {last_month_end}."
+    )
+
+
+def _without_thinking(text: str) -> str:
+    """*text* without its reasoning, also when that was cut short."""
+    text = BaseAgent._strip_think_tags(text)
+    return re.split(r"<think>", text, maxsplit=1, flags=re.IGNORECASE)[0].strip()
+
+
+def shape_earlier_messages(messages: Sequence[Message]) -> List[Message]:
+    """The latest messages before the question, shortened, without source numbers.
+
+    Those numbers belong to the old reply's own source list.
+    """
+    shaped: List[Message] = []
+    for message in messages[-_EARLIER_MESSAGES:]:
+        text = message.content or ""
+        if message.role == Role.ASSISTANT:
+            text = _without_thinking(text)[: _EARLIER_MESSAGE_CHARS * 2]
+            text = _OLD_CITATIONS_RE.sub("", text)
+        text = text.strip()
+        if len(text) > _EARLIER_MESSAGE_CHARS:
+            text = text[:_EARLIER_MESSAGE_CHARS].rstrip() + "…"
+        if text:
+            shaped.append(Message(role=message.role, content=text))
+    return shaped
 
 
 # ---------------------------------------------------------------------------
@@ -535,6 +608,9 @@ class ResearchAgent:
 
         start = _maybe(raw.get("start"))
         end = _maybe(raw.get("end"))
+        if end is not None and len(str(raw["end"]).strip()) <= len("2026-01-31"):
+            # A plain date as the end includes that whole day.
+            end = datetime.combine(end.date(), time.max, tzinfo=end.tzinfo)
         if start is None and end is None:
             return None
         return (start, end)
@@ -619,8 +695,46 @@ class ResearchAgent:
             logger.debug("distinct_sources() failed: %s", exc)
             return []
 
-    def run(self, query: str) -> ResearchResult:
-        """Run the loop end-to-end and return the synthesis plus a trace."""
+    def _standalone_question(
+        self, query: str, earlier: Sequence[Message], usage: Dict[str, int]
+    ) -> str:
+        """*query* with what it takes from the *earlier* messages written out."""
+        if len(query) > _FOLLOW_UP_CHARS:
+            return query
+        said = "\n\n".join(
+            f"{'User' if m.role == Role.USER else 'Reply'}: {m.content}"
+            for m in earlier
+        )
+        check_stopped()
+        result = self._engine.generate(
+            [
+                Message(role=Role.SYSTEM, content=FOLLOW_UP_PROMPT),
+                Message(
+                    role=Role.USER,
+                    content=f"Earlier messages:\n\n{said}\n\nLatest question: {query}",
+                ),
+            ],
+            model=self._model,
+            temperature=0.0,
+            max_tokens=_QUESTION_TOKENS,
+            num_ctx=self._num_ctx,
+            tools=None,
+        )
+        for k in usage:
+            usage[k] += int(result.get("usage", {}).get(k, 0))
+        question = _without_thinking(result.get("content", "") or "")
+        used = int(result.get("usage", {}).get("completion_tokens", 0))
+        if not question or used >= _QUESTION_TOKENS:
+            return query
+        logger.debug("Research follow-up read as: %s", question)
+        return question
+
+    def run(self, query: str, history: Sequence[Message] = ()) -> ResearchResult:
+        """Run the loop end-to-end and return the synthesis plus a trace.
+
+        *history* holds the conversation before *query*, oldest first. Raises
+        ``RunStopped`` before the next step once the current run is stopped.
+        """
         sources_list = self._resolve_available_sources()
         if sources_list:
             sources_blurb = ", ".join(sources_list)
@@ -629,17 +743,22 @@ class ResearchAgent:
                 "(no connected sources — tell the user to connect a "
                 "connector before searching)"
             )
+        total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        earlier = shape_earlier_messages(history)
+        if earlier:
+            query = self._standalone_question(query, earlier, total_usage)
+        now = datetime.now()
         sys_msg = Message(
             role=Role.SYSTEM,
             content=SYSTEM_PROMPT.format(
-                today=datetime.now().isoformat(timespec="minutes"),
+                today=now.isoformat(timespec="minutes"),
+                periods=_periods(now),
                 available_sources=sources_blurb,
             ),
         )
         messages: List[Message] = [sys_msg, Message(role=Role.USER, content=query)]
 
         invocations: List[ToolInvocation] = []
-        total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
         # Global ref counter: each search increments by the number of hits
         # it returned so the planner sees unique refs across calls. The
@@ -654,6 +773,7 @@ class ResearchAgent:
         iterations = 0
         for _ in range(self._max_iterations + 1):
             iterations += 1
+            check_stopped()
             tools_arg = (
                 [SEARCH_TOOL_SPEC, CLARIFY_TOOL_SPEC]
                 if len(invocations) < self._max_iterations
@@ -726,6 +846,7 @@ class ResearchAgent:
             messages.append(assistant_msg)
 
             for tc in tool_calls_raw:
+                check_stopped()
                 name = tc.get("name", "")
                 raw_args = tc.get("arguments", "{}") or "{}"
                 try:
@@ -759,10 +880,19 @@ class ResearchAgent:
                     for src in sources_for_search:
                         ref_to_source[int(src["ref"])] = src
                     next_ref += len(sources_for_search)
-                    tool_output = json.dumps(
-                        shape_results_for_model(inv.raw_hits, ref_offset=offset),
-                        ensure_ascii=False,
-                    )
+                    payload = shape_results_for_model(inv.raw_hits, ref_offset=offset)
+                    filters = [
+                        name
+                        for name in ("person", "time_range", "sources")
+                        if inv.arguments.get(name)
+                    ]
+                    if not inv.raw_hits and filters:
+                        payload["hint"] = (
+                            "Nothing matches with these filters: "
+                            f"{', '.join(filters)}. Search again without the ones "
+                            "the user did not ask for."
+                        )
+                    tool_output = json.dumps(payload, ensure_ascii=False)
                 elif name == "clarify":
                     # Enforce the "search first" rule at runtime so we don't
                     # surprise the user with a clarification before showing any
@@ -846,6 +976,7 @@ class ResearchAgent:
             )
         )
         iterations += 1
+        check_stopped()
         final = self._engine.generate(
             messages,
             model=self._model,

@@ -70,6 +70,13 @@ def test_remove_by_description_and_undo(tool_store):
     assert tool_store.get("ToolSalm1")["removed_at"] is None
 
 
+def test_a_reel_is_known_by_its_title(tool_store):
+    assert IgDigestRemoveTool().known_as(id="ToolSalm1") == "Honey garlic salmon recipe"
+    assert IgDigestRateTool().known_as(query="salmon") == "Honey garlic salmon recipe"
+    assert IgDigestRemoveTool().known_as(query="rice") == ""
+    assert IgDigestRemoveTool().known_as() == ""
+
+
 def test_remove_ambiguous_asks_instead(tool_store):
     res = IgDigestRemoveTool().execute(query="rice")
     assert not res.success and "Several reels match" in res.content

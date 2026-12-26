@@ -85,7 +85,7 @@ describe('page shortcut bindings', () => {
 
   it('gives every page a key and never reuses one for an action', () => {
     const paths = PAGE_SHORTCUTS.map((s) => s.path);
-    for (const path of ['/', '/dashboard', '/ig-digest', '/data-sources', '/agents', '/logs', '/settings', '/get-started']) {
+    for (const path of ['/', '/dashboard', '/reminders', '/ig-digest', '/data-sources', '/agents', '/insights', '/logs', '/settings', '/get-started']) {
       expect(paths).toContain(path);
     }
     const all = [...PAGE_SHORTCUTS, ...ACTION_SHORTCUTS].map((s) => s.key);

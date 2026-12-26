@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import type {
-  Conversation,
+  ConversationStore,
   ChatMessage,
   LiveEnergyMetrics,
   LogEntry,
@@ -16,8 +16,12 @@ import type {
 } from '../types';
 import type { ManagedAgent } from './api';
 import { isEmbedOnlyModel } from './model-capabilities';
-import { serializeToolCallArguments } from './tool-call';
 import { DEFAULT_TRANSLATE_TARGET } from './translate';
+import { chatRequestRunning } from './chat-request';
+import { REPLY_TOKENS_MAX } from './chat-reply';
+import {
+  addChatMessage, changeReply, connectChats, createChat, removeChat, replaceChats, saveNow, selectChat, type ChatsView,
+} from './chats';
 
 export interface CachedConnector {
   connector_id: string;
@@ -25,6 +29,7 @@ export interface CachedConnector {
   connected: boolean;
   chunks: number;
   auth_type: string;
+  available: boolean;
 }
 
 export interface AgentEvent {
@@ -33,58 +38,12 @@ export interface AgentEvent {
   data: Record<string, unknown>;
 }
 
-// ── localStorage persistence ──────────────────────────────────────────
+// ── Settings, kept in localStorage ────────────────────────────────────
 
-const CONVERSATIONS_KEY = 'openjarvis-conversations';
 const SETTINGS_KEY = 'openjarvis-settings';
-
-interface ConversationStore {
-  version: 1;
-  conversations: Record<string, Conversation>;
-  activeId: string | null;
-}
 
 function generateId(): string {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-}
-
-function loadConversations(): ConversationStore {
-  try {
-    const raw = localStorage.getItem(CONVERSATIONS_KEY);
-    if (!raw) return { version: 1, conversations: {}, activeId: null };
-    const parsed = JSON.parse(raw);
-    if (parsed.version === 1) {
-      let repaired = false;
-      for (const conversation of Object.values(parsed.conversations ?? {}) as Conversation[]) {
-        for (const message of conversation.messages ?? []) {
-          for (const toolCall of message.toolCalls ?? []) {
-            const argumentsText = serializeToolCallArguments(toolCall.arguments);
-            if (argumentsText !== toolCall.arguments) {
-              toolCall.arguments = argumentsText;
-              repaired = true;
-            }
-          }
-        }
-      }
-      if (repaired) {
-        try {
-          localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify(parsed));
-        } catch {
-          // Keep the repaired conversations usable in memory when storage is
-          // read-only or full. A failed best-effort writeback must not make
-          // otherwise readable conversation history disappear from the UI.
-        }
-      }
-      return parsed;
-    }
-    return { version: 1, conversations: {}, activeId: null };
-  } catch {
-    return { version: 1, conversations: {}, activeId: null };
-  }
-}
-
-function saveConversations(store: ConversationStore): void {
-  localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify(store));
 }
 
 export type ThemeMode = 'light' | 'dark' | 'system';
@@ -97,10 +56,13 @@ interface Settings {
   // frontend (#266). Empty = no auth header (keyless local default).
   apiKey: string;
   fontSize: 'small' | 'default' | 'large';
+  includeMemoryContext: boolean;
+  readinessDismissed: boolean;
   defaultModel: string;
   defaultAgent: string;
-  temperature: number;
-  maxTokens: number;
+  // Reply tuning for Chat. null leaves the value to the server's settings.
+  temperature: number | null;
+  maxTokens: number | null;
   speechEnabled: boolean;
   voiceOutputEnabled: boolean;
   voiceAutoplay: boolean;
@@ -110,6 +72,26 @@ interface Settings {
   translateLanguage: string;
   translateOnDoubleClick: boolean;
   translateSelectionButton: boolean;
+  // Parts of the page that stay as they were left.
+  systemPanelOpen: boolean;
+  morePagesOpen: boolean;
+  // Which meaning the saved values have (see upgradeSettings).
+  version: 2;
+}
+
+/**
+ * Settings saved without a version held a number for both reply settings even
+ * if nobody had chosen one, so the old starting values count as not chosen.
+ */
+function upgradeSettings(saved: Partial<Settings>): Partial<Settings> {
+  const maxTokens = saved.maxTokens == null ? null : Math.min(saved.maxTokens, REPLY_TOKENS_MAX);
+  if (saved.version === 2) return { ...saved, maxTokens };
+  return {
+    ...saved,
+    version: 2,
+    temperature: saved.temperature === 0.7 ? null : saved.temperature ?? null,
+    maxTokens: maxTokens === 4096 ? null : maxTokens,
+  };
 }
 
 function loadSettings(): Settings {
@@ -118,10 +100,12 @@ function loadSettings(): Settings {
     apiUrl: '',
     apiKey: '',
     fontSize: 'default',
+    includeMemoryContext: true,
+    readinessDismissed: false,
     defaultModel: '',
     defaultAgent: '',
-    temperature: 0.7,
-    maxTokens: 4096,
+    temperature: null,
+    maxTokens: null,
     speechEnabled: false,
     voiceOutputEnabled: false,
     voiceAutoplay: false,
@@ -129,11 +113,14 @@ function loadSettings(): Settings {
     translateLanguage: DEFAULT_TRANSLATE_TARGET,
     translateOnDoubleClick: true,
     translateSelectionButton: true,
+    systemPanelOpen: false,
+    morePagesOpen: false,
+    version: 2,
   };
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return defaults;
-    return { ...defaults, ...JSON.parse(raw) };
+    return { ...defaults, ...upgradeSettings(JSON.parse(raw)) };
   } catch {
     return defaults;
   }
@@ -147,6 +134,7 @@ function saveSettings(settings: Settings): void {
 
 const INITIAL_STREAM: StreamState = {
   conversationId: null,
+  messageId: null,
   isStreaming: false,
   phase: '',
   elapsedMs: 0,
@@ -154,17 +142,22 @@ const INITIAL_STREAM: StreamState = {
   content: '',
 };
 
-interface AppState {
-  // Conversations
-  conversations: Conversation[];
-  activeId: string | null;
-  messages: ChatMessage[];
+function initialModel(models: ModelInfo[], preferred: string, server: ServerInfo | null): string {
+  const chatModels = models.filter((model) => !isEmbedOnlyModel(model.id));
+  return [preferred, server?.model, chatModels[0]?.id].find(
+    (id) => !!id && chatModels.some((model) => model.id === id),
+  ) ?? '';
+}
+
+interface AppState extends ChatsView {
+  // Conversations: see lib/chats.ts
   streamState: StreamState;
 
   // Models & server
   models: ModelInfo[];
   modelsLoading: boolean;
   selectedModel: string;
+  selectedModelExplicit: boolean;
   serverInfo: ServerInfo | null;
   savings: SavingsData | null;
 
@@ -180,18 +173,18 @@ interface AppState {
   // Sidebar
   sidebarOpen: boolean;
 
-  // System panel
-  systemPanelOpen: boolean;
-
   // Actions: conversations
-  loadConversations: () => void;
+  /** Rejects if Jarvis did not accept the chats; then nothing was changed. */
+  replaceConversations: (store: ConversationStore) => Promise<void>;
   createConversation: (model?: string) => string;
   selectConversation: (id: string) => void;
-  deleteConversation: (id: string) => void;
-  loadMessages: (conversationId: string | null) => void;
-  addMessage: (conversationId: string, message: ChatMessage) => void;
-  updateLastAssistant: (
+  /** False if Jarvis did not confirm it; then the chat is still there. */
+  deleteConversation: (id: string) => Promise<boolean>;
+  /** False if the chat is not loaded or was deleted. */
+  addMessage: (conversationId: string, message: ChatMessage) => boolean;
+  updateReply: (
     conversationId: string,
+    messageId: string,
     content: string,
     toolCalls?: ToolCallInfo[],
     usage?: TokenUsage,
@@ -199,6 +192,8 @@ interface AppState {
     audio?: { url: string },
     researchTraces?: ResearchSearchTrace[],
     researchSources?: ResearchSource[],
+    /** Null when the reply has finished. */
+    outcome?: ChatMessage['outcome'] | null,
   ) => void;
   setStreamState: (state: Partial<StreamState>) => void;
   resetStream: () => void;
@@ -229,8 +224,8 @@ interface AppState {
   setShortcutHelpOpen: (open: boolean) => void;
   toggleSidebar: () => void;
   setSidebarOpen: (open: boolean) => void;
-  toggleSystemPanel: () => void;
-  setSystemPanelOpen: (open: boolean) => void;
+  /** Opens or closes a part of the page and remembers it. */
+  togglePart: (part: 'systemPanelOpen' | 'morePagesOpen') => void;
 
   // Data sources (cached between visits to avoid empty-state flicker)
   cachedConnectors: CachedConnector[] | null;
@@ -262,23 +257,14 @@ interface AppState {
 }
 
 export const useAppStore = create<AppState>((set, get) => {
-  const initial = loadConversations();
-  const convList = Object.values(initial.conversations).sort(
-    (a, b) => b.updatedAt - a.updatedAt,
-  );
-
   return {
-    conversations: convList,
-    activeId: initial.activeId,
-    messages:
-      initial.activeId && initial.conversations[initial.activeId]
-        ? initial.conversations[initial.activeId].messages
-        : [],
+    ...connectChats((view) => set(view)),
     streamState: INITIAL_STREAM,
 
     models: [],
     modelsLoading: true,
     selectedModel: '',
+    selectedModelExplicit: false,
     serverInfo: null,
     savings: null,
 
@@ -286,139 +272,45 @@ export const useAppStore = create<AppState>((set, get) => {
 
     commandPaletteOpen: false,
     shortcutHelpOpen: false,
-    sidebarOpen: true,
-    systemPanelOpen: true,
+    sidebarOpen: typeof window === 'undefined' || !window.matchMedia || window.matchMedia('(min-width: 768px)').matches,
 
     // ── Conversations ───────────────────────────────────────────────
 
-    loadConversations: () => {
-      const store = loadConversations();
-      set({
-        conversations: Object.values(store.conversations).sort(
-          (a, b) => b.updatedAt - a.updatedAt,
-        ),
-        activeId: store.activeId,
-      });
+    replaceConversations: async (store) => {
+      if (chatRequestRunning()) throw new Error('Wait for the current reply to finish before replacing chats.');
+      await replaceChats(store);
     },
 
-    createConversation: (model?: string) => {
-      const store = loadConversations();
-      const conv: Conversation = {
-        id: generateId(),
-        title: 'New chat',
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-        model: model || get().selectedModel || 'default',
-        messages: [],
-      };
-      store.conversations[conv.id] = conv;
-      store.activeId = conv.id;
-      saveConversations(store);
-      set({
-        conversations: Object.values(store.conversations).sort(
-          (a, b) => b.updatedAt - a.updatedAt,
-        ),
-        activeId: conv.id,
-        messages: [],
-      });
-      return conv.id;
+    createConversation: (model) => {
+      const id = generateId();
+      createChat(id, model || get().selectedModel || 'default');
+      return id;
     },
 
-    selectConversation: (id: string) => {
-      const store = loadConversations();
-      store.activeId = id;
-      saveConversations(store);
-      const conv = store.conversations[id];
-      set({
-        activeId: id,
-        messages: conv ? conv.messages : [],
-      });
+    selectConversation: selectChat,
+
+    deleteConversation: async (id) => {
+      const { isStreaming, conversationId } = get().streamState;
+      if (chatRequestRunning() || (isStreaming && conversationId === id)) return true;
+      return removeChat(id);
     },
 
-    deleteConversation: (id: string) => {
-      const streamState = get().streamState;
-      if (streamState.isStreaming && streamState.conversationId === id) return;
+    addMessage: addChatMessage,
 
-      const store = loadConversations();
-      delete store.conversations[id];
-      if (store.activeId === id) {
-        const remaining = Object.keys(store.conversations);
-        store.activeId = remaining.length > 0 ? remaining[0] : null;
-      }
-      saveConversations(store);
-      const convList = Object.values(store.conversations).sort(
-        (a, b) => b.updatedAt - a.updatedAt,
-      );
-      const activeConv = store.activeId
-        ? store.conversations[store.activeId]
-        : null;
-      set({
-        conversations: convList,
-        activeId: store.activeId,
-        messages: activeConv ? activeConv.messages : [],
-      });
-    },
-
-    loadMessages: (conversationId: string | null) => {
-      if (!conversationId) {
-        set({ messages: [] });
-        return;
-      }
-      const store = loadConversations();
-      const conv = store.conversations[conversationId];
-      set({ messages: conv ? conv.messages : [] });
-    },
-
-    addMessage: (conversationId: string, message: ChatMessage) => {
-      const store = loadConversations();
-      const conv = store.conversations[conversationId];
-      if (!conv) return;
-      conv.messages.push(message);
-      conv.updatedAt = Date.now();
-      if (message.role === 'user' && conv.title === 'New chat') {
-        conv.title =
-          message.content.slice(0, 50) +
-          (message.content.length > 50 ? '...' : '');
-      }
-      saveConversations(store);
-      const conversations = Object.values(store.conversations).sort(
-        (a, b) => b.updatedAt - a.updatedAt,
-      );
-      if (get().activeId === conversationId) {
-        set({ messages: [...conv.messages], conversations });
-      } else {
-        set({ conversations });
-      }
-    },
-
-    updateLastAssistant: (
-      conversationId: string,
-      content: string,
-      toolCalls?: ToolCallInfo[],
-      usage?: TokenUsage,
-      telemetry?: MessageTelemetry,
-      audio?: { url: string },
-      researchTraces?: ResearchSearchTrace[],
-      researchSources?: ResearchSource[],
+    updateReply: (
+      conversationId, messageId, content, toolCalls, usage, telemetry, audio, researchTraces, researchSources, outcome,
     ) => {
-      const store = loadConversations();
-      const conv = store.conversations[conversationId];
-      if (!conv) return;
-      const lastMsg = conv.messages[conv.messages.length - 1];
-      if (lastMsg && lastMsg.role === 'assistant') {
-        lastMsg.content = content;
-        if (toolCalls) lastMsg.toolCalls = toolCalls;
-        if (usage) lastMsg.usage = usage;
-        if (telemetry) lastMsg.telemetry = telemetry;
-        if (audio) lastMsg.audio = audio;
-        if (researchTraces) lastMsg.researchTraces = researchTraces;
-        if (researchSources) lastMsg.researchSources = researchSources;
-        conv.updatedAt = Date.now();
-        saveConversations(store);
-        if (get().activeId === conversationId) {
-          set({ messages: [...conv.messages] });
-        }
-      }
+      // Only what is given replaces what the message had.
+      changeReply(conversationId, messageId, {
+        content,
+        ...(toolCalls && { toolCalls }),
+        ...(usage && { usage }),
+        ...(telemetry && { telemetry }),
+        ...(audio && { audio }),
+        ...(researchTraces && { researchTraces }),
+        ...(researchSources && { researchSources }),
+        ...(outcome !== undefined && { outcome: outcome ?? undefined }),
+      });
     },
 
     setStreamState: (partial: Partial<StreamState>) => {
@@ -427,6 +319,7 @@ export const useAppStore = create<AppState>((set, get) => {
 
     resetStream: () => {
       set({ streamState: INITIAL_STREAM });
+      saveNow();
     },
 
     // ── Deep Research ─────────────────────────────────────────────
@@ -437,38 +330,22 @@ export const useAppStore = create<AppState>((set, get) => {
 
     setModels: (models: ModelInfo[]) =>
       set((state) => {
-        // Ollama returns embed-only models (e.g. nomic-embed-text) in the
-        // same list as chat models. Auto-picking models[0] selected the
-        // embedder and every chat failed with HTTP 400 "does not support
-        // chat". Prefer a real chat model for selection / fallback.
-        const chatModels = models.filter((m) => !isEmbedOnlyModel(m.id));
-        const preferred =
-          (state.settings.defaultModel &&
-            chatModels.some((m) => m.id === state.settings.defaultModel) &&
-            state.settings.defaultModel) ||
-          chatModels[0]?.id ||
-          models.find((m) => !isEmbedOnlyModel(m.id))?.id ||
-          '';
-
-        const currentIsBad =
-          !!state.selectedModel && isEmbedOnlyModel(state.selectedModel);
-        const currentMissing =
-          !!state.selectedModel &&
-          !models.some((m) => m.id === state.selectedModel);
-
-        if (!state.selectedModel || currentIsBad || currentMissing) {
-          // Prefer a real chat model. If none exist, clear a bad/missing
-          // selection rather than keeping an embed-only id that 400s on chat.
-          return {
-            models,
-            selectedModel: preferred,
-          };
-        }
-        return { models };
+        return {
+          models,
+          selectedModel: state.selectedModelExplicit
+            ? state.selectedModel
+            : initialModel(models, state.settings.defaultModel, state.serverInfo),
+        };
       }),
     setModelsLoading: (loading: boolean) => set({ modelsLoading: loading }),
-    setSelectedModel: (model: string) => set({ selectedModel: model }),
-    setServerInfo: (info: ServerInfo | null) => set({ serverInfo: info }),
+    setSelectedModel: (model: string) => set((state) => ({
+      selectedModel: model,
+      selectedModelExplicit: state.models.some((item) => item.id === model && !isEmbedOnlyModel(item.id)),
+    })),
+    setServerInfo: (info: ServerInfo | null) => set((state) => ({
+      serverInfo: info,
+      selectedModel: state.selectedModelExplicit ? state.selectedModel : initialModel(state.models, state.settings.defaultModel, info),
+    })),
     setSavings: (data: SavingsData | null) => set({ savings: data }),
     incrementSavings: (usage: TokenUsage) => {
       const cur = get().savings;
@@ -508,8 +385,15 @@ export const useAppStore = create<AppState>((set, get) => {
     setShortcutHelpOpen: (open: boolean) => set({ shortcutHelpOpen: open }),
     toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
     setSidebarOpen: (open: boolean) => set({ sidebarOpen: open }),
-    toggleSystemPanel: () => set((s) => ({ systemPanelOpen: !s.systemPanelOpen })),
-    setSystemPanelOpen: (open: boolean) => set({ systemPanelOpen: open }),
+    togglePart: (part) => {
+      const settings = { ...get().settings, [part]: !get().settings[part] };
+      set({ settings });
+      try {
+        saveSettings(settings);
+      } catch {
+        // Browser storage is full: it still opens, until the page is loaded again.
+      }
+    },
 
     // ── Agents ─────────────────────────────────────────────────────
 

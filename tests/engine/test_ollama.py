@@ -15,10 +15,13 @@ except ImportError:  # respx is an optional test-only dep; the async MockTranspo
     respx = None  # type: ignore[assignment]  # pins below run without it.
     _HAS_RESPX = False
 
+from openjarvis.core.events import EventBus
 from openjarvis.core.registry import EngineRegistry
 from openjarvis.core.types import Message, Role
-from openjarvis.engine._base import EngineConnectionError
+from openjarvis.engine._base import EngineConnectionError, EngineContextLengthError
 from openjarvis.engine.ollama import OllamaEngine, _is_control_token_only_args
+from openjarvis.security.guardrails import GuardrailsEngine
+from openjarvis.telemetry.instrumented_engine import InstrumentedEngine
 
 # respx-backed tests exercise the SYNC client paths (generate/list_models/health)
 # and the respx-driven stream tests; they skip cleanly when respx is absent. The
@@ -475,6 +478,44 @@ class TestOllamaStreamHttpErrorMapping:
         assert tokens == []
 
     @pytest.mark.asyncio
+    async def test_too_long_is_said_and_not_tried_without_tools(self) -> None:
+        """Without its tools the request may fit, but Jarvis could do nothing."""
+        requests = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            return httpx.Response(
+                400,
+                json={
+                    "error": "the prompt is longer than the context length currently "
+                    "available to the model; shorten the prompt"
+                },
+            )
+
+        engine = OllamaEngine(host="http://localhost:11434")
+        engine._async_transport = httpx.MockTransport(handler)
+        engine._client = httpx.Client(
+            base_url="http://localhost:11434", transport=httpx.MockTransport(handler)
+        )
+        asked = {
+            "model": "qwen3:8b",
+            "tools": [{"type": "function", "function": {"name": "shell_exec"}}],
+        }
+        messages = [Message(role=Role.USER, content="Hi")]
+        with pytest.raises(EngineContextLengthError):
+            engine.generate(messages, **asked)
+        with pytest.raises(EngineContextLengthError):
+            async for _ in engine.stream_full(messages, **asked):
+                pass
+        assert len(requests) == 2
+
+    def test_context_window_follows_the_setting(self, monkeypatch) -> None:
+        engine = OllamaEngine(host="http://localhost:11434")
+        assert InstrumentedEngine(engine, EventBus()).context_window("m") == 16384
+        monkeypatch.setenv("JARVIS_NUM_CTX", "8192")
+        assert GuardrailsEngine(engine).context_window("m") == 8192
+
+    @pytest.mark.asyncio
     async def test_400_tools_retry_still_fires(self) -> None:
         # REGRESSION GUARD: the tools-retry (400 WITH tools -> retry WITHOUT
         # tools) must keep working; only OTHER non-2xx map to
@@ -558,3 +599,155 @@ class TestOllamaKeepAlive:
             )
             with pytest.raises(EngineConnectionError):
                 engine.prepare("qwen3:8b")
+
+
+BROKEN = httpx.Response(
+    500, json={"error": "XML syntax error on line 4: unexpected EOF"}
+)
+ANSWER = {"message": {"role": "assistant", "content": "It is at noon."}, "done": True}
+
+
+def _lines(*chunks: dict) -> httpx.Response:
+    """A reply as Ollama sends it while it is written."""
+    return httpx.Response(200, content="\n".join(json.dumps(c) for c in chunks))
+
+
+def _written(text: str) -> dict:
+    return {"message": {"role": "assistant", "content": text}}
+
+
+@requires_respx
+class TestBrokenToolCall:
+    """The model now and then writes a tool call that Ollama cannot read."""
+
+    ASK = [Message(role=Role.USER, content="When is the essay due?")]
+
+    def _ask(self, engine: OllamaEngine, *replies: httpx.Response):
+        with respx.mock:
+            route = respx.post("http://testhost:11434/api/chat").mock(
+                side_effect=list(replies)
+            )
+            try:
+                return engine.generate(self.ASK, model="qwen3:8b"), route.call_count
+            except RuntimeError as exc:
+                return exc, route.call_count
+
+    def _ask_live(self, engine: OllamaEngine, *replies: httpx.Response):
+        from openjarvis.core.reply_text import listen_to_text
+
+        shown: list[str] = []
+        with listen_to_text(shown.append):
+            result, calls = self._ask(engine, *replies)
+        return result, calls, shown
+
+    def test_the_request_is_sent_once_more(self, engine: OllamaEngine) -> None:
+        result, calls = self._ask(engine, BROKEN, httpx.Response(200, json=ANSWER))
+        assert result["content"] == "It is at noon."
+        assert calls == 2
+
+    def test_a_second_failure_gives_a_plain_sentence(
+        self, engine: OllamaEngine
+    ) -> None:
+        error, calls = self._ask(engine, BROKEN, BROKEN, BROKEN)
+        assert calls == 2
+        assert isinstance(error, RuntimeError)
+        assert "could not read, twice in a row" in str(error)
+        assert "XML" not in str(error) and "500" not in str(error)
+
+    def test_other_errors_are_not_tried_again(self, engine: OllamaEngine) -> None:
+        stopped = httpx.Response(500, json={"error": "model runner has stopped"})
+        error, calls = self._ask(engine, stopped, httpx.Response(200, json=ANSWER))
+        assert calls == 1
+        assert "Ollama returned 500" in str(error)
+        full = httpx.Response(400, json={"error": "XML syntax error on line 1"})
+        error, calls = self._ask(engine, full, httpx.Response(200, json=ANSWER))
+        assert calls == 1 and "Ollama returned 400" in str(error)
+
+    def test_a_live_reply_is_asked_for_again_before_any_text(
+        self, engine: OllamaEngine
+    ) -> None:
+        good = _lines(_written("It is "), _written("at noon."), {"done": True})
+        result, calls, shown = self._ask_live(engine, BROKEN, good)
+        assert (result["content"], calls) == ("It is at noon.", 2)
+        assert shown == ["It is ", "at noon."]
+
+        broke_at_once = _lines({"error": "XML syntax error on line 2: unexpected EOF"})
+        good = _lines(_written("It is at noon."), {"done": True})
+        result, calls, shown = self._ask_live(engine, broke_at_once, good)
+        assert (result["content"], calls) == ("It is at noon.", 2)
+        assert shown == ["It is at noon."]
+
+    def test_a_live_reply_is_never_repeated_once_text_was_shown(
+        self, engine: OllamaEngine
+    ) -> None:
+        broke_later = _lines(
+            _written("Let me add that."),
+            {"error": "XML syntax error on line 2: unexpected EOF"},
+        )
+        good = _lines(_written("Done."), {"done": True})
+        error, calls, shown = self._ask_live(engine, broke_later, good)
+        assert calls == 1 and shown == ["Let me add that."]
+        assert isinstance(error, RuntimeError)
+        assert "broke off" in str(error)
+        assert "XML" not in str(error)
+
+    def test_a_live_reply_that_fails_twice_gives_a_plain_sentence(
+        self, engine: OllamaEngine
+    ) -> None:
+        error, calls, shown = self._ask_live(engine, BROKEN, BROKEN, BROKEN)
+        assert calls == 2 and shown == []
+        assert "could not read, twice in a row" in str(error)
+
+    def test_a_live_reply_keeps_its_other_errors(self, engine: OllamaEngine) -> None:
+        other = _lines({"error": "out of memory"})
+        good = _lines(_written("Done."), {"done": True})
+        error, calls, shown = self._ask_live(engine, other, good)
+        assert calls == 1 and "Ollama stopped: out of memory" in str(error)
+
+    def _ask_in_run(self, engine: OllamaEngine, done: tuple[str, ...], *replies):
+        from openjarvis.core.run_control import RunControl, use_run
+
+        run = RunControl()
+        for line in done:
+            run.note_change(line)
+        with use_run(run):
+            return self._ask(engine, *replies)
+
+    def test_what_was_already_done_is_named(self, engine: OllamaEngine) -> None:
+        reminder = "Reminder #1 set for 09:00 tomorrow (Thu 24 Dec): call mum."
+        added = "Added milk to Shopping."
+        error, calls = self._ask_in_run(engine, (reminder, added), BROKEN, BROKEN)
+        assert calls == 2
+        told = str(error)
+        assert f"- {reminder}\n- {added}" in told
+        assert "Nothing was done" not in told
+        assert "leave that part out" in told
+        assert "XML" not in told
+
+    def test_a_reply_that_changed_nothing_says_so(self, engine: OllamaEngine) -> None:
+        error, _ = self._ask_in_run(engine, (), BROKEN, BROKEN)
+        assert "Nothing was done. Please send your message again." in str(error)
+
+    def test_a_reply_that_broke_off_names_what_was_done(
+        self, engine: OllamaEngine
+    ) -> None:
+        from openjarvis.core.reply_text import listen_to_text
+
+        broke_later = _lines(
+            _written("And the milk"),
+            {"error": "XML syntax error on line 2: unexpected EOF"},
+        )
+        with listen_to_text(lambda text: None):
+            error, calls = self._ask_in_run(
+                engine, ("Added eggs to Shopping.",), broke_later
+            )
+        assert calls == 1
+        assert "broke off" in str(error)
+        assert "- Added eggs to Shopping." in str(error)
+        assert "Nothing" not in str(error)
+
+    def test_outside_a_run_nothing_is_claimed(self, engine: OllamaEngine) -> None:
+        error, _ = self._ask(engine, BROKEN, BROKEN)
+        assert "Nothing was done" not in str(error)
+        assert "may already be done" in str(error)
+        assert "Please send your message again" not in str(error)

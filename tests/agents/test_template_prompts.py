@@ -38,3 +38,20 @@ def test_create_from_template_preserves_icon(tmp_path):
     config = agent["config"]
     assert config.get("icon") == "🔬"
     mgr.close()
+
+
+def test_prompt_only_describes_the_tools_the_agent_has(tmp_path):
+    mgr = AgentManager(db_path=str(tmp_path / "agents.db"))
+    agent = mgr.create_from_template(
+        "research_monitor",
+        "Test Agent",
+        overrides={"tools": ["web_search", "file_read"]},
+    )
+    prompt = agent["config"]["system_prompt"]
+    mgr.close()
+
+    assert "**web_search(query)**" in prompt
+    assert "**http_request(" not in prompt
+    # One line covers file_read and file_write, and the agent has the first.
+    assert "**file_read(path)**" in prompt
+    assert "## How to Work" in prompt

@@ -9,6 +9,8 @@
  */
 
 @layer base {
+  :root[data-font-size="small"] { font-size: 87.5%; }
+  :root[data-font-size="large"] { font-size: 112.5%; }
   :root {
     --color-bg: #f9f9f9;
     --color-bg-secondary: #f4f4f5;
@@ -283,6 +285,8 @@
   .prose {
     line-height: 1.55;
     font-size: 0.875rem;
+    /* A long address or name must not run out of the chat, where nobody sees its end. */
+    overflow-wrap: break-word;
   }
 
   .prose p {

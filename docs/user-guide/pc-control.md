@@ -15,13 +15,22 @@ Short, unambiguous commands run straight away, without waiting for the language 
 | `what's playing`, `who sings this` | Reads the title and artist from the player |
 | `volume 30`, `louder`, `turn it down`, `mute`, `unmute` | Changes the PC volume |
 | `remind me to cook dinner at 1630` | Sets a reminder |
+| `remind me to take my pills every day at 9am` | Sets a reminder that repeats |
+| `snooze`, `snooze it for an hour`, `snooze the dinner reminder until 5pm` | Shows a reminder that has gone off again later |
+| `todo: buy milk`, `make a note to buy milk`, `add milk to my shopping list` | Adds it to your tasks or that list |
+| `note: the wifi code is 1234`, `note to self: ask about the slides` | Adds it to the list called notes; `show my notes` shows it |
+| `todo: call Mum at 5pm`, `reminder: call Mum at 5pm`, `don't let me forget to call Mum at 5pm` | Sets a reminder, because there is a time |
 | `my reminders` | Lists the reminders still to come |
 | `open spotify`, `open downloads`, `open bluetooth settings` | Opens it |
+| `what time is it`, `what's the date`, `time in Hong Kong` | Reads the clock |
 | `vc`, `stop voice clip` | Starts or stops Voice Clip |
 | `hide lyrics`, `lyrics on`, `show the full lyrics` | Lyrics on screen |
+| `lyrics to yellow by coldplay` | The words of any song by name, playing or not |
 | `lyrics are late`, `the lyrics are 2 seconds early`, `wrong lyrics` | Fixes this song's lyrics |
 
-"Jarvis", "please" and punctuation are ignored, so `Jarvis, skip this song please` works too. Anything longer or less clear ("ugh, put the next one on", "can you ping me in 20 minutes to take the washing out") goes to the model, which calls the same tools.
+"Jarvis", "please" and punctuation are ignored, so `Jarvis, skip this song please` works too. What you note down or want to be reminded of is the exception: it is kept word for word, with its capitals and its last mark, so `note: the code is AbC9!` saves "the code is AbC9!". Only the time or the name of the list is taken out, and a closing "please" after it. Anything longer or less clear ("ugh, put the next one on", "can you ping me in 20 minutes to take the washing out") goes to the model, which calls the same tools.
+
+The common ones also work in Chinese, Cantonese or Mandarin, in either script: `暫停`, `下一首`, `上一首`, `呢首歌叫咩名`, `大聲啲`, `音量30`, `靜音`, `隱藏歌詞`, `我嘅提醒`, `打開Spotify`, `而家幾點`. Reminders in Chinese go to the model.
 
 Bare `stop` and `continue` are not quick commands, because in a chat they usually mean something else.
 
@@ -38,12 +47,14 @@ Jarvis's own background music (`play some lofi`) is a separate player. `pause` a
 While music plays, the desktop buddy shows the lyrics on screen, the line being sung lighting up word by word, in one of five designs with a song card that links to the song's page (see the buddy's README for the designs and her Lyrics menu). Jarvis reads what is playing from Windows, the same way as `media_control`, and finds timed lyrics:
 
 1. in a `.lrc` file in `%USERPROFILE%\.openjarvis\lyrics` (named `Artist - Title.lrc`, or with `[ti:]` and `[ar:]` tags);
-2. on lrclib.net, only once **Look up lyrics online** is on in the buddy's settings. Jarvis then sends the song's title, artist and length, once per song, and keeps what it finds in `%USERPROFILE%\.openjarvis\lyrics.db`;
-3. on YouTube Music, with the same setting, when lrclib.net has no timed lyrics for the song. Jarvis searches for its title and artist and takes the lyrics of the result whose title, artist and length match.
+2. on lrclib.net, only once **Look up lyrics online** is on in the buddy's settings. Jarvis then sends the song's title, artist and length, and keeps what it finds in `%USERPROFILE%\.openjarvis\lyrics.db`;
+3. on YouTube Music, with the same setting, when lrclib.net has no timed lyrics for the song, or several that disagree. Jarvis searches for its title and artist and takes the lyrics of the result whose title, artist and length match.
+
+Results are compared by their words, not only by their title: Jarvis keeps to the language of the version playing, prefers the original words to romanised copies and translations, and shows nothing when it cannot tell which song is meant. `scripts/lyrics_eval.py` measures this on a set of labelled songs.
 
 With the same setting, the song card asks YouTube Music for the song's page, album and year when it opens and shows them, once per song, and Jarvis keeps the answer with the song's lyrics. The cover art comes from the player itself and never leaves the PC.
 
-Songs from YouTube and Bilibili are looked up only when the video's title looks like a song, so vlogs, covers, live versions and adverts stay quiet. When the lyrics are wrong, `wrong lyrics` tries the next best match and hides them when there is none; when they run late or early, `lyrics are late` (or `early by 1.5 seconds`) moves that song's timing, and Jarvis remembers it.
+Songs from YouTube and Bilibili are looked up only when the video's title looks like a song, so vlogs and adverts stay quiet; **Look for lyrics anyway** in the buddy's Lyrics menu looks one up all the same. Live versions and covers get the words without the timing. When the lyrics are wrong, `wrong lyrics` tries the next best match and hides them when there is none, and **Choose lyrics** in the menu lists everything found; when they run late or early, `lyrics are late` (or `early by 1.5 seconds`) moves that song's timing, and Jarvis remembers it.
 
 The `lyrics` tool also answers questions about the song: `what does this line mean`, `what's the next line`, `show the full lyrics`.
 
@@ -61,18 +72,24 @@ Jarvis reads the player faster with the `lyrics` extra (`uv pip install -e ".[ly
 
 ## Reminders
 
-Say when in your own words: `16:30`, `1630`, `4.30pm`, `in 20 minutes`, `in an hour and a half`, `tomorrow at 9`, `friday at 3pm`, `half past 4`. Jarvis works out the date itself and repeats it back, for example "Reminder #3 set for 16:30 today (Mon 23 Nov): cook dinner."
+Say when in your own words: `16:30`, `1630`, `4.30pm`, `in 20 minutes`, `in an hour and a half`, `tomorrow at 9`, `friday at 3pm`, `24 December at 6pm`, `on the 24th`, `24/12` (day first), `half past 4`, `5 minutes before 3pm`. A date without a year means the next one. Chinese works too, in either script: `八點半`, `今晚八點`, `聽朝七點一刻`, `二十分鐘後`, `星期五三點`, `12月24號下晝六點`. `下星期五` is the Friday of next week. A time that may mean two things, such as `五六點`, is refused. Jarvis works out the date itself and repeats it back, for example "Reminder #3 set for 16:30 today (Mon 23 Nov): cook dinner."
 
-An hour without am or pm means the next time it comes round: `at 4` said at 14:00 means 16:00. With a later day, 7 to 12 mean the morning and 1 to 6 the afternoon, so `tomorrow at 3` is 15:00.
+An hour without am or pm means the next time it comes round: `at 4` said at 14:00 means 16:00. With a later day, 7 to 12 mean the morning and 1 to 6 the afternoon, so `tomorrow at 3` is 15:00. At night, 12 and 1 to 4 are after midnight: `at 12 tonight` is midnight, and `friday night at 1` is 01:00 on Saturday. For words that fit more than one time, such as `before 5pm` or `between 3 and 4pm`, Jarvis asks which.
+
+For a reminder that repeats, say `every day at 9am`, `every weekday at 8`, `every friday at 3pm`, `on mondays and thursdays at 6pm` or `every weekend at 10`, or in Chinese `每晚十點` and `逢星期一朝早九點`. Jarvis repeats the rule and the next time back. It asks if the time or the day is missing. Other repeats (every hour, every other day, monthly, twice a day, or until a date) are not supported: Jarvis says so and sets nothing.
 
 When a reminder comes due:
 
-- a Windows notification from **Jarvis** appears and stays until you dismiss it (it also stays in the notification centre);
-- the desktop buddy comes forward and shows it in her speech bubble.
+- a Windows notification from **Jarvis** appears and stays until you dismiss or snooze it (it also stays in the notification centre);
+- the desktop buddy comes forward and shows it in her speech bubble until you dismiss or snooze it, with a count when several are waiting.
 
-Reminders are kept in `%USERPROFILE%\.openjarvis\reminders.db` and delivered by the Jarvis server, so they only pop up while Jarvis is running. One that came due while Jarvis was closed pops up when it next starts, marked with the time it was due; after 12 hours it is only marked as missed. If the notification cannot be shown, Jarvis tries again 30 seconds later and then less often (at most every 5 minutes) until it appears or the 12 hours run out; the buddy's speech bubble is shown only once.
+Reminders are kept in `%USERPROFILE%\.openjarvis\reminders.db` and delivered by the Jarvis server, so they only pop up while Jarvis is running. One that came due while Jarvis was closed pops up when it next starts, marked with the time it was due. Those more than 12 hours late are marked as missed. One of them is shown as "Missed", and several together in one notification, in the buddy's bubble too, with a button that opens the dashboard's Reminders page. The dashboard counts them for a day. To set a missed reminder for a new time, choose **Reschedule** beside it on the dashboard's Reminders page. If the notification cannot be shown, Jarvis tries again 30 seconds later and then less often (at most every 5 minutes) until it appears, you snooze the reminder, or the 12 hours run out; the buddy's speech bubble is shown only once.
 
-To see or cancel them, say `my reminders` or `cancel the dinner reminder` (or its number). Repeating reminders ("every day") are not supported yet. A to-do with no time still goes to your task list.
+To snooze one, use **Snooze** on the notification (10 minutes, 1 hour or 3 hours), say `snooze` within 12 hours, press a time in the desktop buddy's bubble, or choose **Remind me again** on the Reminders page. All but the first take the notification away, so it cannot be snoozed twice. Windows runs the snooze on its own notification, so Jarvis's list does not show it and the buddy's bubble keeps it.
+
+A repeating reminder keeps to its times whatever you do with a single one: snoozing, dismissing or skipping one changes nothing else. If Jarvis was closed for several of them, only the latest is shown, or told of as missed if it is more than 12 hours late. The clock time stays the same when the clocks change. A time that the change skips goes off an hour later that day, and one that happens twice goes off the first time.
+
+To see or cancel them, say `my reminders` or `cancel the dinner reminder` (or its number, which stays the same for a repeating one). For a repeating reminder Jarvis asks whether you mean the next one or all of them. The Reminders page offers **Skip this time** and **Stop repeating**. A to-do with no time still goes to your task list.
 
 Windows shows the notification only when notifications are allowed for Jarvis in **Settings > System > Notifications**, and holds it back while Do not disturb is on. For reminders without the chime, add this to `config.toml`:
 

@@ -19,6 +19,77 @@ export function heldAnnouncement(text: string, busy: boolean): string | null {
   return busy && text.trim() ? HELD_TEXT : null;
 }
 
+const STOPPED_HERE = 'You stopped me here.';
+const BACK_IN_BOX = 'Your message is back in the box.';
+const KEPT = 'You were typing something new, so your message is kept here.';
+const MAY_HAVE_ACTED = 'Jarvis may already have acted on it, so check before you send it again.';
+const MAY_HAVE_ACTED_IN_PART = 'Jarvis may already have done part of it.';
+
+/** What becomes of a message that could not be sent or got no reply. */
+export interface FailedSend {
+  /** What the box holds now. */
+  text: string;
+  /** Messages kept out of the box because something else was typed there meanwhile. */
+  unsent: string | null;
+  /** Said under the error in the bubble. */
+  note: string | undefined;
+}
+
+/**
+ * A message that failed goes back into the box, unless something else was typed there
+ * meanwhile. That stays as it is, and the message is kept for the button in the bubble
+ * (see putBack). Nothing is ever sent again without the user.
+ */
+export function afterFailedSend(state: {
+  message: string;
+  draft: string;
+  unsent: string | null;
+  mayHaveActed: boolean;
+}): FailedSend {
+  const { message, draft, unsent, mayHaveActed } = state;
+  const boxIsFree = draft.trim() === '';
+  const notes = [boxIsFree ? BACK_IN_BOX : KEPT, ...(mayHaveActed ? [MAY_HAVE_ACTED] : [])];
+  return {
+    text: boxIsFree ? message : draft,
+    unsent: boxIsFree ? unsent : unsent === null ? message : `${unsent}\n${message}`,
+    note: notes.join(' '),
+  };
+}
+
+/**
+ * What becomes of a message whose reply the user stopped. It goes back into an empty box, to
+ * be changed and sent again. What was typed there meanwhile stays, and the message is dropped:
+ * unlike a failed one, it was given up on purpose.
+ */
+export function afterStop(state: {
+  message: string;
+  draft: string;
+  mayHaveActed: boolean;
+  /** Part of the reply had been written, and still shows. */
+  partly: boolean;
+}): {
+  text: string;
+  restored: boolean;
+  note: string | undefined;
+} {
+  const restored = state.draft.trim() === '';
+  const notes = [
+    ...(state.partly ? [STOPPED_HERE] : []),
+    ...(restored ? [BACK_IN_BOX] : []),
+    ...(state.mayHaveActed ? [MAY_HAVE_ACTED_IN_PART] : []),
+  ];
+  return {
+    text: restored ? state.message : state.draft,
+    restored,
+    note: notes.join(' ') || undefined,
+  };
+}
+
+/** The box once a kept message is put back: on lines of its own, above what is typed there. */
+export function putBack(unsent: string, draft: string): string {
+  return draft.trim() ? `${unsent}\n${draft}` : unsent;
+}
+
 /**
  * Where the keyboard goes when the settings panel closes: back to the gear if
  * that opened it, otherwise to the message box. Nothing moves when the panel

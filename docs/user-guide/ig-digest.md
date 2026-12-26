@@ -105,7 +105,7 @@ Automatic collection is paused while either of these is true:
 - no reel has been marked watched for 2 days (`idle_days`);
 - 15 or more Gold and Silver reels are unwatched (`max_unwatched`). Bronze is not counted, because it never appears on the Dashboard.
 
-Only **Mark watched** counts as watching; opening a reel on Instagram does not. After an idle pause, marking any reel as watched restarts the cycle: the next daily check collects, then every 3 days after that. The unwatched limit does not restart the cycle; collection simply carries on at the next due check once you are below the limit. Set `idle_days` or `max_unwatched` to `0` to turn that rule off. The IG Digest page says when collection is paused and why, and `jarvis igdigest status` shows the same under `schedule`.
+Opening a reel on the IG Digest page counts as watching, and so does **Mark watched** on the Dashboard; opening a reel on Instagram does not. After an idle pause, marking any reel as watched restarts the cycle: the next daily check collects, then every 3 days after that. The unwatched limit does not restart the cycle; collection simply carries on at the next due check once you are below the limit. Set `idle_days` or `max_unwatched` to `0` to turn that rule off. The IG Digest page says when collection is paused and why, and `jarvis igdigest status` shows the same under `schedule`.
 
 Running `jarvis igdigest daily` (or `collect`) yourself ignores the schedule and the pauses.
 
@@ -115,7 +115,7 @@ IG Digest ships an operator, `ig_digest`, which runs the check at 09:00 every da
 jarvis operators run ig_digest
 ```
 
-and activate the schedule with `jarvis operators activate ig_digest`. Operator ticks only run while a Jarvis process with the scheduler and an agent engine is running, and the cron time is read in UTC (09:00 UTC is 10:00 in UK summer time).
+and activate the schedule with `jarvis operators activate ig_digest`. Operator ticks only run while a Jarvis process with the scheduler and an agent engine is running. The cron time uses the configured operator time zone. If none is set, Jarvis uses the local time zone, falling back to UTC when it cannot determine the local zone.
 
 For a run that happens even when Jarvis is not open, register a Windows scheduled task that calls the daily step directly (it needs no chat model for this step):
 
@@ -149,15 +149,55 @@ Check it with `Get-ScheduledTask -TaskName "IG Digest daily" | Select-Object Tas
 
 ## Browsing the collection
 
-Open **IG Digest** in the sidebar. You can:
+Open **IG Digest** in the sidebar. The panel at the side holds two choices.
 
-- filter by verdict and category, show unwatched reels only, and search titles, takeaways (in English or Chinese), creators and recipes;
-- change a reel's verdict or category from the two labels at the top of its card. The judge's own label is marked **(judge)** in the list, so you can put it back;
-- open the original post on Instagram (in a new tab);
-- expand **Details** for the key points, what to try, anything dubious, and the recipe for cooking reels (metric units and UK ingredient names);
-- mark a reel as watched, which takes it off the Dashboard and keeps automatic collection going (see [Scheduling it](#scheduling-it));
-- give a thumbs up or down. A thumbs down also removes the reel (with **Undo**, and restorable from **Removed**; restoring clears the thumbs down). Ratings and changed labels are used at the start of the next run to update the "Learned from ratings" section of your taste profile, so the judge learns what you like;
-- remove a reel. An **Undo** button appears straight away, and removed reels stay under **Removed** for 7 days (`undo_days`), where you can restore them. After that they are deleted for good, but still remembered so they are never collected again.
+**Lists** say what you have done with a reel:
+
+- **New**: reels you have not opened yet.
+- **Watched**: reels you have opened, last watched first.
+- **Starred**: reels you want to find again. Press the star on a picture, or **Star** on an opened reel. A star is only a bookmark; it teaches the judge nothing.
+- **Removed**: appears once something is removed, see below.
+
+**Topics** narrow the list to one subject, with the number of reels beside each. **All** shows every topic.
+
+Above the pictures you can search titles, takeaways in English or Chinese, key points, recipes, creators and a reel's ID, or four or more characters of it; choose the order (best, newest, oldest or shortest first, last watched first for reels you have seen, and last removed first under Removed); and filter by Gold, Silver, Bronze or starred only. The filter shows how many reels each rating has. Under **Watched**, **Starred at the top** keeps your starred reels first.
+
+Under each picture are the title, the rating, the length, how long ago the reel was collected (`3d` is three days, `2w` two weeks) and the start of the takeaway. A reel without a picture shows its title on the colour of its topic.
+
+Point at a reel, or move to it with the keyboard, and a button with three dots appears on its picture; on a touch screen it is always there. Its menu marks the reel as watched or new, gives a thumbs up or down, removes it, or opens it on Instagram, all without opening the reel, so a reel you rate or remove this way is not counted as watched. Under **Removed** the menu restores a reel.
+
+### Reading a reel
+
+Click a reel. The takeaway comes first, in English and Chinese, then the key points, anything to be careful about, the recipe for cooking reels (metric units and UK ingredient names) and what to try. The line under the takeaway says when the reel was collected and where it came from. The small icons by the picture have their names on hover, and a click on the picture opens the post on Instagram. From there you can:
+
+- **Star** it;
+- **Mark as new** to put it back under New, or **Mark as watched**;
+- open the original post on Instagram, in a new tab;
+- change the rating or topic from the two menus under the title. The judge's own label is marked **(judge)** in the menu, so you can put it back;
+- give a thumbs up or down. A thumbs down also removes the reel. Ratings and changed labels are used at the start of the next run to update the "Learned from ratings" section of your taste profile, so the judge learns what you like;
+- remove the reel. An **Undo** button appears straight away, and removed reels stay under **Removed** for 7 days (`undo_days`), where you can restore them. Restoring clears a thumbs down. After that they are deleted for good, but still remembered so they are never collected again.
+
+Opening a reel counts as watching it: it comes off the Dashboard and keeps automatic collection going (see [Scheduling it](#scheduling-it)). It does not jump away, though. It stays under New, dimmed and marked **Opened**, until you leave the page or press **Move it to Watched now**.
+
+The left and right arrows go to the previous and next reel of the same topic, and **Esc** goes back to the list, to the reel you came from.
+
+### Topics of your own
+
+**Edit topics** adds, renames, reorders, sorts and removes topics. None of this changes a reel: renaming keeps every reel in the topic, and removing a topic shows its reels under **Other** and deletes nothing. A removed topic that still has reels stays listed under **Removed topics**, and **Put back** returns it to its old place with those reels, however much you have changed since. Adding a topic under the name of a removed one brings that topic back too. To move one reel, open it and choose another topic.
+
+Each change is saved on its own, so the page can be open in two windows without one undoing the other's topics.
+
+The judge still files new reels under the six topics it started with (Cooking, Language, Life hacks, Study, World and Other). It puts nothing in a topic you added; those hold the reels you move there, and moving a reel into one of them teaches the judge nothing.
+
+### Making the page yours
+
+**Customise** changes the size of the pictures, the spacing, whether the takeaway shows under each title and whether it is in English or Chinese, round or square corners, the size of the topic list and whether it sits at the left, the top or the right, and the background (a gradient in the colours of the opened reel or of the first colourful picture in the list, or plain). **Back to the standard look** undoes all of it.
+
+On an opened reel, **Arrange** lets you move its parts (takeaway, key points, be careful, recipe, buttons, picture and other reels) between a left column, the middle, a right column and a bottom row. Drag a part, or use the buttons and the menu on it; hide a part with its cross and bring it back with **Show**. Drag a grey handle, or focus it and press the left and right arrows, to change a column's width. Three ready layouts are one press away.
+
+Stars, topics, the order and the look are saved by Jarvis, so they are the same in every browser and are part of the backups.
+
+**Collection**, at the foot of the side panel, says when the next collection is, or why it is paused.
 
 The same actions are available from the command line:
 
@@ -231,4 +271,4 @@ All settings live in the `[igdigest]` section of `~/.openjarvis/config.toml` and
 
 ## API
 
-The server exposes the collection under `/v1/igdigest` (protected by the API key like every other `/v1` route): `GET /reels` (filters `verdict`, `unwatched`, `q`, `category`, `removed`), `GET /unwatched`, `GET /reels/{id}`, `POST /reels/{id}/watched`, `POST /reels/{id}/rating`, `POST /reels/{id}/labels` (`verdict`, `category`), `POST /reels/{id}/remove`, `POST /reels/{id}/restore`, `GET /thumbs/{id}` and `GET /status` (counts per verdict and category, the automatic `schedule` and any pause).
+The server exposes the collection under `/v1/igdigest` (protected by the API key like every other `/v1` route): `GET /reels` (filters `verdict`, `unwatched`, `q`, `category`, `removed`), `GET /unwatched`, `GET /reels/{id}`, `POST /reels/{id}/watched`, `POST /reels/{id}/rating`, `POST /reels/{id}/labels` (`verdict`, `category`), `POST /reels/{id}/star` (`starred`), `POST /reels/{id}/remove`, `POST /reels/{id}/restore`, `GET /thumbs/{id}`, `GET /topics` (the topics in order, each with a fixed `key` and a `name`, and the removed ones), `POST /topics/add`, `/topics/rename`, `/topics/order`, `/topics/remove` and `/topics/restore` (one change each), `GET` and `PATCH /prefs` (the page's look and order; a `PATCH` sets the settings it names and keeps the rest) and `GET /status` (counts per verdict and category, the topics, the automatic `schedule` and any pause).

@@ -9,9 +9,14 @@ from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
 from openjarvis.tools._paths import resolve_allowed_dirs
 from openjarvis.tools._stubs import BaseTool, ToolSpec
+from openjarvis.tools.storage import readers
 
 # Maximum file size to read (1 MB)
 _MAX_SIZE_BYTES = 1_048_576
+# Documents hold pictures too, so the file says little about the text in it.
+_MAX_DOCUMENT_BYTES = 50 * _MAX_SIZE_BYTES
+# About 20 full pages, more than a local model has room for at once.
+_ENOUGH_CHARS = 50_000
 
 
 @ToolRegistry.register("file_read")
@@ -32,7 +37,10 @@ class FileReadTool(BaseTool):
     def spec(self) -> ToolSpec:
         return ToolSpec(
             name="file_read",
-            description=("Read the contents of a file. Returns the text content."),
+            description=(
+                "Read the contents of a file. Returns the text content, also of "
+                "a PDF, Word or PowerPoint file."
+            ),
             parameters={
                 "type": "object",
                 "properties": {
@@ -43,6 +51,13 @@ class FileReadTool(BaseTool):
                     "max_lines": {
                         "type": "integer",
                         "description": ("Max lines to return (default: all)."),
+                    },
+                    "pages": {
+                        "type": "string",
+                        "description": (
+                            "Only for a PDF: the pages to read, such as '3' or "
+                            "'1-5'. Leave it out to read the whole file."
+                        ),
                     },
                 },
                 "required": ["path"],
@@ -107,12 +122,28 @@ class FileReadTool(BaseTool):
                 content=f"Cannot stat file: {exc}",
                 success=False,
             )
-        if size > _MAX_SIZE_BYTES:
+        is_document = path.suffix.lower() in readers.DOCUMENT_SUFFIXES
+        largest = _MAX_DOCUMENT_BYTES if is_document else _MAX_SIZE_BYTES
+        if size > largest:
             return ToolResult(
                 tool_name="file_read",
-                content=f"File too large: {size} bytes (max {_MAX_SIZE_BYTES}).",
+                content=f"File too large: {size} bytes (max {largest}).",
                 success=False,
             )
+        if is_document:
+            pages = str(params.get("pages") or "").strip()
+            try:
+                if path.suffix.lower() == ".pdf":
+                    text = readers.read_pages(path, pages, _ENOUGH_CHARS)
+                else:
+                    text = readers.read_file(path)
+            except (ImportError, OSError, readers.UnreadableDocument) as exc:
+                return ToolResult(
+                    tool_name="file_read",
+                    content=f"Could not read {path.name}. {exc}.",
+                    success=False,
+                )
+            return self._result(path, text or readers.NO_TEXT, size, params)
         try:
             from openjarvis._rust_bridge import get_rust_module
 
@@ -129,6 +160,10 @@ class FileReadTool(BaseTool):
                 content=f"Read error: {exc}",
                 success=False,
             )
+        return self._result(path, text, size, params)
+
+    @staticmethod
+    def _result(path: Path, text: str, size: int, params: dict[str, Any]) -> ToolResult:
         max_lines = params.get("max_lines")
         if max_lines is not None and max_lines > 0:
             lines = text.splitlines(keepends=True)

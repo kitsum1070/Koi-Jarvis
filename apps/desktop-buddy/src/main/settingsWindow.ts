@@ -1,14 +1,15 @@
 /**
- * Settings open in a window of their own, so its title bar can put them
- * anywhere on any display, apart from her, and they open there next time. The
- * window belongs to hers, which keeps it above her where the two overlap. It
- * is made on first use and only hidden on closing, so it opens at once after
- * that; the page drops the panel while hidden and draws it afresh each time.
+ * Settings open in a window of their own on her display, so its title bar can
+ * put them anywhere, apart from her. They open there next time if she is on
+ * that display, and beside her if not. The window belongs to hers, which keeps
+ * it above her where the two overlap. It is made on first use and only hidden
+ * on closing, so it opens at once after that; the page drops the panel while
+ * hidden and draws it afresh each time.
  */
 import { BrowserWindow, screen } from 'electron';
 import { clampInto, sameBox, SETTINGS_PANEL, settingsBounds, type Box } from '@shared/placement';
 import { store } from './context';
-import { faceOn, loadPage, PRELOAD, reloadWhenCrashed, ui, workAreas } from './ui';
+import { faceOn, loadPage, PRELOAD, reloadWhenCrashed, ui } from './ui';
 
 /** Settings are open, or opening while the panel is drawn. */
 let settingsOpen = false;
@@ -94,7 +95,28 @@ export function settingsBackOnScreen(): void {
   if (settingsOpen) keepSettingsOnScreen();
 }
 
-/** Opens settings where they were last put, or beside her the first time; see settingsBounds. */
+/** The display she was on when settings were last placed. */
+let placedOn: number | null = null;
+
+/** Puts settings on her display; see settingsBounds. */
+function placeOnHerDisplay(display: Electron.Display): void {
+  placedOn = display.id;
+  placeSettings(
+    settingsBounds(store.get().settingsPosition, ui.anchor, faceOn(display), display.workArea),
+  );
+}
+
+/**
+ * Open settings come along when she goes to another display. While she stays on
+ * one, they stay where they were dragged, on another display too.
+ */
+export function settingsFollowHer(): void {
+  if (!settingsOpen) return;
+  const display = screen.getDisplayNearestPoint(ui.anchor);
+  if (display.id !== placedOn) placeOnHerDisplay(display);
+}
+
+/** Opens settings on her display. */
 export function openSettings(): void {
   if (!ui.win) return;
   ui.settingsWin ??= createSettingsWindow(ui.win);
@@ -102,16 +124,7 @@ export function openSettings(): void {
     ui.settingsWin.focus();
     return;
   }
-  const display = screen.getDisplayNearestPoint(ui.anchor);
-  placeSettings(
-    settingsBounds(
-      store.get().settingsPosition,
-      ui.anchor,
-      faceOn(display),
-      workAreas(),
-      display.workArea,
-    ),
-  );
+  placeOnHerDisplay(screen.getDisplayNearestPoint(ui.anchor));
   settingsOpen = true;
   // A page still loading asks for this itself (settings-window:is-open).
   ui.settingsWin.webContents.send('settings-window:open', true);

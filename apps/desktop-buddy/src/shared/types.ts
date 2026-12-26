@@ -203,6 +203,20 @@ export interface LyricsPlayback {
   seq: number;
 }
 
+/** One set of lyrics Jarvis found for the song, to choose by hand. */
+export interface LyricsChoice {
+  ref: string;
+  title: string;
+  artist: string;
+  durationMs: number | null;
+  /** ISO 639 code of the words; empty when unknown. */
+  lang: string;
+  timed: boolean;
+  note: string;
+  /** These are the ones on screen. */
+  shown: boolean;
+}
+
 export interface LyricsContent {
   status: LyricsStatus;
   lines: LyricLine[];
@@ -215,6 +229,12 @@ export interface LyricsContent {
   provider: string;
   hasPlain: boolean;
   hidden: boolean;
+  /**
+   * `romanised` when only words in Latin letters were found, `other_recording`
+   * when the words are right but were timed for another version; else empty.
+   */
+  note: string;
+  choices: LyricsChoice[];
 }
 
 /** Everything the buddy knows about the playing song, kept by the main process. */
@@ -252,10 +272,33 @@ export interface LyricsSettings {
   chinese: 'as_found' | 'traditional' | 'simplified';
 }
 
+/** A reminder that has come due and waits in her bubble until it is dismissed. */
+export interface WaitingReminder {
+  /** Counts up in the order they came due. */
+  id: number;
+  text: string;
+  /** "Due 16:30", or when it was due if Jarvis was closed then; may be empty. */
+  note: string;
+  /** Jarvis said which reminder this is, so it can be set again. */
+  canSnooze: boolean;
+  /** It says that several were missed. The dashboard lists them. */
+  missed?: boolean;
+  /** It is the morning summary, in words of its own. */
+  summary?: boolean;
+}
+
 export interface ReplyEvent {
   text: string;
+  /** A quieter line under the text. */
+  note?: string;
   /** Set when the reply came from an error rather than the model. */
   error?: boolean;
+  /** The user stopped the reply; `text` is what was written by then, if anything. */
+  stopped?: boolean;
+  /** Something she says about herself, with nothing in it to translate or copy. */
+  notice?: boolean;
+  /** With an error or a stop: the message reached Jarvis, or a tool ran, so sending it again could repeat it. */
+  mayHaveActed?: boolean;
   /** Offers a button in the bubble; `start-jarvis` starts the Jarvis server. */
   action?: 'start-jarvis';
   /** Keeps the bubble up until it is replaced, instead of fading after a while. */

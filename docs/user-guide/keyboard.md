@@ -16,9 +16,11 @@ These work whenever you are not typing in a box. Press **Esc** to leave the mess
 | --- | --- |
 | C | Chat. On Chat itself, jumps to the message box |
 | H | Dashboard |
+| R | Reminders |
 | I | IG Digest |
 | D | Data Sources |
 | A | Agents |
+| U | Insights |
 | L | Logs |
 | S | Settings |
 | G | Get Started |
@@ -26,6 +28,8 @@ These work whenever you are not typing in a box. Press **Esc** to leave the mess
 | / | Search this page (IG Digest), or your chats in the sidebar |
 | J / K | Next or previous item in a list: reels, traces, agents |
 | ? | Show all shortcuts |
+
+While reading a reel in IG Digest, the right and left arrows go to the next and previous reel of the same topic, and **Esc** goes back to the list.
 
 Turn them off under **Settings > Keyboard > Single-key shortcuts** if they get in the way of a screen reader or another tool. The shortcuts below keep working.
 

@@ -12,7 +12,7 @@ export default defineConfig({
       reporter: ['text-summary'],
       reportsDirectory: 'node_modules/.cache/coverage',
       // Floors at the measured coverage; raise them as tests are added.
-      thresholds: { statements: 30, branches: 30, functions: 20, lines: 31 },
+      thresholds: { statements: 43, branches: 40, functions: 33, lines: 44 },
     },
   },
 });

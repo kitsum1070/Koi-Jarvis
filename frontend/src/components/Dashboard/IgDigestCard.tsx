@@ -19,17 +19,17 @@ export interface IgDigestHighlightsProps {
 /** Presentational part of the dashboard card, kept separate for testing. */
 export function IgDigestHighlights({ reels, total, failed, onOpenAll, onSelect }: IgDigestHighlightsProps) {
   return (
-    <div className="hud-panel p-6">
+    <div className="hud-panel px-[18px] py-4">
       <div className="flex items-center justify-between mb-4">
-        <h2 className="hud-label flex items-center gap-2">
-          <Clapperboard size={12} aria-hidden="true" style={{ color: 'var(--color-accent-amber)' }} />
+        <h2 className="flex items-center gap-2 text-[0.9375rem] font-semibold">
+          <Clapperboard size={16} aria-hidden="true" style={{ color: 'var(--color-accent)' }} />
           Reels to watch
         </h2>
         {onOpenAll && (
           <button
             type="button"
             onClick={onOpenAll}
-            className="text-xs cursor-pointer"
+            className="text-[0.8125rem] underline underline-offset-2 cursor-pointer"
             style={{ color: 'var(--color-accent)' }}
           >
             {total > (reels?.length ?? 0) ? `See all ${total}` : 'Open collection'}
@@ -80,7 +80,7 @@ export function IgDigestHighlights({ reels, total, failed, onOpenAll, onSelect }
   );
 }
 
-export function IgDigestCard() {
+export function IgDigestCard({ hideWhenEmpty = false }: { hideWhenEmpty?: boolean }) {
   const navigate = useNavigate();
   const [reels, setReels] = useState<Reel[] | null>(null);
   const [total, setTotal] = useState(0);
@@ -131,6 +131,8 @@ export function IgDigestCard() {
       if (mounted.current) setBusy(false);
     }
   };
+
+  if (hideWhenEmpty && (!reels || reels.length === 0)) return null;
 
   return (
     <>

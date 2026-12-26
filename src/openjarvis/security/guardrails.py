@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import re
+from collections.abc import AsyncIterator, Callable
 from typing import Any, Dict, List, Optional, Sequence
 
 from openjarvis.core.events import EventBus, EventType
+from openjarvis.core.reply_text import TextListener, listen_to_text, text_listener
 from openjarvis.core.types import Message
 from openjarvis.engine._stubs import InferenceEngine, StreamChunk
 from openjarvis.security._stubs import BaseScanner
@@ -15,6 +17,53 @@ from openjarvis.security.types import RedactionMode, ScanResult
 
 class SecurityBlockError(Exception):
     """Raised when mode is BLOCK and security findings are detected."""
+
+
+# The end of a text that could still turn into something a scanner finds: an
+# unfinished word (keys, addresses), digits in groups (cards, phone numbers), or
+# a password whose closing quote has not come yet.
+_UNDECIDED_RE = re.compile(
+    r"(?:(?:password|passwd|pwd|api_key|secret_key|auth_token)\s*"
+    r"(?:[=:]\s*(?:['\"][^'\"]*)?)?"
+    r"|[\d\s().+-]*[\x21-\x7e]*)\Z",
+    re.IGNORECASE,
+)
+# No pattern but a very long quoted password reaches further back than this.
+_LOOK_BACK = 400
+
+
+class _GuardedText:
+    """Passes on text as it is written, up to the first scanner finding.
+
+    The scanned reply that follows is the one that counts. This only keeps its
+    preview from showing what the reply will not contain.
+    """
+
+    def __init__(
+        self, listener: TextListener, scan: Callable[[str], ScanResult]
+    ) -> None:
+        self._listener = listener
+        self._scan = scan
+        self._text = ""
+        self._passed = 0
+        self._found = False
+
+    def add(self, piece: str) -> None:
+        self._text += piece
+        if self._found:
+            return
+        start = max(0, self._passed - _LOOK_BACK)
+        recent = self._text[start:]
+        undecided = _UNDECIDED_RE.search(recent)
+        end = start + (undecided.start() if undecided else len(recent))
+        if end <= self._passed:
+            return
+        if not self._scan(recent).clean:
+            self._found = True
+            return
+        new = self._text[self._passed : end]
+        self._passed = end
+        self._listener(new)
 
 
 class GuardrailsEngine(InferenceEngine):
@@ -188,6 +237,17 @@ class GuardrailsEngine(InferenceEngine):
 
         return messages
 
+    def _guarded_listener(self) -> TextListener | None:
+        """The current text listener, kept from hearing what will be removed."""
+        listener = text_listener()
+        if (
+            listener is None
+            or not self._scan_output
+            or self._mode == RedactionMode.WARN
+        ):
+            return listener
+        return _GuardedText(listener, self._scan_text).add
+
     # -- InferenceEngine interface -------------------------------------------
 
     def generate(
@@ -203,13 +263,14 @@ class GuardrailsEngine(InferenceEngine):
         messages = self._prepare_messages(messages)
 
         # Call wrapped engine
-        response = self._engine.generate(
-            messages,
-            model=model,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            **kwargs,
-        )
+        with listen_to_text(self._guarded_listener()):
+            response = self._engine.generate(
+                messages,
+                model=model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                **kwargs,
+            )
 
         # Scan output
         if self._scan_output:
@@ -329,6 +390,19 @@ class GuardrailsEngine(InferenceEngine):
     def prepare(self, model: str) -> None:
         """Delegate to wrapped engine."""
         self._engine.prepare(model)
+
+    def prepare_prompt(
+        self,
+        model: str,
+        messages: Sequence[Message],
+        tools: Sequence[Dict[str, Any]] = (),
+    ) -> None:
+        """Delegate to wrapped engine, with the messages as requests send them."""
+        self._engine.prepare_prompt(model, self._prepare_messages(messages), tools)
+
+    def context_window(self, model: str) -> Optional[int]:
+        """Delegate to wrapped engine."""
+        return self._engine.context_window(model)
 
 
 __all__ = ["GuardrailsEngine", "SecurityBlockError"]

@@ -152,14 +152,15 @@ describe('connectors-api sends the Bearer auth header', () => {
     expect(authHeaderSent()).toBe('Bearer sk-local-123');
   });
 
-  it('OAuth polling waits for a real connected state before resolving', async () => {
+  it('an expired source is not signed in again until a new sign-in succeeds', async () => {
     vi.useFakeTimers();
-    const open = vi.fn();
+    const open = vi.fn(() => ({ closed: false }));
     vi.stubGlobal('window', { open });
     try {
       fetchMock
-        .mockResolvedValueOnce(okJson({ connected: false }))
-        .mockResolvedValueOnce(okJson({ connected: true }));
+        .mockResolvedValueOnce(okJson({ connected: true, sign_in: { attempts: 1, ok: true } }))
+        .mockResolvedValueOnce(okJson({ connected: true, sign_in: { attempts: 1, ok: true } }))
+        .mockResolvedValueOnce(okJson({ connected: true, sign_in: { attempts: 2, ok: true } }));
       const { startServerOAuth } = await freshConnectorsApi();
 
       let resolved = false;
@@ -172,11 +173,104 @@ describe('connectors-api sends the Bearer auth header', () => {
       await flow;
 
       expect(resolved).toBe(true);
-      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
       expect(open).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();
       vi.unstubAllGlobals();
     }
+  });
+
+  it('a cancelled sign-in is reported straight away', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('window', { open: vi.fn(() => ({ closed: false })) });
+    try {
+      fetchMock
+        .mockResolvedValueOnce(okJson({ connected: true, sign_in: { attempts: 0, ok: false } }))
+        .mockResolvedValueOnce(okJson({ connected: true, sign_in: { attempts: 1, ok: false } }));
+      const { startServerOAuth } = await freshConnectorsApi();
+
+      const flow = expect(startServerOAuth('gdrive')).rejects.toThrow('not completed');
+      await vi.advanceTimersByTimeAsync(2000);
+      await flow;
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  describe('a sign-in window that is left', () => {
+    const waiting = () => okJson({ connected: false, sign_in: { attempts: 0, ok: false } });
+    let popup: { closed: boolean; close: () => void };
+    let inFront: boolean;
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      popup = { closed: false, close: vi.fn() };
+      inFront = false;
+      vi.stubGlobal('window', { open: vi.fn(() => popup) });
+      vi.stubGlobal('document', { hasFocus: () => inFront });
+      fetchMock.mockImplementation(async () => waiting());
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+
+    it('stops waiting once the window is closed and the page is in front', async () => {
+      const { startServerOAuth } = await freshConnectorsApi();
+      const settled = vi.fn();
+      const flow = startServerOAuth('gdrive').catch((error) => { settled(); return error; });
+      popup.closed = true;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(settled).not.toHaveBeenCalled();
+      inFront = true;
+      await vi.advanceTimersByTimeAsync(2000);
+      expect((await flow).message).toContain('closed before sign-in finished');
+    });
+
+    it('counts a sign-in that worked just before the window closed', async () => {
+      const { startServerOAuth } = await freshConnectorsApi();
+      const flow = startServerOAuth('gdrive');
+      await vi.advanceTimersByTimeAsync(0);
+      popup.closed = true;
+      inFront = true;
+      fetchMock.mockResolvedValue(okJson({ connected: true, sign_in: { attempts: 1, ok: true } }));
+      await vi.advanceTimersByTimeAsync(2000);
+      await expect(flow).resolves.toBeUndefined();
+    });
+
+    it('says when the browser blocked the window', async () => {
+      vi.stubGlobal('window', { open: () => null });
+      const { startServerOAuth } = await freshConnectorsApi();
+      await expect(startServerOAuth('gdrive')).rejects.toThrow('Allow pop-ups');
+    });
+
+    it('closes the window and stops asking when cancelled', async () => {
+      const { SignInCancelled, startServerOAuth } = await freshConnectorsApi();
+      const controller = new AbortController();
+      const flow = expect(startServerOAuth('gdrive', undefined, controller.signal)).rejects.toBeInstanceOf(SignInCancelled);
+      await vi.advanceTimersByTimeAsync(2000);
+      controller.abort();
+      await flow;
+      expect(popup.close).toHaveBeenCalledOnce();
+      const asked = fetchMock.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(fetchMock).toHaveBeenCalledTimes(asked);
+    });
+  });
+});
+
+describe('starting a channel again', () => {
+  it('keeps the channel and passes on why it did not connect', async () => {
+    const { restartAgentChannel } = await import('./api');
+    fetchMock.mockResolvedValueOnce(okJson({ state: 'connected', last_error: '' }));
+    await expect(restartAgentChannel('a1', 'b1')).resolves.toBeUndefined();
+    expect(fetchMock.mock.calls).toEqual([
+      [expect.stringContaining('/v1/managed-agents/a1/channels/b1/restart'), expect.objectContaining({ method: 'POST' })],
+    ]);
+    fetchMock.mockResolvedValueOnce(okJson({ state: 'invalid_credentials', last_error: 'SendBlue refused the keys.' }));
+    await expect(restartAgentChannel('a1', 'b1')).rejects.toThrow('SendBlue refused the keys.');
   });
 });

@@ -23,14 +23,20 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+import time
+from pathlib import PurePosixPath
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from openjarvis import __version__
+from openjarvis.core.chinese import CHARS
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
 from openjarvis.security.ssrf import check_ssrf
+from openjarvis.tools import web_page
 from openjarvis.tools._stubs import BaseTool, ToolSpec
+from openjarvis.tools.storage.readers import DOCUMENT_SUFFIXES, NO_TEXT, read_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -53,8 +59,8 @@ FIRECRAWL_API_KEY_ENV = "FIRECRAWL_API_KEY"
 FIRECRAWL_API_URL_ENV = "FIRECRAWL_API_URL"
 FIRECRAWL_DEFAULT_API_URL = "https://api.firecrawl.dev"
 FIRECRAWL_ORIGIN = "openjarvis"
-# PDFs are billed per page, and only the first max_chars of the markdown are
-# kept, so parsing stops after a few pages.
+# PDFs are billed per page, and only part of the markdown is kept, so parsing
+# stops after a few pages.
 FIRECRAWL_PDF_MAX_PAGES = 3
 # Server-side scrape timeout, below the client timeout so a slow page fails on
 # Firecrawl's side first instead of being abandoned mid-scrape.
@@ -78,6 +84,32 @@ YOUCOM_USER_AGENT = (
 
 _MAX_FETCH_REDIRECTS = 5
 _REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
+_MAX_FETCH_BYTES = 20 * 1024 * 1024
+_FETCH_SECONDS = 45
+# Enough for a paper or a long report. Reading takes up to a tenth of a second
+# a page.
+_MAX_PDF_PAGES = 60
+_DOCUMENT_TYPES = {
+    "application/pdf": ".pdf",
+    "application/x-pdf": ".pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/vnd.openxmlformats-officedocument"
+    ".presentationml.presentation": ".pptx",
+}
+_ALMOST_NO_TEXT = 200
+_NEEDS_A_BROWSER = (
+    "[The page gave almost no text. It may need a browser or a sign-in to show the "
+    "rest, so do not guess it.]"
+)
+# Chinese is written without spaces, so an address ends where Chinese begins,
+# except for a whole part of it, as in "https://zh.wikipedia.org/wiki/香港".
+_URL_RE = re.compile(
+    r"(?:https?://|\bwww\.(?=[\w-]+\.))"
+    rf"(?:[^\s\"'<>`{CHARS}\u3000-\u303f\uff00-\uffef]|(?<=[/=])[{CHARS}]+)+",
+    re.I,
+)
+# "bbc.co.uk/news/articles/abc" with nothing else.
+_BARE_ADDRESS_RE = re.compile(r"^(?:[a-z0-9-]+\.)+[a-z]{2,}/\S+$", re.I)
 
 # Keyless tier exhaustion (402) and per-IP throttling (429) both mean "get a
 # key", which is a different remedy from a generic HTTP failure.
@@ -181,13 +213,19 @@ class WebSearchTool(BaseTool):
         return ToolSpec(
             name="web_search",
             description=(
-                "Search the web for current information."
-                " Returns relevant search results."
+                "Search the web for current information, or read a web page or"
+                " an online PDF. To read one, such as a link the user sent, the"
+                " query is its full address, then what to look for on it."
             ),
             parameters={
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "Search query."},
+                    "query": {
+                        "type": "string",
+                        "description": (
+                            "What to search for, or an address (https://...) to read."
+                        ),
+                    },
                     "max_results": {
                         "type": "integer",
                         "description": "Maximum results to return.",
@@ -223,10 +261,18 @@ class WebSearchTool(BaseTool):
     @staticmethod
     def _extract_url(text: str) -> str | None:
         """Extract the first URL from text, if any."""
-        import re as _re
-
-        match = _re.search(r"https?://[^\s,;\"'<>]+", text)
-        return match.group(0).rstrip(".,;)") if match else None
+        match = _URL_RE.search(text)
+        if match is None:
+            bare = _BARE_ADDRESS_RE.match(text.strip())
+            return f"https://{bare.group(0)}" if bare else None
+        url = match.group(0)
+        while url[-1] in ".,;:!?*_)]}":
+            # "(see https://en.wikipedia.org/wiki/Python_(language))"
+            closing = {")": "(", "]": "[", "}": "{"}.get(url[-1])
+            if closing and url.count(url[-1]) <= url.count(closing):
+                break
+            url = url[:-1]
+        return url if "://" in url else f"https://{url}"
 
     @staticmethod
     def _normalize_url(url: str) -> str:
@@ -240,14 +286,16 @@ class WebSearchTool(BaseTool):
         return url
 
     @staticmethod
-    def _fetch_url(url: str, max_chars: int = 6000) -> str:
-        """Fetch a URL and return extracted text after checking each redirect."""
-        import re as _re
+    def _fetch_url(url: str, max_chars: int = 6000, wanted: str = "") -> str:
+        """The text of a page or document, after checking each redirect.
 
+        If it is longer than *max_chars*, that is its start and the parts that
+        have the words of *wanted*.
+        """
         import httpx
 
-        url = WebSearchTool._normalize_url(url)
-        current_url = url.strip()
+        current_url = WebSearchTool._normalize_url(url).strip()
+        give_up_at = time.monotonic() + _FETCH_SECONDS
         # One client preserves cookie scope across redirect hops. Its lifetime
         # is limited to this fetch so unrelated requests do not share cookies.
         with httpx.Client(
@@ -261,40 +309,80 @@ class WebSearchTool(BaseTool):
                 ssrf_error = check_ssrf(current_url)
                 if ssrf_error:
                     raise ValueError(ssrf_error)
-                resp = client.get(current_url)
-                if resp.status_code not in _REDIRECT_STATUS_CODES:
-                    resp.raise_for_status()
-                    break
-                location = resp.headers.get("location", "")
-                if not location:
-                    resp.raise_for_status()
-                    break
-                current_url = urljoin(str(resp.url), location)
+                with client.stream("GET", current_url) as resp:
+                    location = resp.headers.get("location", "")
+                    if resp.status_code not in _REDIRECT_STATUS_CODES or not location:
+                        resp.raise_for_status()
+                        kind = WebSearchTool._kind_of(resp, current_url)
+                        data = WebSearchTool._download(resp, kind, give_up_at)
+                        break
+                    current_url = urljoin(str(resp.url), location)
             else:
                 raise ValueError(
                     f"URL exceeded the maximum of {_MAX_FETCH_REDIRECTS} redirects"
                 )
-        content_type = resp.headers.get("content-type", "")
-        if "application/pdf" in content_type:
-            return (
-                "[This URL points to a PDF file which"
-                f" cannot be read directly. URL: {url}]"
-            )
-        html = resp.text
-        # Strip script/style tags and their contents
-        html = _re.sub(
-            r"<(script|style)[^>]*>.*?</\1>",
-            "",
-            html,
-            flags=_re.DOTALL | _re.IGNORECASE,
-        )
-        # Strip HTML tags
-        text = _re.sub(r"<[^>]+>", " ", html)
-        # Collapse whitespace
-        text = _re.sub(r"\s+", " ", text).strip()
-        if len(text) > max_chars:
-            text = text[:max_chars] + "\n\n[Content truncated]"
-        return text
+        if kind in DOCUMENT_SUFFIXES:
+            text = read_bytes(f"file{kind}", data, max_pages=_MAX_PDF_PAGES)
+            text = text.strip() or f"[{NO_TEXT}.]"
+        else:
+            text = web_page.decode_page(data, resp.charset_encoding)
+            if kind == "html":
+                text = web_page.page_text(text)
+                if len(text) < _ALMOST_NO_TEXT < len(data) // 10:
+                    text = f"{text}\n\n{_NEEDS_A_BROWSER}".strip()
+        return web_page.fit(text.strip(), wanted, max_chars)
+
+    @staticmethod
+    def _kind_of(resp: Any, url: str) -> str:
+        """``html``, ``text`` or the suffix of a document that can be read."""
+        content_type = resp.headers.get("content-type", "").split(";")[0].strip()
+        content_type = content_type.lower()
+        if content_type in _DOCUMENT_TYPES:
+            return _DOCUMENT_TYPES[content_type]
+        suffix = PurePosixPath(urlsplit(url).path).suffix.lower()
+        if content_type in ("", "application/octet-stream", "binary/octet-stream"):
+            if suffix in DOCUMENT_SUFFIXES:
+                return suffix
+        if content_type in ("", "text/html", "application/xhtml+xml"):
+            return "html"
+        if content_type.startswith("text/") or re.search(
+            r"\b(?:json|xml|yaml|javascript)$", content_type
+        ):
+            return "text"
+        raise ValueError(f"It is not a page or a document but a file ({content_type})")
+
+    @staticmethod
+    def _download(resp: Any, kind: str, give_up_at: float) -> bytes:
+        parts: list[bytes] = []
+        size = 0
+        for part in resp.iter_bytes():
+            parts.append(part)
+            size += len(part)
+            if time.monotonic() > give_up_at:
+                raise ValueError("It took too long to arrive")
+            if size > _MAX_FETCH_BYTES:
+                if kind in DOCUMENT_SUFFIXES:
+                    raise ValueError("The document is too large")
+                break  # The start of a page is of use without its end.
+        return b"".join(parts)
+
+    @staticmethod
+    def _why_not(exc: Exception) -> str:
+        """Why a page could not be opened, in words the model can pass on."""
+        import httpx
+
+        if isinstance(exc, httpx.HTTPStatusError):
+            status = exc.response.status_code
+            if status in (404, 410):
+                return f"There is no page at this address ({status})"
+            if status in (401, 402, 403, 406, 429, 451):
+                return f"The site does not let Jarvis read this page ({status})"
+            return f"The site answered with an error ({status})"
+        if isinstance(exc, httpx.TimeoutException):
+            return "The site did not answer in time"
+        if isinstance(exc, httpx.TransportError):
+            return "The site could not be reached"
+        return str(exc).rstrip(".")
 
     def _youcom_request(self, path_is_keyed: bool) -> tuple[str, dict[str, str]]:
         """Pick the You.com endpoint and its headers together.
@@ -372,8 +460,8 @@ class WebSearchTool(BaseTool):
     def _youcom_extract(self, url: str) -> str | None:
         """Return You.com-extracted markdown for ``url``, or ``None``.
 
-        The Contents API needs a key, so this is an upgrade over the regex HTML
-        strip in :meth:`_fetch_url` rather than a replacement for it. Any
+        The Contents API needs a key, so this is an upgrade over the text
+        that :meth:`_fetch_url` finds rather than a replacement for it. Any
         failure returns ``None`` and the caller falls back to the local fetch.
         """
         if not self._youcom_api_key:
@@ -580,13 +668,12 @@ class WebSearchTool(BaseTool):
             metadata=metadata,
         )
 
-    def _firecrawl_extract(self, url: str, max_chars: int = 6000) -> str | None:
+    def _firecrawl_extract(self, url: str) -> str | None:
         """Return Firecrawl-scraped markdown for ``url``, or ``None``.
 
-        Firecrawl renders JavaScript and parses PDFs, which the regex HTML
-        strip in :meth:`_fetch_url` cannot. Output is truncated at the same
-        ``max_chars`` as the local path so a long PDF cannot flood the
-        context, and PDF parsing stops after :data:`FIRECRAWL_PDF_MAX_PAGES`
+        Firecrawl renders JavaScript and parses PDFs, which
+        :meth:`_fetch_url` cannot. The caller cuts a long text to
+        what fits, and PDF parsing stops after :data:`FIRECRAWL_PDF_MAX_PAGES`
         pages since PDFs are billed per page. Any failure returns ``None`` and
         the caller falls back to the local fetch.
         """
@@ -627,10 +714,7 @@ class WebSearchTool(BaseTool):
         markdown = data.get("markdown") if isinstance(data, dict) else None
         if not markdown:
             return None
-        text = str(markdown)
-        if len(text) > max_chars:
-            text = text[:max_chars] + "\n\n[Content truncated]"
-        return text
+        return str(markdown)
 
     def _duckduckgo_search(self, query: str, max_results: int) -> str:
         """Search using DuckDuckGo as fallback."""
@@ -648,6 +732,42 @@ class WebSearchTool(BaseTool):
         formatted = "\n\n---\n\n".join(results)
         return formatted
 
+    def _open(self, url: str, wanted: str) -> ToolResult:
+        """What the page or document at *url* says, mostly about *wanted*."""
+        engine = self._resolve_engine()
+        extract = {
+            "firecrawl": (self._firecrawl_extract, "firecrawl_scrape"),
+            "youcom": (self._youcom_extract, "youcom_contents"),
+        }.get(engine)
+        extractor = "local"
+        try:
+            content = None
+            if extract is not None:
+                ssrf_error = check_ssrf(self._normalize_url(url))
+                if ssrf_error:
+                    raise ValueError(ssrf_error)
+                content = extract[0](url)
+            if content:
+                extractor = extract[1]
+                content = web_page.fit(content, wanted)
+            else:
+                content = self._fetch_url(url, wanted=wanted)
+        except Exception as exc:  # noqa: BLE001 - the model is told why
+            return ToolResult(
+                tool_name="web_search",
+                content=(
+                    f"Failed to fetch URL: {self._why_not(exc)}. "
+                    "Tell the user, and do not guess what the page says."
+                ),
+                success=False,
+            )
+        return ToolResult(
+            tool_name="web_search",
+            content=content or "No content found at URL.",
+            success=True,
+            metadata={"url": url, "mode": "fetch", "extractor": extractor},
+        )
+
     def execute(self, **params: Any) -> ToolResult:
         query = params.get("query", "")
         if not query:
@@ -657,63 +777,10 @@ class WebSearchTool(BaseTool):
                 success=False,
             )
 
-        # If the query contains a URL, fetch it directly instead of searching
-        url = self._extract_url(query) if not self._is_url(query) else query.strip()
+        # An address is opened. The words around it say what to look for there.
+        url = self._extract_url(query)
         if url:
-            if self._resolve_engine() == "firecrawl":
-                ssrf_error = check_ssrf(self._normalize_url(url))
-                if ssrf_error:
-                    return ToolResult(
-                        tool_name="web_search",
-                        content=f"Failed to fetch URL: {ssrf_error}",
-                        success=False,
-                    )
-                extracted = self._firecrawl_extract(url)
-                if extracted:
-                    return ToolResult(
-                        tool_name="web_search",
-                        content=extracted,
-                        success=True,
-                        metadata={
-                            "url": url,
-                            "mode": "fetch",
-                            "extractor": "firecrawl_scrape",
-                        },
-                    )
-            if self._resolve_engine() == "youcom":
-                ssrf_error = check_ssrf(self._normalize_url(url))
-                if ssrf_error:
-                    return ToolResult(
-                        tool_name="web_search",
-                        content=f"Failed to fetch URL: {ssrf_error}",
-                        success=False,
-                    )
-                extracted = self._youcom_extract(url)
-                if extracted:
-                    return ToolResult(
-                        tool_name="web_search",
-                        content=extracted,
-                        success=True,
-                        metadata={
-                            "url": url,
-                            "mode": "fetch",
-                            "extractor": "youcom_contents",
-                        },
-                    )
-            try:
-                content = self._fetch_url(url)
-                return ToolResult(
-                    tool_name="web_search",
-                    content=content or "No content found at URL.",
-                    success=True,
-                    metadata={"url": url, "mode": "fetch", "extractor": "local"},
-                )
-            except Exception as exc:
-                return ToolResult(
-                    tool_name="web_search",
-                    content=f"Failed to fetch URL: {exc}",
-                    success=False,
-                )
+            return self._open(url, query.replace(url, " "))
 
         max_results = params.get("max_results", self._max_results)
         engine = self._resolve_engine()

@@ -3,23 +3,39 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
 import logging
 import threading
+import time
 import uuid
 import weakref
 from dataclasses import replace
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
 
+from openjarvis.core.documents import write_out
 from openjarvis.core.paths import get_config_dir
-from openjarvis.core.types import Message, Role, ToolCall
+from openjarvis.core.run_control import RunControl, RunStopped, use_run
+from openjarvis.core.types import Document, Message, Role, ToolCall
+from openjarvis.engine._base import EngineConnectionError, is_context_length_error
+from openjarvis.server.chats_routes import traces_for
+from openjarvis.server.disconnect import stop_on_disconnect
+from openjarvis.server.documents import (
+    MAX_FILE_BYTES,
+    DocumentError,
+    check_documents,
+    document_refusal,
+    read_attached,
+)
 from openjarvis.server.model_capabilities import is_embed_only_model
 from openjarvis.server.models import (
     ChatCompletionChunk,
     ChatCompletionRequest,
     ChatCompletionResponse,
+    ChatDocument,
     Choice,
     ChoiceMessage,
     ComplexityInfo,
@@ -29,6 +45,12 @@ from openjarvis.server.models import (
     StreamChoice,
     UsageInfo,
 )
+from openjarvis.server.pictures import (
+    PictureError,
+    check_pictures,
+    picture_refusal,
+)
+from openjarvis.server.stream_bridge import TOO_LONG_TEXT
 
 router = APIRouter()
 
@@ -53,9 +75,23 @@ def _to_messages(chat_messages) -> list[Message]:
                 ]
                 or None,
                 tool_call_id=m.tool_call_id,
+                images=list(m.images) if m.images else None,
+                documents=[Document(d.name, d.text) for d in m.documents or []] or None,
             )
         )
     return messages
+
+
+def _last_question(messages) -> str:
+    """The words of the last user message, empty if it was only a picture or file."""
+    for m in reversed(messages):
+        if m.role == "user" and (m.content or m.images or m.documents):
+            return m.content
+    return ""
+
+
+def _has_attachments(messages) -> bool:
+    return any(m.images or m.documents for m in messages)
 
 
 def _ensure_identity_prompt(messages: list[Message], app_config) -> list[Message]:
@@ -155,20 +191,99 @@ def _ensure_identity_prompt(messages: list[Message], app_config) -> list[Message
     return [combined_system, *non_system_messages]
 
 
+def _agent_answers(agent: Any, *, stream: bool) -> bool:
+    """Whether the server's agent answers a request that brings no tools."""
+    return agent is not None and (not stream or bool(getattr(agent, "_tools", None)))
+
+
+def _refusal(
+    engine: Any, agent: Any, model: str, *, pictures: bool = False, files: bool = False
+) -> str | None:
+    """Why *model* cannot be sent these, or None. *agent* answers, if set."""
+    if agent is not None:
+        if getattr(agent, "accepts_attachments", False) is not True:
+            what = "look at pictures" if pictures else "read files"
+            return f"The agent that answers in Chat cannot {what}."
+        engine = getattr(agent, "_engine", engine)
+    return (picture_refusal(engine, model) if pictures else None) or (
+        document_refusal(engine, model) if files else None
+    )
+
+
+async def _support(request: Request, model: str, **what: bool) -> dict[str, Any]:
+    agent = getattr(request.app.state, "agent", None)
+    try:
+        reason = await asyncio.to_thread(
+            _refusal,
+            request.app.state.engine,
+            agent if _agent_answers(agent, stream=True) else None,
+            model,
+            **what,
+        )
+    except EngineConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"accepted": reason is None, "reason": reason}
+
+
+@router.get("/v1/chat/pictures")
+async def chat_pictures(model: str, request: Request) -> dict[str, Any]:
+    """Whether a chat with *model* can hold pictures, and if not, why."""
+    return await _support(request, model, pictures=True)
+
+
+@router.get("/v1/chat/documents")
+async def chat_documents(model: str, request: Request) -> dict[str, Any]:
+    """Whether a chat with *model* can hold files, and if not, why."""
+    return await _support(request, model, files=True)
+
+
+# Not async: reading a long PDF takes a while, and the server has to go on
+# answering in the meantime.
+@router.post("/v1/chat/documents")
+def read_document(file: UploadFile = File(...)) -> ChatDocument:
+    """The text of a file, for ``documents`` in a chat message. Nothing is kept."""
+    try:
+        # One byte more than allowed is enough to see that it is too large.
+        data = file.file.read(MAX_FILE_BYTES + 1)
+        return read_attached(file.filename or "The file", data)
+    except DocumentError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.post("/v1/chat/completions")
 async def chat_completions(request_body: ChatCompletionRequest, request: Request):
     """Handle chat completion requests (streaming and non-streaming)."""
     engine = request.app.state.engine
     agent = getattr(request.app.state, "agent", None)
     model = request_body.model
-    use_server_agent = (
-        agent is not None
-        and not request_body.tools
-        and (not request_body.stream or bool(getattr(agent, "_tools", None)))
+    use_server_agent = not request_body.tools and _agent_answers(
+        agent, stream=request_body.stream
     )
+    try:
+        pictures = check_pictures(request_body.messages)
+        files = check_documents(request_body.messages)
+        if pictures or files:
+            refusal = await asyncio.to_thread(
+                _refusal,
+                engine,
+                agent if use_server_agent else None,
+                model,
+                pictures=pictures,
+                files=files,
+            )
+            if refusal is not None:
+                raise HTTPException(status_code=400, detail=refusal)
+    except (PictureError, DocumentError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except EngineConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    config = getattr(request.app.state, "config", None)
+    # Read before the token budget below fills in values the client left out.
+    chosen = _chosen_reply_settings(request_body)
+    _fill_reply_settings(request_body, config)
 
     # Inject memory context into messages before dispatching
-    config = getattr(request.app.state, "config", None)
     memory_backend = getattr(request.app.state, "memory_backend", None)
     if (
         config is not None
@@ -182,13 +297,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
             memory_service = getattr(request.app.state, "memory_service", None)
             facts = memory_service.list_facts() if memory_service is not None else []
 
-            # Extract query from the last user message
-            query_text = ""
-            for m in reversed(request_body.messages):
-                if m.role == "user" and m.content:
-                    query_text = m.content
-                    break
-
+            query_text = _last_question(request_body.messages)
             if query_text:
                 messages = _to_messages(request_body.messages)
                 # Direct engine paths need the server identity folded into
@@ -233,6 +342,12 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                             ]
                             or None,
                             tool_call_id=getattr(msg, "tool_call_id", None),
+                            images=msg.images,
+                            documents=[
+                                ChatDocument(name=d.name, text=d.text)
+                                for d in msg.documents or []
+                            ]
+                            or None,
                         )
                     )
                 request_body.messages = new_msgs
@@ -244,11 +359,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
 
     # Run complexity analysis on the last user message
     complexity_info = None
-    query_text_for_complexity = ""
-    for m in reversed(request_body.messages):
-        if m.role == "user" and m.content:
-            query_text_for_complexity = m.content
-            break
+    query_text_for_complexity = _last_question(request_body.messages)
     if query_text_for_complexity:
         try:
             from openjarvis.learning.routing.complexity import (
@@ -266,9 +377,9 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                 tier=cr.tier,
                 suggested_max_tokens=suggested,
             )
-            # Bump max_tokens when complexity suggests more than what
-            # the client requested — never reduce below the request value.
-            if suggested > request_body.max_tokens:
+            # Complex requests get a larger budget, unless the client set a
+            # limit of its own.
+            if "max_tokens" not in chosen and suggested > request_body.max_tokens:
                 request_body.max_tokens = suggested
         except Exception:
             logging.getLogger("openjarvis.server").debug(
@@ -304,7 +415,9 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                 model,
                 request_body,
                 complexity_info,
-                trace_store=getattr(request.app.state, "trace_store", None),
+                request=request,
+                chosen=chosen,
+                trace_store=traces_for(request.app, request_body),
                 bus=getattr(request.app.state, "bus", None),
                 memory_service=getattr(request.app.state, "memory_service", None),
             )
@@ -313,7 +426,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
             model,
             request_body,
             complexity_info,
-            trace_store=getattr(request.app.state, "trace_store", None),
+            trace_store=traces_for(request.app, request_body),
             app_config=config,
             bus=getattr(request.app.state, "bus", None),
             memory_service=getattr(request.app.state, "memory_service", None),
@@ -346,7 +459,8 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
             model,
             request_body,
             complexity_info,
-            trace_store=getattr(request.app.state, "trace_store", None),
+            chosen=chosen,
+            trace_store=traces_for(request.app, request_body),
             bus=getattr(request.app.state, "bus", None),
         )
     else:
@@ -366,10 +480,29 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
         getattr(request.app.state, "memory_service", None),
         query_text_for_complexity,
         response,
+        with_attachments=_has_attachments(request_body.messages),
         bus=getattr(request.app.state, "bus", None),
         source="server.chat",
     )
     return response
+
+
+def _chosen_reply_settings(req: ChatCompletionRequest) -> dict[str, Any]:
+    """The temperature and reply length the client asked for, if it did."""
+    return {
+        name: getattr(req, name)
+        for name in ("temperature", "max_tokens")
+        if name in req.model_fields_set
+    }
+
+
+def _fill_reply_settings(req: ChatCompletionRequest, config: Any) -> None:
+    """Use the configured reply settings for those the client left out."""
+    intelligence = getattr(config, "intelligence", None)
+    for name in ("temperature", "max_tokens"):
+        value = getattr(intelligence, name, None)
+        if name not in req.model_fields_set and isinstance(value, (int, float)):
+            setattr(req, name, value)
 
 
 def _response_content(response) -> str:
@@ -386,12 +519,19 @@ def _record_completed_exchange(
     user_text: str,
     assistant_text: str,
     *,
+    with_attachments: bool = False,
     bus=None,
     source: str = "server.chat",
 ) -> None:
-    """Publish or submit a completed exchange without blocking a reply."""
+    """Publish or submit a completed exchange without blocking a reply.
+
+    Pictures and files are not kept, so nothing is learned from a reply that may
+    describe one, only from what the user wrote.
+    """
     if not user_text:
         return
+    if with_attachments:
+        assistant_text = ""
     try:
         if bus is not None:
             from openjarvis.memory import publish_completed_exchange
@@ -416,6 +556,7 @@ def _remember_exchange(
     user_text: str,
     response,
     *,
+    with_attachments: bool = False,
     bus=None,
     source: str = "server.chat",
 ) -> None:
@@ -424,6 +565,7 @@ def _remember_exchange(
         memory_service,
         user_text,
         _response_content(response),
+        with_attachments=with_attachments,
         bus=bus,
         source=source,
     )
@@ -466,7 +608,7 @@ def _handle_direct(
     app_config=None,
 ) -> ChatCompletionResponse:
     """Direct engine call without agent."""
-    messages = _to_messages(req.messages)
+    messages = write_out(_to_messages(req.messages))
     messages = _ensure_identity_prompt(messages, app_config)
     kwargs: dict[str, Any] = {}
     if req.tools:
@@ -589,12 +731,72 @@ def _get_agent_model_lock(agent: Any) -> threading.Lock:
         return lock
 
 
+@contextlib.contextmanager
+def _agent_reserved(agent: Any, run: RunControl | None):
+    """Hold *agent* for one request; a stopped request gives up its place."""
+    lock = _get_agent_model_lock(agent)
+    if run is None:
+        lock.acquire()
+    else:
+        while not lock.acquire(timeout=0.1):
+            run.check()
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+@contextlib.contextmanager
+def _agent_overrides(agent: Any, model: str, chosen: dict[str, Any]):
+    """Give *agent* one request's model and reply settings, then restore them."""
+    overrides = {f"_{name}": value for name, value in chosen.items()}
+    if model:
+        overrides["_model"] = model
+    original = {
+        name: getattr(agent, name) for name in overrides if hasattr(agent, name)
+    }
+    try:
+        for name in original:
+            setattr(agent, name, overrides[name])
+        yield
+    finally:
+        for name, value in original.items():
+            setattr(agent, name, value)
+
+
+def _answer_without_model(
+    agent: Any, text: str, ctx: Any, run: RunControl | None, trace_store: Any
+) -> Any:
+    """The agent's result for a message that needs no model, or None."""
+    answer = getattr(type(agent), "answer_without_model", None)
+    if answer is None or not text:
+        return None
+    started_at = time.time()
+    with use_run(run):
+        result = answer(agent, text, ctx)
+    if result is not None and trace_store is not None:
+        from openjarvis.traces.collector import record_response_trace
+
+        record_response_trace(
+            trace_store,
+            query=text,
+            result=result.content,
+            agent=getattr(agent, "agent_id", "server"),
+            tool_results=result.tool_results,
+            started_at=started_at,
+            ended_at=time.time(),
+        )
+    return result
+
+
 def _handle_agent(
     agent,
     model: str,
     req: ChatCompletionRequest,
     complexity_info=None,
     *,
+    chosen: dict[str, Any] | None = None,
+    run: RunControl | None = None,
     trace_store=None,
     bus=None,
 ) -> ChatCompletionResponse:
@@ -606,11 +808,16 @@ def _handle_agent(
     called ``agent.run()`` raw, so the server never produced traces:
     ``traces.db`` stayed empty and spec_search's cold-start gate
     (``check_readiness``, min 20 traces) could never open.
+
+    *chosen* holds the reply settings the client asked for; the agent keeps its
+    own for the rest. Raises ``RunStopped`` when *run* is stopped.
     """
     from openjarvis.agents._stubs import AgentContext
 
     # Build context from prior messages
     ctx = AgentContext()
+    # A call that waits for the user's yes is kept for its chat.
+    ctx.metadata["chat_id"] = req.chat_id or ""
     if len(req.messages) > 1:
         prior = _to_messages(req.messages[:-1])
         for m in prior:
@@ -618,16 +825,24 @@ def _handle_agent(
 
     # Last message is the input
     input_text = req.messages[-1].content if req.messages else ""
+    if req.messages:
+        (asked,) = _to_messages(req.messages[-1:])
+        ctx.images = asked.images or []
+        ctx.documents = asked.documents or []
 
-    # Override agent model for this request if the caller specified one.
-    # Locked for the full override-run-restore cycle (#759): only the
-    # override/restore lines racing wouldn't be enough, since agent.run()
-    # itself reads self._model throughout the call.
-    with _get_agent_model_lock(agent):
-        original_model = agent._model
-        if model:
-            agent._model = model
-        try:
+    # "pause" or "what time is it" needs no model, so it does not wait for the
+    # reply that the agent may be writing for someone else.
+    result = _answer_without_model(agent, input_text, ctx, run, trace_store)
+    if result is None:
+        # Override the agent's model and reply settings for this request.
+        # Locked for the full override-run-restore cycle (#759): only the
+        # override/restore lines racing wouldn't be enough, since agent.run()
+        # itself reads them throughout the call.
+        with (
+            _agent_reserved(agent, run),
+            _agent_overrides(agent, model, chosen or {}),
+            use_run(run),
+        ):
             if trace_store is not None:
                 from openjarvis.traces.collector import TraceCollector
 
@@ -635,8 +850,6 @@ def _handle_agent(
                 result = collector.run(input_text, context=ctx)
             else:
                 result = agent.run(input_text, context=ctx)
-        finally:
-            agent._model = original_model
 
     usage = UsageInfo(
         prompt_tokens=result.metadata.get("prompt_tokens", 0),
@@ -672,33 +885,46 @@ def _handle_agent(
     )
 
 
+def _error_chunk_data(chunk_id: str, model: str, text: str, exc: Exception) -> str:
+    """A final chunk that reads as *text* and also says it is a failure."""
+    chunk = ChatCompletionChunk(
+        id=chunk_id,
+        model=model,
+        choices=[StreamChoice(delta=DeltaMessage(content=text), finish_reason="stop")],
+    )
+    data = chunk.model_dump(mode="json")
+    data["error"] = {"message": str(exc) or type(exc).__name__}
+    return json.dumps(data)
+
+
 async def _handle_agent_stream(
     agent,
     model: str,
     req: ChatCompletionRequest,
     complexity_info=None,
     *,
+    request: Request | None = None,
+    chosen: dict[str, Any] | None = None,
     trace_store=None,
     bus=None,
     memory_service=None,
 ):
     """Run the configured agent and return its result as an SSE response.
 
-    Agents own the tool-execution loop, which is synchronous today.  Run that
-    loop in a worker thread and stream its final answer once complete.  This
-    keeps ``stream:true`` clients (including the desktop UI) on the same agent
-    and configured toolkit as non-streaming requests instead of bypassing the
-    agent and silently dropping server-side tools.
+    Agents own the tool-execution loop, which is synchronous today. Run that loop in
+    a worker thread, report the tools it uses as ``tool_call_start`` and
+    ``tool_call_end`` events, and stream its final answer once complete. A client
+    that asks for a ``preview`` also gets the text while it is written. Closing the
+    connection stops the loop before its next step. This keeps ``stream:true``
+    clients (including the desktop UI) on the same agent and configured toolkit as
+    non-streaming requests instead of bypassing the agent and silently dropping
+    server-side tools.
 
     Requests that explicitly supply OpenAI ``tools`` continue to use
     ``_handle_stream_tools`` so their raw tool-call deltas are preserved.
     """
     chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
-    query_text = ""
-    for message in reversed(req.messages):
-        if message.role == "user" and message.content:
-            query_text = message.content
-            break
+    query_text = _last_question(req.messages)
 
     async def generate():
         first_chunk = ChatCompletionChunk(
@@ -708,36 +934,66 @@ async def _handle_agent_stream(
         )
         yield f"data: {first_chunk.model_dump_json()}\n\n"
 
-        try:
-            response = await asyncio.to_thread(
+        loop = asyncio.get_running_loop()
+        events: asyncio.Queue[str | None] = asyncio.Queue()
+
+        def send_event(event: str, data: dict[str, Any]) -> None:
+            # Called on the agent's thread, which may change `data` later.
+            text = f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
+            loop.call_soon_threadsafe(events.put_nowait, text)
+
+        run = RunControl(on_event=send_event, preview=req.preview)
+        worker = asyncio.create_task(
+            asyncio.to_thread(
                 _handle_agent,
                 agent,
                 model,
                 req,
                 complexity_info,
+                chosen=chosen,
+                run=run,
                 trace_store=trace_store,
                 bus=bus,
             )
+        )
+
+        def worker_done(task: asyncio.Task) -> None:
+            if not task.cancelled():
+                task.exception()  # Read here in case nothing else waits for it.
+            events.put_nowait(None)
+
+        worker.add_done_callback(worker_done)
+        watcher = (
+            asyncio.create_task(stop_on_disconnect(request, run))
+            if request is not None
+            else None
+        )
+        try:
+            while (event_text := await events.get()) is not None:
+                yield event_text
+            response = await worker
+        except RunStopped:
+            return
         except Exception as exc:
+            if run.stopped:
+                return
             logging.getLogger("openjarvis.server").error(
                 "Agent stream error: %s",
                 exc,
                 exc_info=True,
             )
-            error_chunk = ChatCompletionChunk(
-                id=chunk_id,
-                model=model,
-                choices=[
-                    StreamChoice(
-                        delta=DeltaMessage(
-                            content=f"Sorry, an error occurred: {exc}",
-                        ),
-                        finish_reason="stop",
-                    )
-                ],
-            )
-            yield f"data: {error_chunk.model_dump_json()}\n\n"
+            text = f"Sorry, an error occurred: {exc}"
+            if is_context_length_error(exc):
+                text = TOO_LONG_TEXT
+            yield f"data: {_error_chunk_data(chunk_id, model, text, exc)}\n\n"
             yield "data: [DONE]\n\n"
+            return
+        finally:
+            if not worker.done():
+                run.stop()
+            if watcher is not None:
+                watcher.cancel()
+        if run.stopped:
             return
 
         content = _response_content(response)
@@ -749,7 +1005,16 @@ async def _handle_agent_stream(
             )
             yield f"data: {content_chunk.model_dump_json()}\n\n"
 
-        import json as _json
+        # Before the last chunk, because clients may close the connection as
+        # soon as they have it.
+        _record_completed_exchange(
+            memory_service,
+            query_text,
+            content,
+            with_attachments=_has_attachments(req.messages),
+            bus=bus,
+            source="server.chat.stream",
+        )
 
         finish_chunk = ChatCompletionChunk(
             id=chunk_id,
@@ -758,19 +1023,11 @@ async def _handle_agent_stream(
                 StreamChoice(delta=DeltaMessage(), finish_reason="stop"),
             ],
         )
-        finish_data = _json.loads(finish_chunk.model_dump_json())
+        finish_data = json.loads(finish_chunk.model_dump_json())
         finish_data["usage"] = response.usage.model_dump()
         if complexity_info is not None:
             finish_data["complexity"] = complexity_info.model_dump()
-        yield f"data: {_json.dumps(finish_data)}\n\n"
-
-        _record_completed_exchange(
-            memory_service,
-            query_text,
-            content,
-            bus=bus,
-            source="server.chat.stream",
-        )
+        yield f"data: {json.dumps(finish_data)}\n\n"
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(
@@ -803,18 +1060,14 @@ async def _handle_stream_tools(
     tool_calls) — identical to the prior plain-stream behaviour, so this never
     regresses non-tool-capable engines.
     """
-    messages = _to_messages(req.messages)
+    messages = write_out(_to_messages(req.messages))
     messages = _ensure_identity_prompt(messages, app_config)
     chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
     use_cloud = _uses_direct_cloud_router(engine, model)
     telemetry_engine = (
         "cloud" if use_cloud else (_engine_key_for_model(engine, model) or "ollama")
     )
-    query_text = ""
-    for _m in reversed(req.messages):
-        if _m.role == "user" and _m.content:
-            query_text = _m.content
-            break
+    query_text = _last_question(req.messages)
 
     async def generate():
         full_content = ""
@@ -862,42 +1115,30 @@ async def _handle_stream_tools(
                 exc,
                 exc_info=True,
             )
-            error_chunk = ChatCompletionChunk(
-                id=chunk_id,
-                model=model,
-                choices=[
-                    StreamChoice(
-                        delta=DeltaMessage(
-                            content=f"\n\nError during generation: {exc}",
-                        ),
-                        finish_reason="stop",
-                    )
-                ],
-            )
-            yield f"data: {error_chunk.model_dump_json()}\n\n"
+            text = f"\n\nError during generation: {exc}"
+            yield f"data: {_error_chunk_data(chunk_id, model, text, exc)}\n\n"
             yield "data: [DONE]\n\n"
             return
-
-        import json as _json
 
         finish_data = ChatCompletionChunk(
             id=chunk_id,
             model=model,
             choices=[StreamChoice(delta=DeltaMessage(), finish_reason=finish_reason)],
         )
-        finish_dict = _json.loads(finish_data.model_dump_json())
+        finish_dict = json.loads(finish_data.model_dump_json())
         # Tag the finish chunk with the engine label, matching _handle_stream
         # so UI/telemetry consumers see the same field on the tools path.
         finish_dict.setdefault("telemetry", {})
         finish_dict["telemetry"]["engine"] = telemetry_engine
         if complexity_info is not None:
             finish_dict["complexity"] = complexity_info.model_dump()
-        yield f"data: {_json.dumps(finish_dict)}\n\n"
+        yield f"data: {json.dumps(finish_dict)}\n\n"
         if full_content:
             _record_completed_exchange(
                 memory_service,
                 query_text,
                 full_content,
+                with_attachments=_has_attachments(req.messages),
                 bus=bus,
                 source="server.chat.stream",
             )
@@ -932,16 +1173,12 @@ async def _handle_stream(
 
     from openjarvis.server.cloud_router import stream_cloud, stream_local
 
-    messages = _to_messages(req.messages)
+    messages = write_out(_to_messages(req.messages))
     messages = _ensure_identity_prompt(messages, app_config)
     chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
 
     # Last user message — recorded as the trace query.
-    query_text = ""
-    for _m in reversed(req.messages):
-        if _m.role == "user" and _m.content:
-            query_text = _m.content
-            break
+    query_text = _last_question(req.messages)
 
     # Route directly to the right backend — bypasses engine routing entirely
     # so broken MultiEngine state can never misdirect requests.
@@ -1030,19 +1267,8 @@ async def _handle_stream(
                 exc,
                 exc_info=True,
             )
-            error_chunk = ChatCompletionChunk(
-                id=chunk_id,
-                model=model,
-                choices=[
-                    StreamChoice(
-                        delta=DeltaMessage(
-                            content=f"\n\nError during generation: {exc}",
-                        ),
-                        finish_reason="stop",
-                    )
-                ],
-            )
-            yield f"data: {error_chunk.model_dump_json()}\n\n"
+            text = f"\n\nError during generation: {exc}"
+            yield f"data: {_error_chunk_data(chunk_id, model, text, exc)}\n\n"
             yield "data: [DONE]\n\n"
             return
 
@@ -1067,13 +1293,12 @@ async def _handle_stream(
                 memory_service,
                 query_text,
                 full_content,
+                with_attachments=_has_attachments(req.messages),
                 bus=bus,
                 source="server.chat.stream",
             )
 
         # Send finish chunk with usage data if available
-        import json as _json
-
         finish_data = ChatCompletionChunk(
             id=chunk_id,
             model=model,
@@ -1084,7 +1309,7 @@ async def _handle_stream(
                 )
             ],
         )
-        finish_dict = _json.loads(finish_data.model_dump_json())
+        finish_dict = json.loads(finish_data.model_dump_json())
 
         # Tag the finish chunk with the backend that actually yielded tokens,
         # including the explicit local fallback around a stale MultiEngine map.
@@ -1094,7 +1319,7 @@ async def _handle_stream(
         if complexity_info is not None:
             finish_dict["complexity"] = complexity_info.model_dump()
 
-        yield f"data: {_json.dumps(finish_dict)}\n\n"
+        yield f"data: {json.dumps(finish_dict)}\n\n"
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(
@@ -1373,16 +1598,20 @@ async def reset_telemetry():
 
 @router.get("/v1/info")
 async def server_info(request: Request):
-    """Return server configuration: model, agent, engine."""
+    """Return server configuration: model, agent, engine and reply settings."""
     agent = getattr(request.app.state, "agent", None)
     agent_id = getattr(agent, "agent_id", None) if agent else None
     # Fall back to configured agent name if agent didn't instantiate
     if agent_id is None:
         agent_id = getattr(request.app.state, "agent_name", None)
+    config = getattr(request.app.state, "config", None)
+    intelligence = getattr(config, "intelligence", None)
     return {
         "model": getattr(request.app.state, "model", ""),
         "agent": agent_id,
         "engine": getattr(request.app.state, "engine_name", ""),
+        "temperature": getattr(intelligence, "temperature", None),
+        "max_tokens": getattr(intelligence, "max_tokens", None),
     }
 
 
@@ -1390,7 +1619,7 @@ async def server_info(request: Request):
 async def health(request: Request):
     """Health check endpoint."""
     engine = request.app.state.engine
-    healthy = engine.health()
+    healthy = await asyncio.to_thread(engine.health)
     if not healthy:
         raise HTTPException(status_code=503, detail="Engine unhealthy")
     return {"status": "ok"}

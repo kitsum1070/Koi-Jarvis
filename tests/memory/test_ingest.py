@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -54,15 +55,32 @@ def test_read_document_utf8_fallback(tmp_path: Path):
     assert "caf" in text
 
 
-def test_read_document_pdf_missing_dep(tmp_path: Path):
+def test_read_document_pdf_missing_dep(tmp_path: Path, monkeypatch):
     p = tmp_path / "doc.pdf"
     p.write_bytes(b"%PDF-1.4 fake pdf content")
-    # Should raise ImportError when pdfplumber not installed
-    # or succeed if it IS installed — either way just check it's handled
-    try:
+    monkeypatch.setitem(sys.modules, "pdfplumber", None)
+
+    with pytest.raises(ImportError, match="pdfplumber"):
         read_document(p)
-    except ImportError as exc:
-        assert "pdfplumber" in str(exc)
+
+
+def test_read_document_damaged_pdf_names_the_file(tmp_path: Path):
+    pytest.importorskip("pdfplumber")
+    p = tmp_path / "doc.pdf"
+    p.write_bytes(b"%PDF-1.4 fake pdf content")
+
+    with pytest.raises(ValueError, match="Could not read .*doc.pdf"):
+        read_document(p)
+
+
+def test_damaged_pdf_does_not_stop_a_folder(tmp_path: Path):
+    pytest.importorskip("pdfplumber")
+    (tmp_path / "a.pdf").write_bytes(b"%PDF-1.4 fake pdf content")
+    (tmp_path / "b.txt").write_text("notes that should still be indexed")
+
+    chunks = ingest_path(tmp_path)
+
+    assert [Path(chunk.source).name for chunk in chunks] == ["b.txt"]
 
 
 def test_read_document_not_found(tmp_path: Path):
@@ -175,3 +193,35 @@ def test_ingest_processes_normal_files(tmp_path: Path):
     sources = {c.source for c in chunks}
     assert any("app.py" in s for s in sources)
     assert any("doc.md" in s for s in sources)
+
+
+# A PDF with one empty page, as a scanner without text recognition makes.
+_BLANK_PDF = b"""%PDF-1.4
+1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
+2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj
+3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]>>endobj
+trailer<</Root 1 0 R>>
+"""
+
+
+def test_files_left_out_are_reported_with_the_reason(tmp_path: Path):
+    pytest.importorskip("pdfplumber")
+    (tmp_path / "scan.pdf").write_bytes(_BLANK_PDF)
+    (tmp_path / "broken.pdf").write_bytes(b"not a pdf")
+    (tmp_path / "notes.txt").write_text(" ".join(f"x{i}" for i in range(100)))
+    skipped: dict[str, str] = {}
+    chunks = ingest_path(
+        tmp_path, on_skip=lambda path, reason: skipped.update({path.name: reason})
+    )
+    assert {Path(chunk.source).name for chunk in chunks} == {"notes.txt"}
+    assert skipped.keys() == {"scan.pdf", "broken.pdf"}
+    assert "scan" in skipped["scan.pdf"]
+    assert "damaged" in skipped["broken.pdf"]
+
+
+def test_a_missing_pdf_reader_is_named_as_the_reason(tmp_path: Path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "pdfplumber", None)
+    (tmp_path / "bill.pdf").write_bytes(_BLANK_PDF)
+    reasons: list[str] = []
+    assert ingest_path(tmp_path, on_skip=lambda _, why: reasons.append(why)) == []
+    assert "not set up" in reasons[0]

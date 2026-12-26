@@ -1,23 +1,15 @@
 """Detect how OpenJarvis was installed so we can show the right upgrade
 command (and run the right upgrade command for ``jarvis self-update``).
 
-Three install paths are supported today:
+Only an editable Git checkout (``uv sync`` / ``pip install -e .`` from a cloned
+repo) can update itself: the package's ``__file__`` is inside a working tree
+with ``.git`` at the repo root. ``jarvis self-update`` repairs shallow Git
+history, fast-forwards the checkout, and rebuilds package metadata in the
+running environment without removing extras.
 
-- **PyPI** (``pip install openjarvis``). The package lives somewhere
-  inside ``site-packages``. Upgrade with ``pip install --upgrade openjarvis``.
-- **uv tool** (``uv tool install openjarvis``). Lives in a uv-managed
-  isolated venv under ``~/.local/share/uv/tools/``. Upgrade with
-  ``uv tool upgrade openjarvis``.
-- **Editable git checkout** (``uv sync`` / ``pip install -e .`` from a
-  cloned repo). The package's ``__file__`` is inside a working tree
-  with a ``.git`` directory at the repo root. ``jarvis self-update`` repairs
-  shallow Git history, fast-forwards the checkout, and rebuilds package metadata
-  in the running environment without removing extras.
-
-We detect by inspecting ``openjarvis.__file__``. If we can't tell with
-confidence we fall back to the PyPI command — that's the most common
-case and the worst outcome is a no-op for a user who has nothing to
-pull from PyPI.
+Other copies (``pip install``, ``uv tool install``) have no upgrade command. The
+PyPI package named ``openjarvis`` is the framework this project is built on, so
+upgrading from there would replace this project with it.
 """
 
 from __future__ import annotations
@@ -32,7 +24,7 @@ class InstallInfo:
     """How OpenJarvis was installed."""
 
     kind: str  # "pypi" | "uv-tool" | "editable-git" | "unknown"
-    upgrade_command: str
+    upgrade_command: str = ""  # empty when this copy cannot update itself
     repo_root: Optional[Path] = None  # only set for editable-git
 
 
@@ -47,18 +39,12 @@ def detect_install() -> InstallInfo:
 
         pkg_file = Path(openjarvis.__file__).resolve()
     except Exception:
-        return InstallInfo(
-            kind="unknown",
-            upgrade_command="pip install --upgrade openjarvis",
-        )
+        return InstallInfo(kind="unknown")
 
     parts = [p.lower() for p in pkg_file.parts]
 
     if "uv" in parts and "tools" in parts:
-        return InstallInfo(
-            kind="uv-tool",
-            upgrade_command="uv tool upgrade openjarvis",
-        )
+        return InstallInfo(kind="uv-tool")
 
     # Editable install: a ``.git`` dir within a few parents of the
     # package source. Walk up at most ~8 levels — enough for typical
@@ -77,12 +63,6 @@ def detect_install() -> InstallInfo:
         candidate = candidate.parent
 
     if "site-packages" in parts:
-        return InstallInfo(
-            kind="pypi",
-            upgrade_command="pip install --upgrade openjarvis",
-        )
+        return InstallInfo(kind="pypi")
 
-    return InstallInfo(
-        kind="unknown",
-        upgrade_command="pip install --upgrade openjarvis",
-    )
+    return InstallInfo(kind="unknown")

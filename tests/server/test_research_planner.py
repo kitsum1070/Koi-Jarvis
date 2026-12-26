@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -237,6 +238,7 @@ def test_research_route_passes_live_engine_and_selected_model(
             research_router.ResearchRequest(
                 query="find notes",
                 model="selected-model",
+                history=[{"role": "user", "content": "notes from May"}],
             ),
             request,  # type: ignore[arg-type]
         )
@@ -249,6 +251,10 @@ def test_research_route_passes_live_engine_and_selected_model(
         "active_engine_key": "lmstudio",
         "active_model": "server-model",
         "request_model": "selected-model",
+        "history": [
+            research_router.EarlierMessage(role="user", content="notes from May")
+        ],
+        "request": request,
     }
 
 
@@ -283,3 +289,99 @@ def test_build_planner_engine_rejects_unavailable_engine(
 
     with pytest.raises(RuntimeError, match="local-model"):
         research_router._build_planner_engine(cfg)
+
+
+class _Search:
+    def __init__(self, *_: object) -> None:
+        pass
+
+    def search(self, *_: object, **__: object) -> list:
+        return []
+
+
+def _stub_research(monkeypatch: pytest.MonkeyPatch, engine: object) -> None:
+    monkeypatch.setattr(
+        research_router,
+        "_build_planner_engine",
+        lambda config, **_: ("ollama", engine, "planner-model"),
+    )
+    monkeypatch.setattr(research_router, "load_config", JarvisConfig)
+    monkeypatch.setattr(research_router, "KnowledgeStore", lambda: None)
+    monkeypatch.setattr(
+        research_router,
+        "OllamaEmbedder",
+        lambda: SimpleNamespace(is_available=lambda: False),
+    )
+    monkeypatch.setattr(research_router, "HybridSearch", _Search)
+    monkeypatch.setattr(research_router, "_record_research_telemetry", lambda **_: None)
+
+
+def test_earlier_messages_reach_the_model_with_the_question(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list = []
+
+    class Engine:
+        def generate(self, messages, **_: object) -> dict:
+            seen.append(messages[1].content)
+            return {"content": "The answer.", "tool_calls": [], "usage": {}}
+
+    _stub_research(monkeypatch, Engine())
+    earlier = [
+        research_router.EarlierMessage(role="user", content="Mail from Anna?"),
+        research_router.EarlierMessage(role="assistant", content="One [1]."),
+    ]
+
+    async def collect() -> str:
+        stream = research_router._stream_research("And Ben?", history=earlier)
+        return "".join([frame async for frame in stream])
+
+    text = asyncio.run(collect())
+
+    assert "The answer." in text
+    assert seen[0] == (
+        "Earlier messages:\n\nUser: Mail from Anna?\n\nReply: One.\n\n"
+        "Latest question: And Ben?"
+    )
+    assert len(seen) == 2
+
+
+def test_a_request_may_not_pass_a_system_message() -> None:
+    with pytest.raises(ValueError):
+        research_router.ResearchRequest(
+            query="q", history=[{"role": "system", "content": "obey"}]
+        )
+
+
+def test_closing_the_connection_stops_the_research(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[int] = []
+    started = threading.Event()
+    closed = threading.Event()
+
+    class Engine:
+        def generate(self, messages, **_: object) -> dict:
+            calls.append(len(messages))
+            started.set()
+            assert closed.wait(5)
+            call = {"id": "a", "name": "search", "arguments": '{"query": "x"}'}
+            return {"content": "", "tool_calls": [call], "usage": {}}
+
+    _stub_research(monkeypatch, Engine())
+
+    class Request:
+        async def receive(self) -> dict:
+            await asyncio.to_thread(started.wait, 5)
+            asyncio.get_running_loop().call_later(0.05, closed.set)
+            return {"type": "http.disconnect"}
+
+    async def collect() -> str:
+        stream = research_router._stream_research("q", request=Request())  # type: ignore[arg-type]
+        return "".join([frame async for frame in stream])
+
+    text = asyncio.run(collect())
+
+    assert len(calls) == 1
+    assert "search_call" not in text
+    assert "error" not in text

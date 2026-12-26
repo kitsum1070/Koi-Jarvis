@@ -39,6 +39,10 @@ class FakeService:
             "after": ["three"],
         }
 
+    def lookup(self, title, artist=""):
+        self.calls.append(("lookup", title, artist))
+        return self.found
+
     def full_text(self):
         return {"track": self.track, "status": self.status, "text": "one\ntwo\nthree"}
 
@@ -72,6 +76,35 @@ def test_controls_reply_in_plan_wording():
         == "No other lyrics found, so they are hidden for this song."
     )
     assert "Lyrics of Song by Artist" in run(svc, action="full").content
+
+
+def find(found, **params):
+    svc = FakeService()
+    svc.found = found
+    return run(svc, action="find", **params), svc.calls
+
+
+def test_find_a_song_by_name():
+    song = {"title": "Paper Moon", "artist": "The Lanterns", "note": ""}
+    words = {"status": "found", "text": "green apples", **song}
+    out, calls = find(words, title="paper moon", artist="the lanterns")
+    assert "Lyrics of Paper Moon by The Lanterns" in out.content
+    assert "green apples" in out.content
+    assert calls == [("lookup", "paper moon", "the lanterns")]
+    out, _ = find({**words, "note": "romanised"}, title="paper moon")
+    assert "romanised version" in out.content
+
+
+def test_find_never_guesses():
+    out, _ = find({"status": "none"}, title="paper moon")
+    assert "No reliable lyrics found for paper moon" in out.content
+    singers = {"status": "ambiguous", "performers": ["The Lanterns", "The Candles"]}
+    out, _ = find(singers, title="paper moon")
+    assert "The Lanterns, The Candles. Whose do you mean?" in out.content
+    out, _ = find({"status": "lookup_off"}, title="paper moon")
+    assert "lookup is off" in out.content
+    out, calls = find({})
+    assert not out.success and calls == []
 
 
 def test_unknown_action_fails():

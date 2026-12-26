@@ -17,9 +17,11 @@ export interface PageShortcut {
 export const PAGE_SHORTCUTS: readonly PageShortcut[] = [
   { key: 'c', path: '/', label: 'Chat' },
   { key: 'h', path: '/dashboard', label: 'Dashboard' },
+  { key: 'r', path: '/reminders', label: 'Reminders' },
   { key: 'i', path: '/ig-digest', label: 'IG Digest' },
   { key: 'd', path: '/data-sources', label: 'Data Sources' },
   { key: 'a', path: '/agents', label: 'Agents' },
+  { key: 'u', path: '/insights', label: 'Insights' },
   { key: 'l', path: '/logs', label: 'Logs' },
   { key: 's', path: '/settings', label: 'Settings' },
   { key: 'g', path: '/get-started', label: 'Get Started' },

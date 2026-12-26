@@ -160,8 +160,10 @@ class MemorySearchTool(BaseTool):
         return ToolSpec(
             name="memory_search",
             description=(
-                "Search memory for content relevant to a query."
-                " Returns results with scores and sources."
+                "Search what the user asked you to remember, and the notes,"
+                " slides and documents added to memory. Use it when they ask"
+                " about something they told you, wrote down or were taught, also"
+                " if a list or the calendar does not have it."
             ),
             parameters={
                 "type": "object",
@@ -220,6 +222,10 @@ class MemorySearchTool(BaseTool):
             )
 
 
+# A folder of photos and programs could leave out thousands.
+_MAX_SKIPPED_SHOWN = 10
+
+
 @ToolRegistry.register("memory_index")
 class MemoryIndexTool(BaseTool):
     """MCP-exposed tool: index a file or directory into memory."""
@@ -233,23 +239,27 @@ class MemoryIndexTool(BaseTool):
     def spec(self) -> ToolSpec:
         return ToolSpec(
             name="memory_index",
-            description="Index a file or directory into the memory backend.",
+            description=(
+                "Add a file or a whole folder to memory, so that memory_search "
+                "finds what is in it. Reads PDF, Word, PowerPoint and text files. "
+                "Adding one again brings it up to date."
+            ),
             parameters={
                 "type": "object",
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": "Path to file or directory to index.",
+                        "description": "Path of the file or folder.",
                     },
                     "chunk_size": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "Chunk size in characters (default 512).",
+                        "description": "Words in each part (default 512).",
                     },
                     "chunk_overlap": {
                         "type": "integer",
                         "minimum": 0,
-                        "description": "Overlap between chunks (default 64).",
+                        "description": "Words two parts share (default 64).",
                     },
                 },
                 "required": ["path"],
@@ -277,11 +287,19 @@ class MemoryIndexTool(BaseTool):
                 content=f"Path does not exist: {path}",
                 success=False,
             )
+        from openjarvis.security.file_policy import is_sensitive_file
+
+        if os.path.isfile(path) and is_sensitive_file(path):
+            return ToolResult(
+                tool_name="memory_index",
+                content=f"Access denied: {path} is a sensitive file.",
+                success=False,
+            )
         try:
             from pathlib import Path
 
             from openjarvis.tools.storage.chunking import ChunkConfig
-            from openjarvis.tools.storage.ingest import ingest_path
+            from openjarvis.tools.storage.ingest import ingest_path, store_chunks
 
             chunk_size = params.get("chunk_size", 512)
             chunk_overlap = params.get("chunk_overlap", 64)
@@ -289,15 +307,27 @@ class MemoryIndexTool(BaseTool):
                 chunk_size=chunk_size,
                 chunk_overlap=chunk_overlap,
             )
-            chunks = ingest_path(Path(path), config=chunk_cfg)
-            stored = 0
-            for chunk in chunks:
-                self._backend.store(chunk.content, source=chunk.source)
-                stored += 1
+            skipped: list[str] = []
+            # The full path, so that adding a file again finds the old copy.
+            chunks = ingest_path(
+                Path(path).expanduser().resolve(),
+                config=chunk_cfg,
+                on_skip=lambda file, why: skipped.append(f"{file.name}: {why}."),
+            )
+            files = len(store_chunks(self._backend, chunks))
+            lines = [
+                f"Added {files} file{'' if files == 1 else 's'} from {path} "
+                f"({len(chunks)} part{'' if len(chunks) == 1 else 's'})."
+            ]
+            if skipped:
+                lines.append(f"Left out {len(skipped)}:")
+                lines += [f"- {line}" for line in skipped[:_MAX_SKIPPED_SHOWN]]
+                if len(skipped) > _MAX_SKIPPED_SHOWN:
+                    lines.append(f"- and {len(skipped) - _MAX_SKIPPED_SHOWN} more")
             return ToolResult(
                 tool_name="memory_index",
-                content=f"Indexed {stored} chunks from {path}",
-                success=True,
+                content="\n".join(lines),
+                success=bool(files),
             )
         except Exception as exc:
             return ToolResult(

@@ -7,13 +7,14 @@ from pathlib import Path
 
 import click
 from rich.console import Console
+from rich.markup import escape
 from rich.progress import track
 from rich.table import Table
 
 from openjarvis.core.config import load_config
 from openjarvis.core.registry import MemoryRegistry
 from openjarvis.tools.storage.chunking import ChunkConfig
-from openjarvis.tools.storage.ingest import ingest_path
+from openjarvis.tools.storage.ingest import ingest_path, store_chunks
 
 
 def _get_backend(backend_key: str | None = None):
@@ -68,7 +69,8 @@ def index(
 ) -> None:
     """Index documents from a file or directory."""
     console = Console(stderr=True)
-    target = Path(path)
+    # The full path, so that adding a file again finds the old copy.
+    target = Path(path).expanduser().resolve()
 
     if not target.exists():
         console.print(f"[red]Path not found:[/red] {path}")
@@ -81,7 +83,13 @@ def index(
     )
 
     console.print(f"[cyan]Indexing[/cyan] {path} ...")
-    chunks = ingest_path(target, config=cfg)
+    chunks = ingest_path(
+        target,
+        config=cfg,
+        on_skip=lambda file, reason: console.print(
+            f"[yellow]Skipped[/yellow] {escape(str(file))}: {reason}."
+        ),
+    )
 
     if not chunks:
         console.print("[yellow]No indexable content found.[/yellow]")
@@ -89,39 +97,16 @@ def index(
 
     mem = _get_backend(backend)
     try:
-        replace_source = getattr(mem, "replace_source", None)
-        if callable(replace_source):
-            documents_by_source = {}
-            for chunk in chunks:
-                documents_by_source.setdefault(chunk.source, []).append(
-                    (
-                        chunk.content,
-                        {
-                            "offset": chunk.offset,
-                            "index": chunk.index,
-                        },
-                    )
-                )
-            for source, documents in track(
-                documents_by_source.items(),
-                description="Replacing sources...",
-                console=console,
-            ):
-                replace_source(source, documents)
-        else:
-            for chunk in track(
-                chunks,
-                description="Storing chunks...",
-                console=console,
-            ):
-                mem.store(
-                    chunk.content,
-                    source=chunk.source,
-                    metadata={
-                        "offset": chunk.offset,
-                        "index": chunk.index,
-                    },
-                )
+        store_chunks(
+            mem,
+            chunks,
+            track=lambda files: track(
+                files, description="Storing files...", console=console
+            ),
+            on_replaced=lambda old, _new: console.print(
+                f"[cyan]Replaced[/cyan] the copy stored as {escape(old)}."
+            ),
+        )
     finally:
         if hasattr(mem, "close"):
             mem.close()
@@ -267,6 +252,35 @@ def trust_fact(index: int) -> None:
         raise SystemExit(1)
     console.print(f"[green]Fact #{index} is now trusted for recall:[/green]")
     console.print(f"  {fact.text}")
+
+
+@memory.command(name="forget")
+@click.argument("index", type=int)
+@click.option("--yes", "-y", is_flag=True, help="Skip the confirmation prompt.")
+def forget_fact(index: int, yes: bool) -> None:
+    """Delete fact INDEX (as shown by `memory list`) and do not learn it again."""
+    from openjarvis.memory.store import fact_key
+
+    console = Console()
+
+    store = _get_fact_store()
+    facts = store.list()
+    if not 1 <= index <= len(facts):
+        console.print(
+            f"[red]No fact #{index}.[/red] "
+            f"{len(facts)} fact(s) stored. See [bold]jarvis memory list[/bold]."
+        )
+        raise SystemExit(1)
+
+    fact = facts[index - 1]
+    console.print(f"  {fact.text}", markup=False)
+    if not yes and not click.confirm(f"Delete fact #{index}?"):
+        console.print("[dim]Aborted.[/dim]")
+        return
+    if not store.forget(fact_key(fact.text)):
+        console.print(f"[yellow]Fact #{index} was already gone.[/yellow]")
+        return
+    console.print(f"[green]Deleted fact #{index}.[/green]")
 
 
 @memory.command()

@@ -39,30 +39,67 @@ export async function connectSource(id: string, req: ConnectRequest): Promise<Co
   return res.json();
 }
 
-/** Open the server-side OAuth consent flow in a popup and resolve once the
- *  connector reports connected (or reject on timeout). Reused for any OAuth
- *  connector whose /connect returned `oauth_required` (issue #512). */
-export function startServerOAuth(id: string, oauthStartPath?: string): Promise<void> {
+/** The person gave up on the sign-in, so there is nothing to report. */
+export class SignInCancelled extends Error {}
+
+/** Open the provider's sign-in page in a popup and resolve once this sign-in
+ *  succeeds. `connected` is no use here: a source whose sign-in has expired
+ *  still reports it. */
+export async function startServerOAuth(id: string, oauthStartPath?: string, signal?: AbortSignal): Promise<void> {
   const path = oauthStartPath || `/v1/connectors/${encodeURIComponent(id)}/oauth/start`;
-  window.open(`${getBase()}${path}`, '_blank', 'width=600,height=700');
+  const before = (await getConnector(id)).sign_in?.attempts ?? 0;
+  if (signal?.aborted) throw new SignInCancelled();
+  const popup = window.open(`${getBase()}${path}`, '_blank', 'width=600,height=700');
+  if (!popup) throw new Error('The browser blocked the sign-in window. Allow pop-ups for this page, then try again.');
+
   return new Promise((resolve, reject) => {
+    const finish = (settle: () => void) => {
+      clearInterval(interval);
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
+      settle();
+    };
+    const cancel = () => {
+      popup.close();
+      finish(() => reject(new SignInCancelled()));
+    };
     const interval = setInterval(async () => {
+      // Read before asking the server: the window closes itself after a sign-in
+      // that worked. Some providers cut the link to the window, which then looks
+      // closed while it is open, so it only counts once this page is in front.
+      const left = popup.closed && document.hasFocus();
       try {
-        const info = await getConnector(id);
-        if (info.connected) {
-          clearInterval(interval);
-          clearTimeout(timer);
-          resolve();
+        const { sign_in: latest } = await getConnector(id);
+        if (latest && latest.attempts > before) {
+          finish(() => (latest.ok ? resolve() : reject(new Error('Sign-in was not completed. Try again.'))));
+          return;
         }
       } catch {
         // ignore transient polling errors
       }
+      if (left) finish(() => reject(new Error('The sign-in window was closed before sign-in finished. Try again.')));
     }, 2000);
-    const timer = setTimeout(() => {
-      clearInterval(interval);
-      reject(new Error('Sign-in timed out. Try again.'));
-    }, 180000);
+    const timer = setTimeout(() => finish(() => reject(new Error('Sign-in timed out. Try again.'))), 180000);
+    signal?.addEventListener('abort', cancel, { once: true });
   });
+}
+
+/** Poll until the server reports the source as connected, and fail if it never does. */
+export async function waitUntilConnected(
+  id: string,
+  { attempts = 20, delayMs = 2000, onWaiting }: {
+    attempts?: number;
+    delayMs?: number;
+    onWaiting?: (attempt: number) => void;
+  } = {},
+): Promise<ConnectorInfo[]> {
+  for (let i = 0; i < attempts; i++) {
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    const list = await listConnectors().catch(() => []);
+    if (list.some((c) => c.connector_id === id && c.connected)) return list;
+    onWaiting?.(i);
+  }
+  throw new Error('This source did not connect. Check the details and try again.');
 }
 
 export class ConnectorApiError extends Error {

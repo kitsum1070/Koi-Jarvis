@@ -1,14 +1,20 @@
 """Document chunking with configurable size and overlap.
 
-Splits text into fixed-size chunks (measured in whitespace-split tokens)
-with a configurable overlap.  Paragraph boundaries are respected when they
-fall within the chunk window.
+Splits text into fixed-size chunks (measured in words) with a configurable
+overlap.  Paragraph boundaries are respected when they fall within the chunk
+window.  Chinese has no spaces between words, so two characters of it count as
+one word.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
+
+from openjarvis.core.chinese import CHARS, has_chinese
+
+_PIECES = re.compile(f"[{CHARS}]{{1,2}}|[^{CHARS}]+")
 
 
 @dataclass(slots=True)
@@ -49,9 +55,16 @@ class Chunk:
     metadata: Dict[str, Any] = field(default_factory=dict)
 
 
-def _count_tokens(text: str) -> int:
-    """Approximate token count via whitespace split."""
-    return len(text.split())
+def _words(text: str) -> List[str]:
+    """The words of *text*, each with the space that follows it, if any."""
+    words: List[str] = []
+    for word in text.split():
+        if has_chinese(word):
+            words.extend(_PIECES.findall(word))
+            words[-1] += " "
+        else:
+            words.append(word + " ")
+    return words
 
 
 def chunk_text(
@@ -99,7 +112,7 @@ def chunk_text(
 
         chunks.append(
             Chunk(
-                content=" ".join(current_tokens),
+                content="".join(current_tokens).strip(),
                 source=source,
                 offset=chunk_start_offset,
                 index=len(chunks),
@@ -114,7 +127,7 @@ def chunk_text(
         force_final_chunk = False
 
     for para in paragraphs:
-        para_tokens = para.split()
+        para_tokens = _words(para)
         would_overflow = len(current_tokens) + len(para_tokens) > cfg.chunk_size
 
         # Preserve a paragraph boundary when the buffered paragraph is large
@@ -165,7 +178,7 @@ def chunk_text(
     if current_tokens:
         chunks.append(
             Chunk(
-                content=" ".join(current_tokens),
+                content="".join(current_tokens).strip(),
                 source=source,
                 offset=chunk_start_offset,
                 index=len(chunks),

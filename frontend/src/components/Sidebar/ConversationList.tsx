@@ -1,13 +1,18 @@
 import { Trash2 } from 'lucide-react';
 import { useNavigate } from 'react-router';
+import { useState } from 'react';
+import { toast } from 'sonner';
+import { CHATS_NOTE, olderTracesNote, retryChats } from '../../lib/chats';
 import { useAppStore } from '../../lib/store';
+import { useChatRequestRunning } from '../../lib/chat-request';
+import { ChatChangeDialog } from '../Chat/ChatChangeDialog';
 import { handleListArrows } from '../../lib/keyboard-nav';
 
 interface Props {
   searchQuery: string;
 }
 
-function formatRelativeTime(timestamp: number): string {
+export function formatRelativeTime(timestamp: number): string {
   const diff = Date.now() - timestamp;
   const minutes = Math.floor(diff / 60000);
   if (minutes < 1) return 'Just now';
@@ -23,11 +28,15 @@ export function ConversationList({ searchQuery }: Props) {
   const navigate = useNavigate();
   const conversations = useAppStore((s) => s.conversations);
   const activeId = useAppStore((s) => s.activeId);
+  const chatsStatus = useAppStore((s) => s.chatsStatus);
+  const chatsProblem = useAppStore((s) => s.chatsProblem);
   const streamingConversationId = useAppStore((s) =>
     s.streamState.isStreaming ? s.streamState.conversationId : null,
   );
   const selectConversation = useAppStore((s) => s.selectConversation);
   const deleteConversation = useAppStore((s) => s.deleteConversation);
+  const requestRunning = useChatRequestRunning();
+  const [pendingDelete, setPendingDelete] = useState<{ id: string; title: string } | null>(null);
 
   const filtered = searchQuery
     ? conversations.filter((c) =>
@@ -38,13 +47,23 @@ export function ConversationList({ searchQuery }: Props) {
   if (filtered.length === 0) {
     return (
       <div className="px-3 py-8 text-center text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
-        {searchQuery ? 'No matching chats' : 'No conversations yet'}
+        <p>{searchQuery && conversations.length ? 'No matching chats' : CHATS_NOTE[chatsStatus]} {chatsStatus === 'unavailable' && chatsProblem}</p>
+        {chatsStatus === 'unavailable' && <button type="button" onClick={retryChats} className="mt-2 underline cursor-pointer">Try again</button>}
       </div>
     );
   }
 
   return (
-    <div className="flex flex-col gap-0.5 py-1" onKeyDown={(e) => handleListArrows(e, '[data-conversation]')}>
+    <div className="flex flex-col gap-0.5 py-1" aria-busy={chatsStatus === 'moving'} onKeyDown={(e) => handleListArrows(e, '[data-conversation]')}>
+      {pendingDelete && <ChatChangeDialog title="Delete this chat?" confirmLabel="Delete chat"
+        description={'“' + pendingDelete.title + '” will be deleted, and its requests and replies leave the traces under Insights. Backups made before still have it until those are deleted.'
+          + olderTracesNote(conversations.find((chat) => chat.id === pendingDelete.id)?.createdAt ?? 0)}
+        onCancel={() => setPendingDelete(null)} onConfirm={() => {
+          setPendingDelete(null);
+          void deleteConversation(pendingDelete.id).then((deleted) => {
+            if (!deleted) toast.error('This chat was not deleted, because Jarvis did not confirm it. Try again.');
+          });
+        }} />}
       {filtered.map((conv) => {
         const isActive = conv.id === activeId;
         const isStreaming = conv.id === streamingConversationId;
@@ -67,6 +86,7 @@ export function ConversationList({ searchQuery }: Props) {
               aria-current={isActive ? 'true' : undefined}
               onClick={() => {
                 selectConversation(conv.id);
+                if (window.matchMedia?.('(max-width: 767px)').matches) useAppStore.getState().setSidebarOpen(false);
                 navigate('/');
               }}
               className="flex-1 text-left px-3 py-2 min-w-0 cursor-pointer"
@@ -87,9 +107,9 @@ export function ConversationList({ searchQuery }: Props) {
             <button
               onClick={(e) => {
                 e.stopPropagation();
-                deleteConversation(conv.id);
+                setPendingDelete({ id: conv.id, title: conv.title });
               }}
-              disabled={isStreaming}
+              disabled={isStreaming || requestRunning}
               aria-label={`Delete ${conv.title}`}
               className="p-1.5 mr-1 rounded opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer disabled:cursor-not-allowed disabled:opacity-30"
               style={{ color: 'var(--color-text-tertiary)' }}

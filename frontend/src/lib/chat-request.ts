@@ -39,6 +39,21 @@ export function abortChatRequest(): void {
   current?.controller.abort();
 }
 
+let closing = false;
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => { closing = true; });
+  // A page the browser kept can be shown again.
+  window.addEventListener('pageshow', () => { closing = false; });
+}
+
+/**
+ * Whether the page is closing or reloading. Its requests fail then, which is
+ * not a failure of the reply.
+ */
+export function pageClosing(): boolean {
+  return closing;
+}
+
 export function chatRequestRunning(): boolean {
   return current !== null;
 }

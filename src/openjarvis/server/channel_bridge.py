@@ -20,6 +20,7 @@ _HELP_TEXT = """\
 Quick lists:
 /add [list:] text - add a task, or an item to a list (/add shopping: oat milk)
 /list [name] - open tasks and lists, or one list; /list tasks, /list done
+/due - what is due; /due <number> friday sets a date, /due <number> none removes it
 /done <number> - mark an entry as done, using the # from /list
 /reopen <number> - reopen a completed entry
 
@@ -257,7 +258,10 @@ class ChannelBridge:
             return f"Agent '{name}': {status}"
         if action_lower == "pause":
             self._agent_manager.pause_agent(agent_id)
-            return f"Agent '{agent_id}' paused."
+            return (
+                f"Agent '{agent_id}' paused. It answers no messages until it is "
+                "resumed on the Agents page."
+            )
         if action_lower == "resume":
             self._agent_manager.resume_agent(agent_id)
             return f"Agent '{agent_id}' resumed."

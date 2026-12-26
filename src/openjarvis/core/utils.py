@@ -11,8 +11,15 @@ import platform
 import shutil
 import signal
 import subprocess
+import sys
 import time
 import webbrowser
+from datetime import datetime
+
+
+def clock_time(ts: datetime) -> str:
+    """Format a time like "9:05 AM", without a leading zero, on every platform."""
+    return f"{ts.hour % 12 or 12}:{ts:%M %p}"
 
 
 def _windows_process_alive(pid: int) -> bool:
@@ -87,12 +94,24 @@ def get_python_executable() -> str:
     get a usable command that will fail with a clear "command not found"
     rather than an empty string.
 
+    Windows puts ``python`` and ``python3`` placeholders on PATH that only
+    open the Microsoft Store. Those are passed over for the interpreter
+    running Jarvis.
+
     The result is a *command name or absolute path* that callers can hand to
     :mod:`subprocess` directly when ``shell=False``, and must be shell-quoted
     (:func:`shlex.quote`) before being interpolated into a ``shell=True``
     command string — paths on Windows often contain spaces.
     """
-    return shutil.which("python3") or shutil.which("python") or "python3"
+    for name in ("python3", "python"):
+        found = shutil.which(name)
+        if found and not (
+            platform.system() == "Windows" and "\\windowsapps\\" in found.lower()
+        ):
+            return found
+    if platform.system() == "Windows" and sys.executable:
+        return sys.executable
+    return "python3"
 
 
 def open_browser(url: str) -> None:

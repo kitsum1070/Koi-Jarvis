@@ -36,6 +36,7 @@ CONTEXT_LENGTH_MARKERS = (
     "context length",
     "maximum context",
     "context window",
+    "context size",
     "maximum_context",
     "context_length_exceeded",
 )
@@ -51,6 +52,14 @@ def looks_like_context_length_error(text: str) -> bool:
     """
     low = (text or "").lower()
     return any(marker in low for marker in CONTEXT_LENGTH_MARKERS)
+
+
+def is_context_length_error(exc: BaseException) -> bool:
+    """True when *exc* says that a request is longer than the model can read."""
+    return bool(
+        getattr(exc, "is_context_length_error", False)
+        or looks_like_context_length_error(str(exc))
+    )
 
 
 _REASONING_METADATA_KEYS = ("reasoning_content", "thinking")
@@ -125,6 +134,7 @@ __all__ = [
     "EngineContextLengthError",
     "InferenceEngine",
     "estimate_prompt_tokens",
+    "is_context_length_error",
     "looks_like_context_length_error",
     "messages_to_dicts",
 ]

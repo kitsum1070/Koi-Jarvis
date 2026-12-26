@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import List
 from unittest.mock import patch
 
+import httpx
 import pytest
 
 from openjarvis.connectors._stubs import Document
@@ -249,3 +250,21 @@ def test_registry() -> None:
     assert ConnectorRegistry.contains("notion")
     cls = ConnectorRegistry.get("notion")
     assert cls.connector_id == "notion"
+
+
+@pytest.mark.parametrize("answer", [401, 500, httpx.ConnectError("no network")])
+def test_a_token_that_fails_does_not_replace_the_saved_one(connector, answer) -> None:
+    from openjarvis.connectors import notion
+
+    request = httpx.Request("POST", "https://example.test")
+    accepted = httpx.Response(200, json={}, request=request)
+    with patch.object(notion.httpx, "get", return_value=accepted):
+        connector.handle_callback(" works ")
+    refused = {"side_effect": answer}
+    if isinstance(answer, int):
+        refused = {"return_value": httpx.Response(answer, request=request)}
+    with patch.object(notion.httpx, "get", **refused):
+        with pytest.raises(notion.NotionTokenError):
+            connector.handle_callback("wrong")
+    saved = json.loads(Path(connector._credentials_path).read_text())
+    assert saved == {"token": "works"}

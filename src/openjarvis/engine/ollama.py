@@ -11,20 +11,76 @@ from typing import Any, Dict, List
 import httpx
 
 from openjarvis.core.registry import EngineRegistry
+from openjarvis.core.reply_text import TextListener, text_listener
+from openjarvis.core.run_control import current_run
 from openjarvis.core.types import Message
 from openjarvis.engine._base import (
     EngineConnectionError,
+    EngineContextLengthError,
     InferenceEngine,
     estimate_prompt_tokens,
+    looks_like_context_length_error,
     messages_to_dicts,
 )
 from openjarvis.engine._http_async import (
     STREAM_TRANSPORT_ERRORS,
     AsyncHTTPEngineMixin,
 )
+from openjarvis.engine._interruptible import InterruptibleClient
 from openjarvis.engine._stubs import StreamChunk
 
 logger = logging.getLogger(__name__)
+
+# What Ollama answers when the model wrote a tool call it cannot read. That
+# happens about once in 900 replies, and the next try is usually fine.
+_BROKEN_TOOL_CALL = "XML syntax error"
+_UNREADABLE_TWICE = "The model wrote something Jarvis could not read, twice in a row."
+_BROKE_OFF = (
+    "The reply broke off because the model wrote something Jarvis could not read."
+)
+# No more than this many lines on what was already done.
+_MOST_CHANGES = 6
+
+
+def _unreadable(text_shown: bool) -> str:
+    """What to tell the user when a reply cannot be finished.
+
+    Tools of earlier steps may have run by now. Whatever they changed is named,
+    so that the user does not ask for it a second time.
+    """
+    start = _BROKE_OFF if text_shown else _UNREADABLE_TWICE
+    run = current_run()
+    if run is None:
+        return (
+            f"{start} Part of what you asked for may already be done, so please "
+            "check before you ask again."
+        )
+    changes = run.changes
+    if not changes:
+        return f"{start} Nothing was done. Please send your message again."
+    lines = [f"- {done}" for done in changes[:_MOST_CHANGES]]
+    if len(changes) > _MOST_CHANGES:
+        lines.append(f"- and {len(changes) - _MOST_CHANGES} more")
+    return (
+        f"{start} Before that, this was already done:\n\n"
+        + "\n".join(lines)
+        + "\n\nPlease leave that part out when you send your message again."
+    )
+
+
+class _BrokenToolCall(Exception):
+    """Ollama could not read the model's tool call."""
+
+    def __init__(self, text_shown: bool) -> None:
+        super().__init__(_BROKEN_TOOL_CALL)
+        # Whether part of the reply had already been passed on to the user.
+        self.text_shown = text_shown
+
+
+def _raise_if_broken_tool_call(resp: httpx.Response) -> None:
+    if resp.status_code == 500 and _BROKEN_TOOL_CALL in resp.text:
+        raise _BrokenToolCall(text_shown=False)
+
 
 # Qwen3 treats ``/think`` and ``/no_think`` as soft-switch control tokens that
 # toggle reasoning mode. Small models (e.g. qwen3:14b) fed a multi-line prompt
@@ -128,15 +184,20 @@ def _ollama_request_options(
     return options
 
 
+# Windows refuses a closed local port only after about two seconds, for each of
+# the addresses of "localhost", so the connection gets less time than the answer.
+_HEALTH_TIMEOUT = httpx.Timeout(2.0, connect=0.75)
+
+
 @EngineRegistry.register("ollama")
 class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
     """Ollama backend via its native HTTP API."""
 
     engine_id = "ollama"
 
-    # Ollama has no context-length overflow signal in its 400 bodies, so the
-    # shared ``_raise_stream_http_error`` keeps its default (no
-    # ``EngineContextLengthError`` branch, unlike the OpenAI-compat engines).
+    # A message that does not fit by itself is refused with "the prompt is longer
+    # than the context length". Of a long chat, Ollama drops the start instead.
+    _stream_400_signals_context_length = True
 
     _DEFAULT_HOST = "http://localhost:11434"
 
@@ -163,9 +224,85 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
         # the async stream path with no real Ollama server. ``None`` in production so
         # httpx uses its default networking.
         self._async_transport: httpx.AsyncBaseTransport | None = None
-        self._client = httpx.Client(base_url=self._host, timeout=timeout)
+        self._client = self._make_client()
+        self._run_client = InterruptibleClient(self._make_client)
         # Last stream usage — captured from Ollama's final chunk
         self._last_stream_usage: Dict[str, int] = {}
+
+    def _make_client(self) -> httpx.Client:
+        return httpx.Client(base_url=self._host, timeout=self._timeout)
+
+    def _chat(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """The answer of ``/api/chat``, cut short if the current run is stopped.
+
+        Ollama stops generating when the connection closes. Otherwise a stopped
+        reply would keep the model busy, and the next message waiting. When
+        someone listens to the text, it is passed on as it is written.
+
+        A tool call that Ollama could not read is asked for once more, but only
+        while nothing of the reply has been shown: a second reply would not
+        continue the words already on the screen.
+        """
+        try:
+            return self._chat_once(payload)
+        except _BrokenToolCall as broken:
+            if broken.text_shown:
+                raise RuntimeError(_unreadable(text_shown=True)) from broken
+        logger.warning("Ollama could not read the model's tool call; asking again")
+        try:
+            return self._chat_once(payload)
+        except _BrokenToolCall as broken:
+            raise RuntimeError(_unreadable(broken.text_shown)) from broken
+
+    def _chat_once(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        listener = text_listener()
+        if listener is not None:
+            return self._chat_aloud(payload, listener)
+        run = current_run()
+        if run is None:
+            resp = self._client.post("/api/chat", json=payload)
+        else:
+            resp = self._run_client.post("/api/chat", payload, run)
+        _raise_if_broken_tool_call(resp)
+        resp.raise_for_status()
+        return resp.json()
+
+    def _chat_aloud(
+        self, payload: Dict[str, Any], listener: TextListener
+    ) -> Dict[str, Any]:
+        """Like ``_chat``, passing the text to *listener* as it is written."""
+        payload = {**payload, "stream": True}
+        run = current_run()
+        request = (
+            self._client.stream("POST", "/api/chat", json=payload)
+            if run is None
+            else self._run_client.stream("/api/chat", payload, run)
+        )
+        text: List[str] = []
+        tool_calls: List[Dict[str, Any]] = []
+        with request as resp:
+            if not resp.is_success:
+                resp.read()
+                _raise_if_broken_tool_call(resp)
+                resp.raise_for_status()
+            for line in resp.iter_lines():
+                if not line.strip():
+                    continue
+                chunk = json.loads(line)
+                if chunk.get("error"):
+                    if _BROKEN_TOOL_CALL in str(chunk["error"]):
+                        raise _BrokenToolCall(text_shown=bool(text))
+                    raise RuntimeError(f"Ollama stopped: {chunk['error']}")
+                message = chunk.get("message") or {}
+                tool_calls.extend(message.get("tool_calls") or [])
+                if message.get("content"):
+                    text.append(message["content"])
+                    listener(message["content"])
+                if chunk.get("done"):
+                    # The last line has the counts and timings of the reply.
+                    message = {"content": "".join(text), "tool_calls": tool_calls}
+                    return {**chunk, "message": message}
+        raise RuntimeError("Ollama stopped before the reply was finished.")
 
     def _apply_keep_alive(self, payload: Dict[str, Any]) -> None:
         if self._keep_alive is not None:
@@ -194,6 +331,35 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
             raise RuntimeError(
                 f"Ollama returned {exc.response.status_code}: {body}"
             ) from exc
+
+    def _is_loaded(self, model: str) -> bool:
+        """Whether Ollama has *model* in memory; False when it does not say."""
+        try:
+            resp = self._client.get("/api/ps", timeout=5.0)
+            resp.raise_for_status()
+            loaded = resp.json().get("models") or []
+        except (httpx.HTTPError, ValueError):
+            return False
+        return any(model in (item.get("name"), item.get("model")) for item in loaded)
+
+    def context_window(self, model: str) -> int:
+        return _default_num_ctx()
+
+    def prepare_prompt(
+        self,
+        model: str,
+        messages: Sequence[Message],
+        tools: Sequence[Dict[str, Any]] = (),
+    ) -> None:
+        """Load *model* and let it read the start that every request shares.
+
+        Only for a model that is not loaded yet. A loaded one may still remember
+        a conversation, which reading something else would push out.
+        """
+        if self._is_loaded(model):
+            self.prepare(model)
+            return
+        self.generate(messages, model=model, max_tokens=1, tools=list(tools))
 
     def generate(
         self,
@@ -248,22 +414,29 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
             elif isinstance(response_format, dict):
                 payload["format"] = "json"
         try:
-            resp = self._client.post("/api/chat", json=payload)
-            if resp.status_code == 400 and tools:
+            try:
+                data = self._chat(payload)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code != 400 or not tools:
+                    raise
+                if looks_like_context_length_error(exc.response.text):
+                    raise  # Without tools it might fit, but could do nothing.
                 # Model may not support function calling -- retry without tools
                 payload.pop("tools", None)
-                resp = self._client.post("/api/chat", json=payload)
-            resp.raise_for_status()
+                data = self._chat(payload)
         except (httpx.ConnectError, httpx.TimeoutException) as exc:
             raise EngineConnectionError(
                 f"Ollama not reachable at {self._host}"
             ) from exc
         except httpx.HTTPStatusError as exc:
-            body = exc.response.text[:500] if exc.response else ""
+            body = exc.response.text[:500]
+            if looks_like_context_length_error(body):
+                raise EngineContextLengthError(
+                    f"The model's context window is too small: {body}"
+                ) from exc
             raise RuntimeError(
                 f"Ollama returned {exc.response.status_code}: {body}"
             ) from exc
-        data = resp.json()
         # prompt_eval_count = tokens actually evaluated (KV-cache-aware).
         # estimate_prompt_tokens = full prompt size (for cost comparison).
         # We report both so downstream can use the right one:
@@ -477,6 +650,10 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
             # honours ``timeout``.
             client = self._get_async_client()
             async with client.stream("POST", "/api/chat", json=payload) as resp:
+                if resp.status_code == 400:
+                    await resp.aread()
+                    if looks_like_context_length_error(resp.text):
+                        self._raise_stream_http_error(resp.status_code, resp.text)
                 if resp.status_code == 400 and retry_without_tools:
                     # Model doesn't support tools — retry without them.
                     # PRESERVED: this specific 400 path must still trigger the
@@ -598,9 +775,31 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
         data = resp.json()
         return [m["name"] for m in data.get("models", [])]
 
+    @property
+    def host(self) -> str:
+        """The address requests go to."""
+        return self._host
+
+    def show(self, model: str) -> Dict[str, Any]:
+        """What Ollama says about an installed *model*, such as what it can do.
+
+        ``{}`` if the model is not installed.
+        """
+        try:
+            resp = self._client.post("/api/show", json={"model": model}, timeout=10.0)
+            if resp.status_code == 404:
+                return {}
+            resp.raise_for_status()
+            data = resp.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise EngineConnectionError(
+                f"Ollama at {self._host} did not describe {model}"
+            ) from exc
+        return data if isinstance(data, dict) else {}
+
     def health(self) -> bool:
         try:
-            resp = self._client.get("/api/tags", timeout=2.0)
+            resp = self._client.get("/api/tags", timeout=_HEALTH_TIMEOUT)
             return resp.status_code == 200
         except Exception as exc:
             logger.debug("Ollama health check failed at %s: %s", self._host, exc)
@@ -608,6 +807,7 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
 
     def close(self) -> None:
         self._client.close()
+        self._run_client.close()
         self._close_async_client()
 
 

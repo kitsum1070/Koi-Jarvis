@@ -257,7 +257,9 @@ Show connection status for all configured channels.
 
 - `WS /v1/chat/stream` streams interactive chat messages.
 - `WS /v1/agents/events` streams agent lifecycle events and accepts an optional
-  `agent_id` query parameter as a filter.
+  `agent_id` query parameter as a filter. A client that shows reminders adds
+  `reminders=1`, and then also receives those that came due in the 10 minutes
+  before it connected, if no such client was connected at the time.
 
 When `OPENJARVIS_API_KEY` or `[server.auth].api_key` is configured,
 programmatic WebSocket clients should send the same

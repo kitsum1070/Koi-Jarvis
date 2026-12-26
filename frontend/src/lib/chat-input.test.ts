@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  attachmentsHeldBy,
   focusIsNowhere,
   handFocusOnRemoval,
   heldNotice,
@@ -31,6 +32,24 @@ describe('sendBlock', () => {
 
   it('reports an empty box before a running reply, so Enter on nothing stays quiet', () => {
     expect(sendBlock({ ...ready, text: '', replying: true })).toBe('empty');
+  });
+
+  it('sends pictures without any text, unless they have to wait or cannot go', () => {
+    expect(sendBlock({ ...ready, text: '', attachments: 1 })).toBeNull();
+    expect(sendBlock({ ...ready, text: '', attachments: 1, replying: true })).toBe('replying');
+    expect(sendBlock({ ...ready, attachments: 1, attachmentsHeld: 'Checking the model.' })).toBe('attachments');
+    // The first picture is still being read, so there is none yet.
+    expect(sendBlock({ ...ready, text: '', attachmentsHeld: 'Adding the picture.' })).toBe('attachments');
+  });
+
+  it('holds a message for pictures or files in the box, and lets a follow-up go without refused ones', () => {
+    const kind = { waiting: true, sentBefore: false, refused: null, checking: false };
+    expect(attachmentsHeldBy(kind)).toBeNull();
+    expect(attachmentsHeldBy({ ...kind, checking: true })).toBe('Checking the model.');
+    expect(attachmentsHeldBy({ ...kind, refused: 'It runs in the cloud.', checking: true })).toBe('It runs in the cloud.');
+    expect(attachmentsHeldBy({ ...kind, waiting: false, sentBefore: true, checking: true })).toBe('Checking the model.');
+    expect(attachmentsHeldBy({ ...kind, waiting: false, sentBefore: true, refused: 'No.' })).toBeNull();
+    expect(attachmentsHeldBy({ ...kind, waiting: false, checking: true })).toBeNull();
   });
 });
 

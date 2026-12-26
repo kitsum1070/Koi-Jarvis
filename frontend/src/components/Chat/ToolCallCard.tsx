@@ -1,16 +1,20 @@
 import { useState } from 'react';
-import { ChevronDown, ChevronRight, Loader2, CheckCircle2, XCircle } from 'lucide-react';
+import { ChevronDown, ChevronRight, CircleHelp, Loader2, CheckCircle2, XCircle } from 'lucide-react';
 import type { ToolCallInfo } from '../../types';
+import { useToolSelection } from '../../hooks/useToolSelection';
 import { serializeToolCallArguments } from '../../lib/tool-call';
 
 interface Props {
   toolCall: ToolCallInfo;
+  /** The reply is over, so a tool still marked as running will not report back. */
+  replyEnded?: boolean;
 }
 
 const statusConfig = {
-  running: { icon: Loader2, color: 'var(--color-accent)' },
-  success: { icon: CheckCircle2, color: 'var(--color-success)' },
-  error: { icon: XCircle, color: 'var(--color-error)' },
+  running: { icon: Loader2, color: 'var(--color-accent)', label: 'Running' },
+  success: { icon: CheckCircle2, color: 'var(--color-success)', label: 'Done' },
+  error: { icon: XCircle, color: 'var(--color-error)', label: 'Failed' },
+  unknown: { icon: CircleHelp, color: 'var(--color-text-secondary)', label: 'Result unknown' },
 };
 
 function previewArgs(raw: string): string {
@@ -32,14 +36,16 @@ function previewArgs(raw: string): string {
   return raw.length > 60 ? `${raw.slice(0, 60)}…` : raw;
 }
 
-export function ToolCallCard({ toolCall }: Props) {
+export function ToolCallCard({ toolCall, replyEnded = false }: Props) {
   const [expanded, setExpanded] = useState(false);
-  const config = statusConfig[toolCall.status];
+  const status = replyEnded && toolCall.status === 'running' ? 'unknown' : toolCall.status;
+  const config = statusConfig[status];
   const StatusIcon = config.icon;
   // Persisted conversations may contain the pre-fix object payload despite
   // the TypeScript contract, so normalize again at the final render boundary.
   const argumentsText = serializeToolCallArguments(toolCall.arguments);
   const preview = previewArgs(argumentsText);
+  const label = useToolSelection()?.tools.find((tool) => tool.name === toolCall.tool)?.label;
 
   return (
     <div
@@ -47,11 +53,11 @@ export function ToolCallCard({ toolCall }: Props) {
       style={{
         border: '1px solid var(--color-border-subtle, var(--color-border))',
         background: 'var(--color-bg-tertiary, var(--color-bg-secondary))',
-        fontFamily:
-          'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace',
       }}
     >
       <button
+        type="button"
+        aria-expanded={expanded}
         onClick={() => setExpanded(!expanded)}
         className="flex items-center gap-2 w-full px-2.5 py-1.5 cursor-pointer text-left"
         style={{ background: 'transparent' }}
@@ -64,12 +70,15 @@ export function ToolCallCard({ toolCall }: Props) {
         <StatusIcon
           size={11}
           style={{ color: config.color, flexShrink: 0 }}
-          className={toolCall.status === 'running' ? 'animate-spin' : ''}
+          className={status === 'running' ? 'animate-spin' : ''}
+          aria-hidden="true"
         />
+        <span className="sr-only">{config.label}: </span>
         <span
+          title={toolCall.tool}
           style={{ color: 'var(--color-text)', fontWeight: 500, flexShrink: 0 }}
         >
-          {toolCall.tool}
+          {label ?? toolCall.tool}
         </span>
         {preview && !expanded && (
           <span
@@ -110,7 +119,7 @@ export function ToolCallCard({ toolCall }: Props) {
                   marginBottom: 3,
                 }}
               >
-                args
+                Input
               </div>
               <pre
                 className="p-1.5 rounded overflow-auto"
@@ -139,7 +148,7 @@ export function ToolCallCard({ toolCall }: Props) {
                   marginBottom: 3,
                 }}
               >
-                result
+                Result
               </div>
               <pre
                 className="p-1.5 rounded overflow-auto"

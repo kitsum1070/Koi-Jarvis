@@ -15,6 +15,11 @@ if TYPE_CHECKING:
     from openjarvis.memory.store import Fact
 
 
+# How the passages from stored files are introduced. The agent looks for these
+# words to know that text from files is in the prompt (``outside_text``).
+PASSAGES_INTRO = "The following context was retrieved from the knowledge base."
+
+
 @dataclass(slots=True)
 class ContextConfig:
     """Controls how retrieved context is injected into prompts."""
@@ -100,8 +105,7 @@ def build_context_message(
         )
     if results:
         sections.append(
-            "The following context was retrieved from the knowledge"
-            " base. Use it to inform your response, citing sources"
+            f"{PASSAGES_INTRO} Use it to inform your response, citing sources"
             " where applicable:\n\n" + format_context(results)
         )
     content = "\n\n".join(sections)
@@ -238,6 +242,7 @@ def inject_context(
 
 
 __all__ = [
+    "PASSAGES_INTRO",
     "ContextConfig",
     "build_context_message",
     "format_context",

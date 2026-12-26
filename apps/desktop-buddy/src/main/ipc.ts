@@ -1,6 +1,7 @@
 /** What the pages can ask of the main process; see preload/index.ts for the other side. */
 import { app, BrowserWindow, ipcMain, shell } from 'electron';
 import { cleanLook, isSongLink } from '@shared/lyricsLook';
+import type { MusicRequest, MusicSettings, PlaylistChange, PlaylistRequest } from '@shared/music';
 import {
   clampSpriteScale,
   type LyricsSettings,
@@ -8,10 +9,11 @@ import {
   type ReplyEvent,
   type SecretName,
   type Settings,
+  type WaitingReminder,
 } from '@shared/types';
 import { dragWindow, feetNow, hideBuddy, layout, nudgeScale } from './buddyWindow';
 import { agent, forgetProvider, jarvis, stopMusic, store, warmJarvis } from './context';
-import { JarvisOfflineError } from './jarvis/client';
+import { JarvisCutOffError, JarvisOfflineError } from './jarvis/client';
 import { startJarvis } from './jarvis/launch';
 import {
   lyricsError,
@@ -27,23 +29,75 @@ import {
   stopPreview,
 } from './lyrics';
 import { syncLyricsWindow } from './lyricsWindow';
+import { musicError, openYouTubeSignIn, openYouTubeSwitch } from './music';
 import { createProvider } from './providers';
+import { dismissReminder, snoozeReminder, waitingReminders } from './reminders';
 import { closeSettings, isSettingsOpen, showSettings, toggleSettings } from './settingsWindow';
 import { JARVIS_READY, offlineReply, pageReady, untilJarvisStarted } from './startup';
 import { popupBuddyMenu, summonLabel } from './tray';
-import { broadcastSettings, scale, sendMood, ui } from './ui';
+import { broadcastSettings, scale, screens, sendMood, sendReplyText, ui } from './ui';
+
+/** Stops the reply being made, if any. */
+let replying: AbortController | null = null;
 
 export function registerIpc(): void {
   ipcMain.handle('buddy:send', async (_e, text: string): Promise<ReplyEvent> => {
+    let toolRan = false;
+    let sent = false;
+    let written = '';
+    const stop = new AbortController();
+    replying = stop;
     try {
-      await untilJarvisStarted();
-      const reply = await agent.handle(text, sendMood);
+      await untilJarvisStarted(stop.signal);
+      stop.signal.throwIfAborted();
+      sent = true;
+      const reply = await agent.handle(
+        text,
+        (mood) => {
+          toolRan ||= mood === 'working';
+          sendMood(mood);
+        },
+        stop.signal,
+        (soFar) => {
+          written = soFar;
+          sendReplyText(soFar);
+        },
+      );
       sendMood('happy');
       return { text: reply };
     } catch (e) {
+      if (stop.signal.aborted) {
+        sendMood('idle');
+        // What was already there to read stays there.
+        if (written.trim()) return { text: written.trim(), stopped: true, mayHaveActed: toolRan };
+        const text = sent ? 'Stopped.' : 'Stopped. Jarvis is still starting.';
+        return { text, stopped: true, notice: true, mayHaveActed: toolRan };
+      }
       sendMood('sad');
       if (e instanceof JarvisOfflineError) return offlineReply();
-      return { text: e instanceof Error ? e.message : String(e), error: true };
+      return {
+        text: e instanceof Error ? e.message : String(e),
+        error: true,
+        mayHaveActed: toolRan || e instanceof JarvisCutOffError,
+      };
+    } finally {
+      if (replying === stop) replying = null;
+    }
+  });
+  ipcMain.on('buddy:stop', () => replying?.abort());
+
+  ipcMain.handle('reminders:get', (): WaitingReminder[] => waitingReminders());
+  ipcMain.on('reminders:dismiss', (_e, id: unknown) => dismissReminder(id));
+  ipcMain.on('reminders:open-page', () => {
+    const base = store.get().jarvisUrl.trim().replace(/\/+$/, '');
+    if (/^https?:\/\//i.test(base)) void shell.openExternal(`${base}/reminders`);
+  });
+  ipcMain.handle('reminders:snooze', async (_e, id: unknown, choice: unknown): Promise<string> => {
+    try {
+      return await snoozeReminder(id, choice);
+    } catch (e) {
+      if (e instanceof JarvisOfflineError) throw new Error('Start Jarvis to snooze this.');
+      throw e;
     }
   });
 
@@ -62,6 +116,7 @@ export function registerIpc(): void {
   ipcMain.handle('jarvis:status', () => jarvis.isRunning());
   ipcMain.on('jarvis:warm', () => void warmJarvis());
 
+  ipcMain.handle('screens:get', () => screens());
   ipcMain.handle('settings:get', () => store.get());
   ipcMain.handle('settings:update', (_e, patch: Partial<Settings>) => {
     if (patch.spriteScale !== undefined) patch.spriteScale = clampSpriteScale(patch.spriteScale);
@@ -95,9 +150,44 @@ export function registerIpc(): void {
   ipcMain.handle('startpage:signOut', () => jarvis.startpageSignOut());
 
   ipcMain.handle('music:stop', () => stopMusic());
-  ipcMain.handle('music:status', () => jarvis.musicStatus());
-  ipcMain.handle('music:settings', (_e, patch: { volume?: number; defaultQuery?: string }) =>
-    jarvis.musicSettings(patch),
+  const music = async <T>(run: () => Promise<T>): Promise<T> => {
+    try {
+      return await run();
+    } catch (e) {
+      throw musicError(e);
+    }
+  };
+  ipcMain.handle('music:status', () => music(() => jarvis.musicStatus()));
+  ipcMain.handle('music:play', (_e, what: MusicRequest) => music(() => jarvis.playMusic(what)));
+  ipcMain.handle('music:pause', () => music(() => jarvis.pauseMusic()));
+  ipcMain.handle('music:resume', () => music(() => jarvis.resumeMusic()));
+  ipcMain.handle('music:next', () => music(() => jarvis.nextMusic()));
+  ipcMain.handle('music:search', (_e, query: string) => music(() => jarvis.searchMusic(query)));
+  ipcMain.handle('music:songs', (_e, words: string) =>
+    music(() => jarvis.findMusic(words, 'songs')),
+  );
+  ipcMain.handle('music:playlists', (_e, words: string) =>
+    music(() => jarvis.findMusic(words, 'playlists')),
+  );
+  ipcMain.handle('music:playlist', (_e, link: string) => music(() => jarvis.playlist(link)));
+  ipcMain.handle('music:playPlaylist', (_e, what: PlaylistRequest) =>
+    music(() => jarvis.playPlaylist(what)),
+  );
+  ipcMain.handle('music:changePlaylist', (_e, change: PlaylistChange) =>
+    music(() => jarvis.changePlaylist(change)),
+  );
+  ipcMain.handle('music:account', () => music(() => jarvis.youtubeAccount()));
+  ipcMain.handle('music:signIn', () => music(openYouTubeSignIn));
+  ipcMain.handle('music:signOut', () => music(() => jarvis.youtubeSignOut()));
+  ipcMain.handle('music:switchOn', () => music(openYouTubeSwitch));
+  ipcMain.handle('music:ownPlaylists', () => music(() => jarvis.ownPlaylists()));
+  ipcMain.handle('music:ownSongs', (_e, words: string) => music(() => jarvis.findOwnSongs(words)));
+  ipcMain.handle('music:previous', () => music(() => jarvis.previousMusic()));
+  ipcMain.handle('music:shuffle', (_e, on: boolean) => music(() => jarvis.shuffleMusic(on)));
+  ipcMain.handle('music:seek', (_e, seconds: number) => music(() => jarvis.seekMusic(seconds)));
+  ipcMain.handle('music:preview', (_e, page: string) => music(() => jarvis.previewMusic(page)));
+  ipcMain.handle('music:settings', (_e, patch: Partial<MusicSettings>) =>
+    music(() => jarvis.musicSettings(patch)),
   );
 
   // Translation goes through Jarvis whichever model answers her messages.
@@ -162,7 +252,7 @@ export function registerIpc(): void {
 
   ipcMain.on('buddy:ready', () => pageReady());
   ipcMain.handle('buddy:shortcut', () => summonLabel());
-  ipcMain.on('buddy:menu', () => popupBuddyMenu());
+  ipcMain.on('buddy:menu', () => void popupBuddyMenu());
   ipcMain.on('size:nudge', (_e, steps: number) => nudgeScale(Math.sign(Number(steps) || 0)));
   ipcMain.on('settings-window:toggle', () => toggleSettings());
   ipcMain.on('settings-window:close', (_e, refocus: boolean) => closeSettings(Boolean(refocus)));

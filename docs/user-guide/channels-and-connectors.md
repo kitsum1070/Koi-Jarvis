@@ -19,8 +19,8 @@ OpenJarvis has two types of integrations:
 2. **Get your API credentials:** Dashboard → API Keys → copy **API Key ID** and **API Secret Key**
 3. **Note your SendBlue phone number** — this is the number people text to reach your agent
 4. **Connect in OpenJarvis:**
-   - Desktop/Browser: Agents → your agent → **Messaging** tab → iMessage/SMS → enter API Key ID, API Secret Key, and phone number
-   - The agent will send an "ack" message and a test to verify it works
+   - Desktop/Browser: Data Sources → **Messaging Channels** → choose the assistant → iMessage and SMS → Set Up → enter the API Key ID and API Secret Key, then choose the phone number
+   - To check it works, open **Details** and send a test message
 5. **Set up the webhook** so incoming texts reach your agent:
    - You need a public URL — use [ngrok](https://ngrok.com/) to tunnel to your local server: `ngrok http 9001`
    - Register the webhook URL with SendBlue:
@@ -44,7 +44,7 @@ OpenJarvis has two types of integrations:
 | Issue | Solution |
 |-------|----------|
 | No response after texting | Check ngrok is running and webhook URL is registered |
-| "Disconnected" in Messaging tab | Click Reconnect — server may have restarted |
+| "Not connected" under Messaging Channels | Click **Reconnect**. The server may have restarted |
 | ngrok URL changed | Re-register the webhook URL with SendBlue (see step 5) |
 | Messages only work one-way | Free tier requires contacts to text the number first |
 
@@ -92,7 +92,7 @@ The fastest way is to use the App Manifest — paste this JSON to configure ever
 4. Copy the **Bot User OAuth Token** (`xoxb-...`) from **OAuth & Permissions**
 5. Go to **Basic Information** → **App-Level Tokens** → **Generate Token** → add `connections:write` scope → copy the token (`xapp-...`)
 6. **Connect in OpenJarvis:**
-   - Desktop/Browser: Agents → your agent → **Messaging** tab → Slack → paste both tokens
+   - Desktop/Browser: Data Sources → **Messaging Channels** → choose the assistant → Slack → Set Up → paste both tokens
    - CLI: tokens are stored when you bind the channel
 
 ### How it works
@@ -138,7 +138,7 @@ The fastest way is to use the App Manifest — paste this JSON to configure ever
    - Copy the 16-character password (e.g. `qpde kebj evhy zljc`)
 
 3. **Connect in OpenJarvis:**
-   - Desktop/Browser: Agents → your agent → Channels tab → Gmail → Reconnect
+   - Desktop/Browser: Data Sources → Gmail
    - CLI: `uv run jarvis connect gmail_imap`
    - Enter your email address and the app password
 
@@ -182,7 +182,7 @@ The fastest way is to use the App Manifest — paste this JSON to configure ever
    - Add: `http://localhost:8789/callback`
 
 6. **Connect in OpenJarvis:**
-   - Desktop/Browser: Agents → Channels tab → Google Drive → paste Client ID and Client Secret
+   - Desktop/Browser: Data Sources → Google Drive → paste Client ID and Client Secret
    - Your browser will open Google's consent page → grant read-only access
    - You'll see "Authorization successful!" → Drive data starts syncing
 
@@ -329,7 +329,6 @@ We recommend creating **one Slack app** that handles both. The App Manifest belo
 **As a messaging channel** (DM your agent):
 - Desktop/Browser: Data Sources → Messaging Channels → Slack → Set Up
 - Enter both the **Bot Token** (`xoxb-...`) and **App Token** (`xapp-...`)
-- Or: Agents → select agent → Messaging Channels → Slack → Set Up
 
 **DM your agent:**
 - In Slack, find **OpenJarvis** under Apps (or Direct Messages)
@@ -376,7 +375,7 @@ We recommend creating **one Slack app** that handles both. The App Manifest belo
    - Repeat for each page or database
 
 3. **Connect in OpenJarvis:**
-   - Desktop/Browser: Agents → Channels tab → Notion → paste the token
+   - Desktop/Browser: Data Sources → Notion → paste the token
    - CLI: `uv run jarvis connect notion`
 
 ### Troubleshooting
@@ -398,7 +397,7 @@ We recommend creating **one Slack app** that handles both. The App Manifest belo
 1. **Open the Granola desktop app** → Settings → API
 2. **Copy your API key** (starts with `grn_`)
 3. **Connect in OpenJarvis:**
-   - Desktop/Browser: Agents → Channels tab → Granola → paste the key
+   - Desktop/Browser: Data Sources → Granola → paste the key
    - CLI: `uv run jarvis connect granola`
 
 ### Troubleshooting
@@ -457,28 +456,15 @@ Same as Apple Notes — requires Full Disk Access.
 
 ## Outlook / Microsoft 365
 
-**What it indexes:** Email messages via IMAP.
+Outlook.com, Hotmail and Microsoft 365 mailboxes cannot be connected. Jarvis
+reads mail with an email address and an app password, and Microsoft no longer
+accepts either from other apps: it
+[ended this for Microsoft 365](https://learn.microsoft.com/exchange/clients-and-mobile-in-exchange-online/deprecation-of-basic-authentication-exchange-online)
+from October 2022 and
+[for Outlook.com](https://support.microsoft.com/office/c5d65390-9676-4763-b41f-d7986499a90d)
+in September 2024. Data Sources therefore does not offer Outlook.
 
-### Setup
-
-1. **Enable 2-Factor Authentication** on your Microsoft account:
-   [Open Microsoft Security →](https://account.microsoft.com/security)
-
-2. **Generate an App Password:**
-   - Go to Security → Advanced security options → App passwords
-   - Create a new app password
-
-3. **Connect in OpenJarvis:**
-   - Desktop/Browser: Agents → Channels tab → Outlook → enter email + app password
-   - CLI: `uv run jarvis connect outlook`
-
-### Troubleshooting
-
-| Issue | Solution |
-|-------|----------|
-| Login failed | Use the app password, not your regular Microsoft password |
-| "Authentication failed" | Some Microsoft 365 organizations disable IMAP. Check with your IT admin. |
-| Only getting Inbox | Currently only the Inbox folder is synced |
+A mailbox connected earlier stays listed, and its indexed emails stay searchable.
 
 ---
 
@@ -490,7 +476,7 @@ Same as Apple Notes — requires Full Disk Access.
 
 1. Find your Obsidian vault folder (the folder containing the `.obsidian` directory)
 2. **Connect in OpenJarvis:**
-   - Desktop/Browser: Agents → Channels tab → Obsidian → paste the vault path
+   - Desktop/Browser: Data Sources → Obsidian → paste the vault path
    - CLI: `uv run jarvis connect obsidian --path /path/to/vault`
 
 ### Troubleshooting
@@ -520,7 +506,7 @@ Same as Apple Notes — requires Full Disk Access.
    - Go to Settings tab → "Generated access token" → Generate
 
 4. **Connect in OpenJarvis:**
-   - Desktop/Browser: Agents → Channels tab → Dropbox → paste the token
+   - Desktop/Browser: Data Sources → Dropbox → paste the token
    - CLI: `uv run jarvis connect dropbox`
 
 ### Troubleshooting

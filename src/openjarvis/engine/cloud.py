@@ -292,6 +292,33 @@ def estimate_cost(model: str, prompt_tokens: int, completion_tokens: int) -> flo
     return input_cost + output_cost
 
 
+def _whole(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _reported_cost(usage: Any) -> float:
+    """The dollars charged, which OpenRouter states with its token counts."""
+    cost = getattr(usage, "cost", None)
+    number = isinstance(cost, (int, float)) and not isinstance(cost, bool)
+    return float(cost) if number else 0.0
+
+
+def _stream_usage(model: str, sent: Any, received: Any, usage: Any) -> StreamChunk:
+    """The closing chunk of a stream: its token counts and cost."""
+    prompt_tokens, completion_tokens = _whole(sent), _whole(received)
+    cost = _reported_cost(usage) or estimate_cost(
+        model, prompt_tokens, completion_tokens
+    )
+    return StreamChunk(
+        usage={
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": prompt_tokens + completion_tokens,
+            "cost_usd": cost,
+        }
+    )
+
+
 def _first_choice_or_raise(resp: Any, *, provider: str, model: str) -> Any:
     """Return the first completion choice or surface the provider error."""
     choices = getattr(resp, "choices", None)
@@ -1076,6 +1103,7 @@ class CloudEngine(InferenceEngine):
             },
             "model": resp.model,
             "finish_reason": choice.finish_reason or "stop",
+            "cost_usd": _reported_cost(usage),
             "ttft": elapsed,
         }
         if getattr(choice.message, "tool_calls", None):
@@ -1857,12 +1885,16 @@ class CloudEngine(InferenceEngine):
                 "messages": messages_to_dicts(messages),
                 "max_completion_tokens": max_tokens,
                 "stream": True,
+                "stream_options": {"include_usage": True},
                 **kwargs,
             }
             if not _is_openai_reasoning_model(model):
                 create_kwargs["temperature"] = temperature
         resp = _chat_completion_with_temperature_retry(client, create_kwargs)
+        usage = None
         for chunk in resp:
+            # On its own in a last chunk without choices, where it is sent.
+            usage = getattr(chunk, "usage", None) or usage
             choice = chunk.choices[0] if chunk.choices else None
             if not choice:
                 continue
@@ -1890,6 +1922,10 @@ class CloudEngine(InferenceEngine):
                     tool_calls=tool_calls,
                     finish_reason=finish,
                 )
+        if _whole(getattr(usage, "prompt_tokens", None)):
+            yield _stream_usage(
+                model, usage.prompt_tokens, usage.completion_tokens, usage
+            )
 
     async def _stream_full_anthropic(
         self,
@@ -1977,6 +2013,11 @@ class CloudEngine(InferenceEngine):
                         content_blocks=content_blocks or None,
                         tool_results=tool_results or None,
                     )
+            usage = getattr(final_msg, "usage", None)
+            if _whole(getattr(usage, "input_tokens", None)):
+                yield _stream_usage(
+                    model, usage.input_tokens, usage.output_tokens, usage
+                )
 
     async def stream_full(
         self,

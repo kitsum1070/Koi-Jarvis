@@ -3,7 +3,7 @@ import { SystemPanel } from '../components/Chat/SystemPanel';
 import { useAppStore } from '../lib/store';
 
 export function ChatPage() {
-  const systemPanelOpen = useAppStore((s) => s.systemPanelOpen);
+  const systemPanelOpen = useAppStore((s) => s.settings.systemPanelOpen);
 
   return (
     <div className="flex h-full overflow-hidden">

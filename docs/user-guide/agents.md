@@ -58,7 +58,8 @@ At the start of each conversation, `SystemPromptBuilder` reads each file as UTF-
 - **All three are optional.** A missing or empty file is skipped, so any subset works and an install with no persona files behaves exactly as before.
 - **Edits apply to the next conversation.** The files are read once when a conversation's prompt is built, so there is no restart or re-indexing -- edit or delete a line and it takes effect the next time you start a conversation.
 - **Each section is length-capped.** Files are truncated to a per-section character budget so a large `MEMORY.md` cannot crowd out the rest of the prompt.
-- **Today's date comes last.** The prompt ends with a `## Today` section giving the date and the PC's time zone, so the model can answer "what's the date" and search for "today" correctly. Only the date is given, so the prompt stays the same all day and the engine can reuse its cache. Turn it off with `include_date = false` under `[system_prompt]`.
+- **Today's date comes last.** The prompt ends with a `## Today` section giving the date and the PC's time zone, so the model can answer "what's the date" and search for "today" correctly. Only the date is given, so the prompt stays the same all day and the engine can reuse its cache. The time goes at the end of the message being answered instead, for questions such as "how long until 11pm". Turn both off with `include_date = false` under `[system_prompt]`.
+- **Time questions need no model.** "What time is it", "what's the date" and "what time is it in Hong Kong" are answered from the PC's clock.
 
 ### Named personas
 

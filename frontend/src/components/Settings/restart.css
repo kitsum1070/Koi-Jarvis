@@ -1,0 +1,23 @@
+.jarvis-restart-waiting {
+  position: fixed;
+  z-index: 40;
+  top: 16px;
+  left: 50%;
+  display: flex;
+  width: max-content;
+  max-width: min(640px, calc(100vw - 32px));
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-bg);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+  color: var(--color-text);
+  font-size: 0.875rem;
+  transform: translateX(-50%);
+}
+.jarvis-restart-waiting p {
+  flex: 1 1 280px;
+}

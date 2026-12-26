@@ -11,7 +11,7 @@ import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator, Mapping
 
 import click
 from rich.console import Console
@@ -31,6 +31,10 @@ _LOG_RUNNER = "openjarvis.cli.server_log"
 # move) the port whenever `start` was given an explicit --host/--port.
 _STATE_FILE = DEFAULT_CONFIG_DIR / "server.json"
 _LAUNCH_TOKEN_ENV = "OPENJARVIS_DAEMON_LAUNCH_TOKEN"
+# The server a new one replaces, as "<pid>:<start time>"; see start_successor.
+_PREDECESSOR_ENV = "OPENJARVIS_REPLACES_SERVER"
+# A server stops within seconds, unless it is in the middle of a model call.
+_PREDECESSOR_SECONDS = 20.0
 
 
 def _pid_alive(pid: int) -> bool:
@@ -369,6 +373,116 @@ def clear_server_state(pid: int) -> None:
         _clear_state_unlocked(pid)
 
 
+def serve_options(
+    engine: str | None, model: str | None, agent: str | None
+) -> list[str]:
+    """The ``jarvis serve`` options for the values that were given."""
+    given = {"--engine": engine, "--model": model, "--agent": agent}
+    return [part for name, value in given.items() if value for part in (name, value)]
+
+
+def _spawn_server(
+    options: list[str], env: dict[str, str], **popen_options: Any
+) -> subprocess.Popen:
+    """Run ``jarvis serve`` in the background, logging to the server log."""
+    # Fully detached from the launching terminal.
+    #
+    # ``start_new_session`` is POSIX-only: CPython's Windows ``_execute_child``
+    # names the parameter ``unused_start_new_session`` and ignores it. Relying
+    # on it there leaves the server sharing its parent's console, so closing
+    # that console, or logging off, delivers CTRL_CLOSE_EVENT and kills the
+    # daemon. CREATE_NO_WINDOW gives it its own hidden console, which its
+    # children inherit. DETACHED_PROCESS (no console at all) is not enough for a
+    # venv install: ``jarvis.exe``/``python.exe`` there are launcher stubs that
+    # spawn the real interpreter, and that child, finding no console to inherit,
+    # allocates a NEW visible one (a terminal window) that kills the server when
+    # closed. The new process group additionally stops a Ctrl-C in the parent
+    # reaching it.
+    if sys.platform == "win32":
+        popen_options["creationflags"] = (
+            subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+        )
+    else:
+        popen_options["start_new_session"] = True
+    command = [sys.executable, "-m", _LOG_RUNNER, str(_LOG_FILE), "serve", *options]
+    # The log runner reopens the file itself; this handle catches anything
+    # printed before it takes over, such as an import error.
+    with open(_LOG_FILE, "a") as log:
+        return subprocess.Popen(
+            command, stdout=log, stderr=log, env=env, **popen_options
+        )
+
+
+def start_successor(options: list[str], environment: Mapping[str, str]) -> None:
+    """Start the server that takes over once this one has stopped.
+
+    Called by the running server itself. *environment* is what it was started
+    with: keys it loaded since would hide newer ones. The registration passes to
+    the new server at once, so nothing else starts one in between.
+    """
+    import psutil
+
+    pid = os.getpid()
+    token = secrets.token_hex(16)
+    env = {
+        **environment,
+        _LAUNCH_TOKEN_ENV: token,
+        _PREDECESSOR_ENV: f"{pid}:{psutil.Process(pid).create_time()}",
+    }
+    with _state_lock():
+        state = _read_state()
+        if state.get("pid") != pid:
+            raise RuntimeError("Another server is registered.")
+        host, port = state["host"], state["port"]
+        # The page looks for Jarvis where it was, whatever config.toml says now.
+        address = ["--host", host, "--port", str(port)]
+        # The terminal this server may have been started in is not passed on.
+        successor = _spawn_server([*options, *address], env, stdin=subprocess.DEVNULL)
+        try:
+            _clear_state_unlocked(pid)
+            _write_pid_unlocked(
+                successor.pid, host, port, ready=False, launch_token=token
+            )
+        except Exception:
+            successor.kill()
+            _write_pid_unlocked(pid, host, port)
+            raise
+
+
+def wait_for_predecessor() -> None:
+    """Wait until the server that this one replaces has let go of its data."""
+    import psutil
+
+    pid, _, started = os.environ.pop(_PREDECESSOR_ENV, "").partition(":")
+    if not started:
+        return
+    try:
+        predecessor = psutil.Process(int(pid))
+        if abs(predecessor.create_time() - float(started)) > 1:
+            return  # It is gone, and its number belongs to another process.
+    except psutil.NoSuchProcess:
+        return
+    deadline = time.monotonic() + _PREDECESSOR_SECONDS
+    while process_alive(predecessor.pid):
+        if time.monotonic() > deadline:
+            print("The previous server did not stop, so it is ended now.", flush=True)
+            # Not its children, as terminate_process does: this is one of them.
+            predecessor.kill()
+            deadline = time.monotonic() + _PREDECESSOR_SECONDS
+        time.sleep(0.1)
+
+
+def other_server_starting() -> int | None:
+    """The PID of a server that is on its way up and is not this one."""
+    with _state_lock():
+        pid = _read_pid_unlocked()
+        state = _read_state()
+    token = os.environ.get(_LAUNCH_TOKEN_ENV)
+    if pid is None or state.get("pid") != pid or state.get("ready", True):
+        return None
+    return None if token and state.get("launch_token") == token else pid
+
+
 @click.group()
 def daemon() -> None:
     """Manage the Koi-Jarvis server daemon."""
@@ -400,40 +514,14 @@ def start(
     bind_host = host or config.server.host
     bind_port = port if port is not None else config.server.port
 
-    # Build command to run jarvis serve
-    cmd = [sys.executable, "-m", _LOG_RUNNER, str(_LOG_FILE), "serve"]
+    options: list[str] = []
     if host:
-        cmd.extend(["--host", host])
+        options.extend(["--host", host])
     if port is not None:
-        cmd.extend(["--port", str(port)])
-    if engine_key:
-        cmd.extend(["--engine", engine_key])
-    if model_name:
-        cmd.extend(["--model", model_name])
-    if agent_name:
-        cmd.extend(["--agent", agent_name])
+        options.extend(["--port", str(port)])
+    options.extend(serve_options(engine_key, model_name, agent_name))
 
-    # Start as background process, fully detached from the launching terminal.
-    #
-    # ``start_new_session`` is POSIX-only: CPython's Windows ``_execute_child``
-    # names the parameter ``unused_start_new_session`` and ignores it. Relying
-    # on it there leaves the server sharing its parent's console, so closing
-    # that console — or logging off — delivers CTRL_CLOSE_EVENT and kills the
-    # daemon. CREATE_NO_WINDOW gives it its own hidden console, which its
-    # children inherit. DETACHED_PROCESS (no console at all) is not enough for a
-    # venv install: ``jarvis.exe``/``python.exe`` there are launcher stubs that
-    # spawn the real interpreter, and that child, finding no console to inherit,
-    # allocates a NEW visible one (a terminal window) that kills the server when
-    # closed. The new process group additionally stops a Ctrl-C in the parent
-    # reaching it.
     DEFAULT_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    spawn_kwargs: dict = {}
-    if sys.platform == "win32":
-        spawn_kwargs["creationflags"] = (
-            subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
-        )
-    else:
-        spawn_kwargs["start_new_session"] = True
     launch_token = secrets.token_hex(16)
     proc = None
     registration_error = None
@@ -442,16 +530,9 @@ def start(
     with _state_lock():
         existing = _read_pid_unlocked()
         if existing is None:
-            # The log runner reopens the file itself; this handle catches
-            # anything printed before it takes over, such as an import error.
-            with open(_LOG_FILE, "a") as log_fh:
-                proc = subprocess.Popen(
-                    cmd,
-                    stdout=log_fh,
-                    stderr=log_fh,
-                    env={**os.environ, _LAUNCH_TOKEN_ENV: launch_token},
-                    **spawn_kwargs,
-                )
+            proc = _spawn_server(
+                options, {**os.environ, _LAUNCH_TOKEN_ENV: launch_token}
+            )
             try:
                 _write_pid_unlocked(
                     proc.pid,

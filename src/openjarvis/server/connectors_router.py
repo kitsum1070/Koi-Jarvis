@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import html
 import logging
+import re
+import sys
 import threading
 from functools import wraps
 from typing import TYPE_CHECKING, Any, Dict, Optional
@@ -28,6 +31,32 @@ logger = logging.getLogger(__name__)
 # Module-level cache of connector instances (keyed by connector_id).
 _instances: Dict[str, Any] = {}
 _SYNC_STOP_TIMEOUT_SECONDS = 5.0
+
+_SIGN_IN_ERROR = re.compile(
+    r"\b401\b|unauthorized|invalid_grant|IMAP login rejected"
+    r"|token refresh failed \(4\d\d\)"
+    r"|re-run (the connector OAuth flow|`jarvis connect)"
+    r"|invalid_auth|not_authed|token_revoked|token_expired|account_inactive",
+    re.IGNORECASE,
+)
+
+
+def _needs_sign_in(raw: Optional[str]) -> bool:
+    """Whether a sync error means the saved sign-in no longer works."""
+    return bool(raw and _SIGN_IN_ERROR.search(raw))
+
+
+def _translate_sync_error(raw: str) -> str:
+    """Map common backend exceptions to a short user-facing message."""
+    if _needs_sign_in(raw):
+        return "The saved sign-in no longer works. Reconnect to sign in again."
+    if "429" in raw or "Too Many Requests" in raw or "rate limited" in raw.lower():
+        return "Rate limited. Wait a minute and try again."
+    if "403" in raw or "Forbidden" in raw:
+        return "Permission denied. Check that the account allows access."
+    if "timeout" in raw.lower():
+        return "Connection timed out."
+    return raw
 
 
 def _knowledge_sources(connector_id: str, connector: Any = None) -> tuple[str, ...]:
@@ -164,6 +193,10 @@ def create_connectors_router():
             "display_name": getattr(instance, "display_name", connector_id),
             "auth_type": getattr(instance, "auth_type", "unknown"),
             "connected": instance.is_connected(),
+            "available": not getattr(instance, "retired", False)
+            and (
+                sys.platform == "darwin" or not getattr(instance, "macos_only", False)
+            ),
             "chunks": chunks,
         }
 
@@ -252,6 +285,9 @@ def create_connectors_router():
     _sync_state: Dict[str, Dict[str, Any]] = {}
     _sync_lock = threading.Lock()
     _sync_generations: Dict[str, int] = {}
+    # Outcome of the latest browser sign-in per connector. An expired token still
+    # counts as connected, so the dashboard watches this to see one finish.
+    _sign_ins: Dict[str, Dict[str, Any]] = {}
     # Connector lifecycle mutations are rare and touch shared credential,
     # instance, checkpoint, and source-ownership state. Serializing them
     # globally keeps connect/disconnect/manual-sync decisions atomic,
@@ -307,27 +343,14 @@ def create_connectors_router():
             _sync_state[connector_id] = state
             return True
 
-    def _translate_sync_error(raw: str) -> str:
-        """Map common backend exceptions to a short user-facing message."""
-        if "401" in raw or "Unauthorized" in raw:
-            return "Authentication failed — credentials may have expired."
-        if "429" in raw or "Too Many Requests" in raw or "rate limited" in raw.lower():
-            return "Rate limited — wait a minute and try again."
-        if "403" in raw or "Forbidden" in raw:
-            return "Permission denied — check API scopes."
-        if "timeout" in raw.lower():
-            return "Connection timed out."
-        return raw
-
     @_serialized_sync
     def _start_sync(connector_id: str, instance: Any) -> str:
         """Spawn a background sync; returns ``"started"`` or ``"already_syncing"``.
 
         Records baseline items in ``_sync_state`` so GET /{id}/sync polls
-        can compute "new this run" deltas, and translates exceptions into
-        the same compact error strings the POST /sync handler used to do
-        inline. Both POST /connect (auto-ingest) and POST /sync (manual)
-        route through here so they share guard, state, and error handling.
+        can compute "new this run" deltas. Both POST /connect (auto-ingest)
+        and POST /sync (manual) route through here so they share guard,
+        state, and error handling.
         """
         with _sync_lock:
             existing = _sync_threads.get(connector_id)
@@ -396,14 +419,16 @@ def create_connectors_router():
                         },
                     )
                     return
-                error_msg = _translate_sync_error(str(exc))
-                logger.error("Sync failed for %s: %s", connector_id, error_msg)
+                raw = str(exc)
+                logger.error(
+                    "Sync failed for %s: %s", connector_id, _translate_sync_error(raw)
+                )
                 _publish_sync_state(
                     connector_id,
                     start_generation,
                     {
                         "state": "error",
-                        "error": error_msg,
+                        "error": raw,
                         "baseline_items": baseline_items,
                     },
                 )
@@ -424,6 +449,37 @@ def create_connectors_router():
             _sync_threads[connector_id] = t
             t.start()
         return "started"
+
+    def _record_sign_in(connector_id: str, *, ok: bool) -> None:
+        attempts = _sign_ins.get(connector_id, {}).get("attempts", 0)
+        _sign_ins[connector_id] = {"attempts": attempts + 1, "ok": ok}
+
+    def _last_sync_error(connector_id: str) -> Optional[str]:
+        """Return the raw error of the connector's latest sync, if it failed."""
+        with _sync_lock:
+            state = _sync_state.get(connector_id)
+        if state is not None:
+            return state.get("error")
+        from openjarvis.connectors.pipeline import IngestionPipeline
+        from openjarvis.connectors.store import KnowledgeStore
+        from openjarvis.connectors.sync_engine import SyncEngine
+
+        with KnowledgeStore() as store:
+            with SyncEngine(pipeline=IngestionPipeline(store=store)) as engine:
+                checkpoint = engine.get_checkpoint(connector_id)
+        return (checkpoint or {}).get("error")
+
+    def _resume_signed_out(connector_ids: Any) -> None:
+        """Sync the connectors that stopped because their sign-in expired."""
+        for cid in connector_ids:
+            try:
+                if not _needs_sign_in(_last_sync_error(cid)):
+                    continue
+                instance = _get_or_create(cid)
+                if instance.is_connected():
+                    _start_sync(cid, instance)
+            except Exception:  # noqa: BLE001
+                logger.warning("Could not resume the %s sync", cid, exc_info=True)
 
     # ------------------------------------------------------------------
     # Endpoints
@@ -449,8 +505,17 @@ def create_connectors_router():
                 )
         return {"connectors": results}
 
+    def _redirect_uri(connector_id: str, provider: Any, request: Request) -> str:
+        """Where *provider* sends the browser after a sign-in on the dashboard."""
+        base = request.base_url
+        # Spotify refuses "localhost" and asks for the address itself.
+        if provider.name == "spotify" and base.hostname == "localhost":
+            base = base.replace(hostname="127.0.0.1")
+        base_url = str(base).rstrip("/")
+        return f"{base_url}/v1/connectors/{connector_id}/oauth/callback"
+
     @router.get("/{connector_id}")
-    async def connector_detail(connector_id: str):
+    async def connector_detail(connector_id: str, request: Request):
         """Return detail for a single connector."""
         _ensure_connectors_registered()
         if not ConnectorRegistry.contains(connector_id):
@@ -489,7 +554,10 @@ def create_connectors_router():
                 oauth_setup = {
                     "provider": provider.name,
                     "setup_url": provider.setup_url,
-                    "setup_hint": provider.setup_hint,
+                    "setup_hint": provider.web_setup_hint.format(
+                        redirect_uri=_redirect_uri(connector_id, provider, request)
+                    )
+                    or provider.setup_hint,
                     "has_credentials": has_creds,
                 }
         except Exception:
@@ -503,6 +571,7 @@ def create_connectors_router():
             "auth_url": auth_url,
             "mcp_tools": mcp_tools,
             "oauth_setup": oauth_setup,
+            "sign_in": _sign_ins.get(connector_id, {"attempts": 0, "ok": False}),
         }
 
     @router.post("/{connector_id}/connect")
@@ -770,9 +839,7 @@ def create_connectors_router():
             )
 
         client_id, _ = creds
-        # Build callback URL pointing to our own server
-        base_url = str(request.base_url).rstrip("/")
-        callback_url = f"{base_url}/v1/connectors/{connector_id}/oauth/callback"
+        callback_url = _redirect_uri(connector_id, provider, request)
 
         params = {
             "client_id": client_id,
@@ -812,12 +879,13 @@ def create_connectors_router():
         _reject_pending_disconnect(connector_id)
 
         if error:
+            _record_sign_in(connector_id, ok=False)
             _style = "font-family:system-ui;text-align:center;padding:60px"
             return HTMLResponse(
                 content=(
                     f"<html><body style='{_style}'>"
                     f"<h2 style='color:#ef4444'>Authorization Failed</h2>"
-                    f"<p>{error}</p>"
+                    f"<p>{html.escape(error)}</p>"
                     "<script>setTimeout(()=>window.close(),3000)</script>"
                     "</body></html>"
                 ),
@@ -836,8 +904,7 @@ def create_connectors_router():
             raise HTTPException(400, "No client credentials configured")
 
         client_id, client_secret = creds
-        base_url = str(request.base_url).rstrip("/")
-        redirect_uri = f"{base_url}/v1/connectors/{connector_id}/oauth/callback"
+        redirect_uri = _redirect_uri(connector_id, provider, request)
 
         try:
             tokens = _exchange_token(
@@ -845,12 +912,13 @@ def create_connectors_router():
             )
             access_token = require_access_token(tokens)
         except Exception as exc:
+            _record_sign_in(connector_id, ok=False)
             _style = "font-family:system-ui;text-align:center;padding:60px"
             return HTMLResponse(
                 content=(
                     f"<html><body style='{_style}'>"
                     f"<h2 style='color:#ef4444'>Token Exchange Failed</h2>"
-                    f"<p>{exc}</p>"
+                    f"<p>{html.escape(str(exc))}</p>"
                     "</body></html>"
                 ),
                 status_code=500,
@@ -870,6 +938,8 @@ def create_connectors_router():
 
         # Clear cached instance so it picks up new credentials
         _instances.pop(connector_id, None)
+        _record_sign_in(connector_id, ok=True)
+        _resume_signed_out(cid for cid in provider.connector_ids if cid != connector_id)
 
         _style = "font-family:system-ui;text-align:center;padding:60px"
         return HTMLResponse(
@@ -989,10 +1059,12 @@ def create_connectors_router():
         else:
             effective_state = status.state
 
-        # Use the bg error if the connector doesn't have one
-        effective_error = (
-            status.error or bg.get("error") or (checkpoint or {}).get("error")
-        )
+        # An error from an earlier run says nothing about the one in progress.
+        raw_error: Optional[str] = None
+        if not is_bg_running:
+            raw_error = (
+                status.error or bg.get("error") or (checkpoint or {}).get("error")
+            )
 
         # Items processed during the *current* (or just-finished) run = total
         # minus the baseline captured when this sync was kicked off. This
@@ -1011,7 +1083,8 @@ def create_connectors_router():
             "new_items_synced": new_items_synced,
             "last_sync": last_sync_str,
             "oldest_item_date": oldest_item_date,
-            "error": effective_error,
+            "error": _translate_sync_error(raw_error) if raw_error else None,
+            "needs_sign_in": _needs_sign_in(raw_error),
         }
 
     return router

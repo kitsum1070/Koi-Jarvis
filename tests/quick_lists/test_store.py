@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import sqlite3
 import threading
-from datetime import timezone
+from contextlib import closing
+from datetime import date, timezone
 from pathlib import Path
 
 import pytest
@@ -161,3 +163,141 @@ def test_move_persists_kind_and_list(repo: Repository, clock) -> None:
 def test_move_unknown_entry(repo: Repository) -> None:
     with pytest.raises(EntryNotFound):
         repo.move(5, Kind.TASK)
+
+
+# The table as it was before due dates, at version 1.
+OLD_SCHEMA = """
+    CREATE TABLE entries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL CHECK (kind IN ('task', 'item')),
+        title TEXT NOT NULL,
+        list_name TEXT,
+        state TEXT NOT NULL CHECK (state IN ('active', 'completed')),
+        created_at TEXT NOT NULL,
+        completed_at TEXT
+    );
+    CREATE INDEX entries_state_kind_list ON entries (state, kind, list_name);
+    PRAGMA user_version = 1;
+"""
+OLD_ROWS = [
+    (1, "task", "Book the dentist", None, "active", "2026-01-05T09:00:00+00:00", None),
+    (
+        4,
+        "item",
+        "a table for 24 December",
+        "restaurants",
+        "active",
+        "2026-01-06T09:00:00+00:00",
+        None,
+    ),
+    (
+        7,
+        "item",
+        "oat milk by friday",
+        "shopping",
+        "completed",
+        "2026-01-07T09:00:00+00:00",
+        "2026-01-08T09:00:00+00:00",
+    ),
+]
+
+
+@pytest.fixture
+def old_db(db_path: Path) -> Path:
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.executescript(OLD_SCHEMA)
+        conn.executemany("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?)", OLD_ROWS)
+    return db_path
+
+
+def _rows(path: Path) -> list:
+    with closing(sqlite3.connect(path)) as conn:
+        return conn.execute(
+            "SELECT id, kind, title, list_name, state, created_at, completed_at"
+            " FROM entries ORDER BY id"
+        ).fetchall()
+
+
+class TestUpgradeToDueDates:
+    def test_old_entries_are_kept_without_a_date(self, old_db: Path, clock) -> None:
+        with Repository.open(old_db, clock) as repo:
+            assert {e.due_on for e in repo.list_entries(state=None)} == {None}
+            dated = repo.set_due(1, date(2026, 3, 4))
+            assert repo.get(1) == dated
+            # Numbers carry on where they were.
+            assert repo.add(Kind.TASK, "new").id == 8
+        assert _rows(old_db)[:3] == OLD_ROWS
+
+    def test_an_older_program_can_still_use_the_database(
+        self, old_db: Path, clock
+    ) -> None:
+        with Repository.open(old_db, clock) as repo:
+            repo.set_due(1, date(2026, 3, 4))
+        # The statements of the version before due dates.
+        with closing(sqlite3.connect(old_db)) as conn, conn:
+            assert conn.execute("PRAGMA user_version").fetchone()[0] >= 1
+            conn.execute(
+                "INSERT INTO entries (kind, title, list_name, state, created_at)"
+                " VALUES ('task', 'from the old one', NULL, 'active', ?)",
+                (clock.now().isoformat(),),
+            )
+            conn.execute(
+                "UPDATE entries SET kind = ?, title = ?, list_name = ?, state = ?,"
+                " completed_at = ? WHERE id = ?",
+                ("task", "Book the optician", None, "active", None, 1),
+            )
+        with Repository.open(old_db, clock) as repo:
+            assert repo.get(1).title == "Book the optician"
+            assert repo.get(1).due_on == date(2026, 3, 4)
+            assert repo.get(8).due_on is None
+
+    def test_a_failed_upgrade_changes_nothing(
+        self, old_db: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from openjarvis.quick_lists import schema
+
+        broken = (*MIGRATIONS, ("CREATE TABLE extra (id)", "not a statement"))
+        monkeypatch.setattr(schema, "MIGRATIONS", broken)
+        with closing(sqlite3.connect(old_db, isolation_level=None)) as conn:
+            with pytest.raises(sqlite3.OperationalError):
+                schema.apply_migrations(conn)
+            assert not conn.in_transaction
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+            columns = [r[1] for r in conn.execute("PRAGMA table_info(entries)")]
+            assert "due_on" not in columns
+        assert _rows(old_db) == OLD_ROWS
+
+    def test_programs_opening_it_together_upgrade_it_once(self, old_db: Path) -> None:
+        start = threading.Barrier(6)
+        errors: list = []
+
+        def _open() -> None:
+            start.wait()
+            try:
+                Repository.open(old_db).close()
+            except Exception as exc:  # pragma: no cover - failure path
+                errors.append(exc)
+
+        threads = [threading.Thread(target=_open) for _ in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert errors == []
+        assert _rows(old_db) == OLD_ROWS
+
+
+def test_due_date_round_trips_and_can_be_removed(repo: Repository) -> None:
+    entry = repo.add(Kind.TASK, "essay", due_on=date(2027, 1, 14))
+    assert repo.get(entry.id) == entry
+    assert repo.complete(entry.id).due_on == date(2027, 1, 14)
+    assert repo.reopen(entry.id) == entry
+    assert repo.set_due(entry.id, None, "long essay").title == "long essay"
+    assert repo.get(entry.id).due_on is None
+
+
+def test_set_due_with_a_bad_title_changes_nothing(repo: Repository) -> None:
+    entry = repo.add(Kind.TASK, "essay")
+    with pytest.raises(ValidationError):
+        repo.set_due(entry.id, date(2027, 1, 14), "x" * 301)
+    assert repo.get(entry.id) == entry

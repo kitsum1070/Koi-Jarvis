@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import re
 from datetime import date, datetime, time, timedelta
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 from urllib.parse import quote
 
 import httpx
@@ -216,6 +216,75 @@ def _all_pages(
     return items, True
 
 
+class CalendarRead(NamedTuple):
+    """What was read from every shown calendar for some days."""
+
+    rows: List[Any]
+    # Calendars that could not be read, and why.
+    missing: List[str]
+    reasons: List[str]
+    # Whether a calendar had more events than were read.
+    capped: bool
+    # Whether there are calendars and not one of them could be read.
+    failed: bool
+
+
+def connected_path(credentials_path: str = "") -> str:
+    """The Google sign-in to read calendars with, or "" when there is none."""
+    from openjarvis.connectors.gcalendar import GCalendarConnector
+    from openjarvis.connectors.oauth import load_tokens
+
+    path = credentials_path or GCalendarConnector()._credentials_path
+    tokens = load_tokens(path) or {}
+    return path if tokens.get("access_token") or tokens.get("token") else ""
+
+
+def read_calendars(
+    path: str,
+    first: date,
+    last: date,
+    row: Callable[[Dict[str, Any], str], Any],
+    query: str = "",
+) -> CalendarRead:
+    """``row(event, calendar name)`` for each event from *first* to *last*.
+
+    One unreadable calendar (a removed feed, a server error) does not hide the
+    events of the others. An expired sign-in raises ``GoogleAuthError``, and a
+    list of calendars that cannot be fetched raises ``httpx.HTTPError``.
+    """
+    time_min, time_max = _rfc3339(first), _rfc3339(last, end=True)
+    rows: List[Any] = []
+    missing: List[str] = []
+    reasons: List[str] = []
+    capped = False
+    calendars = [
+        cal
+        for cal in _all_pages(_api_calendars, path)[0]
+        if cal.get("id") and cal.get("selected") is not False
+    ]
+    for cal in calendars:
+        # Long names (a university timetable feed) only cost the small model
+        # context; short ones ("Holidays") help.
+        name = "" if cal.get("primary") else cal.get("summary", "")
+        if len(name) > _MAX_CALENDAR_NAME:
+            name = ""
+        try:
+            events, cut = _all_pages(
+                _api_events, path, cal["id"], time_min, time_max, query
+            )
+            found = [row(e, name) for e in events if e.get("status") != "cancelled"]
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("Google Calendar %r could not be read: %s", cal["id"], exc)
+            label = "Main" if cal.get("primary") else cal.get("summary")
+            missing.append((label or "Unnamed")[:_MAX_CALENDAR_NAME])
+            reasons.append(_error_reason(exc))
+            continue
+        rows.extend(found)
+        capped = capped or cut
+    failed = bool(calendars) and len(missing) == len(calendars)
+    return CalendarRead(rows, missing, reasons, capped, failed)
+
+
 def _error_reason(exc: Exception) -> str:
     if isinstance(exc, httpx.HTTPStatusError):
         return f"HTTP {exc.response.status_code}"
@@ -239,6 +308,16 @@ def _event_start(event: Dict[str, Any]) -> Tuple[datetime, bool]:
         moment = datetime.fromisoformat(start["dateTime"].replace("Z", "+00:00"))
         return moment.astimezone().replace(tzinfo=None), False
     return datetime.fromisoformat(start.get("date", "1970-01-01")), True
+
+
+def event_span(event: Dict[str, Any]) -> Tuple[datetime, datetime, bool]:
+    """(start, end, all day) in local time. An all-day end is the next midnight."""
+    start, all_day = _event_start(event)
+    raw = event.get("end", {}).get("date" if all_day else "dateTime")
+    if not raw:
+        return start, start + timedelta(days=1) if all_day else start, all_day
+    end = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    return start, end if all_day else end.astimezone().replace(tzinfo=None), all_day
 
 
 def _day_label(day: date, today: date) -> str:
@@ -329,13 +408,6 @@ class GoogleCalendarEventsTool(BaseTool):
             required_capabilities=["network:fetch"],
         )
 
-    def _path(self) -> str:
-        if self._credentials_path:
-            return self._credentials_path
-        from openjarvis.connectors.gcalendar import GCalendarConnector
-
-        return GCalendarConnector()._credentials_path
-
     def _result(self, text: str, ok: bool = True, **meta: Any) -> ToolResult:
         return ToolResult(
             tool_name=self.tool_id, content=text, success=ok, metadata=meta
@@ -343,7 +415,6 @@ class GoogleCalendarEventsTool(BaseTool):
 
     def execute(self, **params: Any) -> ToolResult:
         from openjarvis.connectors.google_auth import GoogleAuthError
-        from openjarvis.connectors.oauth import load_tokens
 
         when = str(params.get("when") or "").strip()
         query = str(params.get("query") or "").strip()
@@ -360,61 +431,27 @@ class GoogleCalendarEventsTool(BaseTool):
                 f"Could not read the day '{when}'. {_WHEN_HELP}", ok=False
             )
 
-        path = self._path()
-        tokens = load_tokens(path) or {}
-        if not (tokens.get("access_token") or tokens.get("token")):
+        path = connected_path(self._credentials_path)
+        if not path:
             return self._result(
                 "Google Calendar is not connected. The user can connect it in "
                 "the Jarvis web app under Data Sources, Google Calendar.",
                 ok=False,
             )
 
-        time_min, time_max = _rfc3339(first), _rfc3339(last, end=True)
-        found: List[Tuple[datetime, str]] = []
-        missing: List[str] = []
-        reasons: List[str] = []
-        capped = False
+        def row(event: Dict[str, Any], name: str) -> Tuple[datetime, str]:
+            return _event_start(event)[0], format_event(event, name, today)
+
         try:
-            calendars = [
-                cal
-                for cal in _all_pages(_api_calendars, path)[0]
-                if cal.get("id") and cal.get("selected") is not False
-            ]
-            for cal in calendars:
-                # Long names (a university timetable feed) only cost the
-                # small model context; short ones ("Holidays") help.
-                name = "" if cal.get("primary") else cal.get("summary", "")
-                if len(name) > _MAX_CALENDAR_NAME:
-                    name = ""
-                # One unreadable calendar (a removed feed, a server error)
-                # must not hide the events of the others. An expired
-                # sign-in (GoogleAuthError) still fails the whole answer.
-                try:
-                    events, cut = _all_pages(
-                        _api_events, path, cal["id"], time_min, time_max, query
-                    )
-                    rows = [
-                        (_event_start(event)[0], format_event(event, name, today))
-                        for event in events
-                        if event.get("status") != "cancelled"
-                    ]
-                except (httpx.HTTPError, ValueError) as exc:
-                    logger.warning(
-                        "Google Calendar %r could not be read: %s", cal["id"], exc
-                    )
-                    label = "Main" if cal.get("primary") else cal.get("summary")
-                    missing.append((label or "Unnamed")[:_MAX_CALENDAR_NAME])
-                    reasons.append(_error_reason(exc))
-                    continue
-                found.extend(rows)
-                capped = capped or cut
+            read = read_calendars(path, first, last, row, query)
         except (GoogleAuthError, httpx.HTTPError) as exc:
             return self._result(
                 f"Google Calendar could not be read ({exc}). The user may need "
                 "to reconnect Google Calendar in the Jarvis web app.",
                 ok=False,
             )
-        if calendars and len(missing) == len(calendars):
+        found, missing, reasons, capped, failed = read
+        if failed:
             return self._result(
                 "Google Calendar could not be read "
                 f"({', '.join(dict.fromkeys(reasons))}). The user may need "
@@ -455,4 +492,13 @@ class GoogleCalendarEventsTool(BaseTool):
         return self._result(text, count=len(found), missing=missing)
 
 
-__all__ = ["GoogleCalendarEventsTool", "WhenParseError", "format_event", "parse_when"]
+__all__ = [
+    "CalendarRead",
+    "GoogleCalendarEventsTool",
+    "WhenParseError",
+    "connected_path",
+    "event_span",
+    "format_event",
+    "parse_when",
+    "read_calendars",
+]

@@ -13,12 +13,25 @@ from pydantic import BaseModel, Field
 # ---------------------------------------------------------------------------
 
 
+class ChatDocument(BaseModel):
+    """A file attached in chat, as ``POST /v1/chat/documents`` returned it."""
+
+    name: str
+    text: str
+
+
 class ChatMessage(BaseModel):
     role: str
     content: str = ""
     name: Optional[str] = None
     tool_calls: Optional[List[Dict[str, Any]]] = None
     tool_call_id: Optional[str] = None
+    # OpenJarvis extension: base64 pictures sent with a user message, checked
+    # in server/pictures.py.
+    images: Optional[List[str]] = None
+    # OpenJarvis extension: files sent with a user message, checked in
+    # server/documents.py.
+    documents: Optional[List[ChatDocument]] = None
 
 
 class ChatCompletionRequest(BaseModel):
@@ -31,6 +44,16 @@ class ChatCompletionRequest(BaseModel):
     # OpenJarvis extension: false skips the memory context the server would
     # otherwise retrieve and add to the system prompt for this request.
     memory_context: bool = True
+    # OpenJarvis extension: with stream, show the agent's reply as it is written
+    # in ``reply_text`` events. ``reply_withdrawn`` takes that text back, and the
+    # usual content chunk with the finished reply replaces it.
+    preview: bool = False
+    # OpenJarvis extension: the dashboard chat this request is from. It is noted
+    # with the request's trace, so that deleting the chat removes the trace.
+    chat_id: Optional[str] = Field(default=None, max_length=200)
+    # OpenJarvis extension: Koi sends true. It is noted with the request's trace,
+    # which is deleted after 30 days, because Koi has no chats to delete.
+    from_koi: bool = False
 
 
 # ---------------------------------------------------------------------------

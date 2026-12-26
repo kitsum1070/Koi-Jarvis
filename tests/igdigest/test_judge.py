@@ -277,3 +277,30 @@ def test_feedback_row_shows_user_corrections():
         "judged_verdict": "Silver",
     }
     assert '"judged_verdict": "Silver"' in _learn_prompt("profile", [reel])
+
+
+def test_a_move_to_the_users_own_topic_is_not_a_correction():
+    from openjarvis.igdigest.judge import _feedback_row, teaches
+
+    moved = {
+        "rating": None,
+        "verdict": "Gold",
+        "category": "Gym",
+        "ai_verdict": "Gold",
+        "ai_category": "Life hacks",
+        "title": "T",
+    }
+    # The judge cannot choose "Gym", so there is nothing here for it to learn.
+    assert teaches(moved) is False
+    liked = {**moved, "rating": "up"}
+    assert teaches(liked) is True
+    assert _feedback_row(liked) == {
+        "rating": "up",
+        "verdict": "Gold",
+        "category": "Life hacks",
+        "title": "T",
+    }
+    built_in = {**moved, "category": "Study"}
+    assert teaches(built_in) is True
+    assert _feedback_row(built_in)["judged_category"] == "Life hacks"
+    assert teaches({**moved, "ai_verdict": "Silver"}) is True

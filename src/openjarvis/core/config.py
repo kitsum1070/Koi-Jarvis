@@ -1762,6 +1762,11 @@ class DigestConfig:
 
     enabled: bool = False
     schedule: str = "0 6 * * *"
+    # The morning summary: today's events, what is due and the weather, on the
+    # dashboard and once a day in Koi. It needs no model and is separate from
+    # the spoken digest that ``enabled`` schedules.
+    summary: bool = False
+    summary_in_koi: bool = True
     timezone: str = "America/Los_Angeles"
     persona: str = "jarvis"
     sections: List[str] = field(

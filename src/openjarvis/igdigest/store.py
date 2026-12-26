@@ -73,9 +73,49 @@ _ADDED_COLUMNS = (
     ("ai_verdict", "TEXT"),
     ("ai_category", "TEXT"),
     ("relabelled_at", "TEXT"),
+    # Set while a reel is starred, so "Starred" can be listed by when.
+    ("starred_at", "TEXT"),
 )
 
+# Topics the user sees. Stored in ``meta`` once they change them; until then
+# the built-in categories are the topics.
+TOPICS_KEY = "topics"
+REMOVED_TOPICS_KEY = "topics_removed"
+PREFS_KEY = "page_prefs"
+FALLBACK_TOPIC = "Other"
+MAX_TOPICS = 40
+MAX_TOPIC_NAME = 24
+MAX_PREFS_BYTES = 16_384
+
 _VERDICT_ORDER = "CASE verdict WHEN 'Gold' THEN 0 WHEN 'Silver' THEN 1 ELSE 2 END"
+
+
+def _clean_topics(items: Any) -> List[Dict[str, str]]:
+    """Validate a topic list: unique keys and names, short names, "Other" kept."""
+    if not isinstance(items, list) or not items:
+        raise ValueError("topics must be a list")
+    if len(items) > MAX_TOPICS:
+        raise ValueError(f"at most {MAX_TOPICS} topics")
+    out: List[Dict[str, str]] = []
+    keys: set[str] = set()
+    names: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("each topic must be an object")
+        name = " ".join(str(item.get("name") or "").split())
+        key = str(item.get("key") or name).strip()
+        if key == FALLBACK_TOPIC:
+            name = FALLBACK_TOPIC
+        if not name or len(name) > MAX_TOPIC_NAME or len(key) > 64:
+            raise ValueError(f"a topic name must have 1 to {MAX_TOPIC_NAME} characters")
+        if key.lower() in keys or name.lower() in names:
+            raise ValueError(f"two topics are called {name}")
+        keys.add(key.lower())
+        names.add(name.lower())
+        out.append({"key": key, "name": name})
+    if FALLBACK_TOPIC.lower() not in keys:
+        out.append({"key": FALLBACK_TOPIC, "name": FALLBACK_TOPIC})
+    return out
 
 
 def now_iso() -> str:
@@ -107,7 +147,7 @@ class CollectionStore:
         self._path = Path(db_path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._undo_days = max(0, int(undo_days))
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(self._path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         with self._lock:
@@ -305,6 +345,7 @@ class CollectionStore:
         d["recipe"] = json.loads(d["recipe"]) if d.get("recipe") else None
         d["watch_full"] = bool(d.get("watch_full"))
         d["watched"] = bool(d.get("watched_at"))
+        d["starred"] = bool(d.get("starred_at"))
         return d
 
     def get(self, rid: str) -> Optional[Dict[str, Any]]:
@@ -463,6 +504,215 @@ class CollectionStore:
             [rating, now, rating, now],
         )
 
+    def star(self, rid: str, starred: bool = True) -> Optional[Dict[str, Any]]:
+        """Star or unstar a reel. A reel that is already starred keeps its date."""
+        if starred:
+            return self._update(
+                rid,
+                "UPDATE reels SET starred_at = COALESCE(starred_at, ?) WHERE id = ?",
+                [now_iso()],
+            )
+        return self._update(rid, "UPDATE reels SET starred_at = NULL WHERE id = ?", [])
+
+    # -- topics and page settings --------------------------------------------
+
+    def topics(self) -> List[Dict[str, str]]:
+        """The user's topics in their order, as ``{"key", "name"}``.
+
+        ``key`` is what a reel's ``category`` holds and never changes, so
+        renaming, reordering or removing a topic touches no reel. A reel whose
+        category is not a key here is shown under "Other".
+        """
+        raw = self.get_meta(TOPICS_KEY)
+        if raw:
+            try:
+                return _clean_topics(json.loads(raw))
+            except (ValueError, TypeError):
+                pass
+        return [{"key": c, "name": c} for c in CATEGORIES]
+
+    def set_topics(self, items: Any) -> List[Dict[str, str]]:
+        """Replace the topic list. Raises ``ValueError`` when it is not valid.
+
+        The page changes topics one step at a time with the methods below, so
+        that two open windows cannot overwrite each other's list.
+        """
+        topics = _clean_topics(items)
+        self.set_meta(TOPICS_KEY, json.dumps(topics, ensure_ascii=False))
+        return topics
+
+    def removed_topics(self) -> List[Dict[str, Any]]:
+        """Topics the user removed, newest first. Their reels still carry the key."""
+        try:
+            value = json.loads(self.get_meta(REMOVED_TOPICS_KEY) or "[]")
+        except ValueError:
+            return []
+        if not isinstance(value, list):
+            return []
+        live = {t["key"] for t in self.topics()}
+        return [
+            {"key": t["key"], "name": t["name"], "index": int(t.get("index", 0))}
+            for t in value
+            if isinstance(t, dict)
+            and isinstance(t.get("key"), str)
+            and isinstance(t.get("name"), str)
+            and t["key"] not in live
+        ]
+
+    def _save_removed(self, removed: List[Dict[str, Any]]) -> None:
+        text = json.dumps(removed[:MAX_TOPICS], ensure_ascii=False)
+        self.set_meta(REMOVED_TOPICS_KEY, text)
+
+    def topic_state(self) -> Dict[str, Any]:
+        removed = [{"key": t["key"], "name": t["name"]} for t in self.removed_topics()]
+        return {"topics": self.topics(), "removed": removed}
+
+    def _name_free(self, name: str, *, except_key: str = "") -> None:
+        """Raise when another topic shows, or was first called, this name."""
+        wanted = name.lower()
+        for t in self.topics():
+            if t["key"] == except_key:
+                continue
+            if t["name"].lower() == wanted:
+                raise ValueError(f"There is already a topic called {t['name']}.")
+            if t["key"].lower() == wanted:
+                raise ValueError(
+                    f"{t['key']} is the first name of the topic now called "
+                    f"{t['name']}. Choose another name."
+                )
+
+    @staticmethod
+    def _topic_name(name: Any) -> str:
+        text = " ".join(str(name or "").split())
+        if not text or len(text) > MAX_TOPIC_NAME:
+            raise ValueError(f"A topic name needs 1 to {MAX_TOPIC_NAME} characters.")
+        return text
+
+    def add_topic(self, name: Any) -> Dict[str, Any]:
+        """Add a topic before "Other".
+
+        A removed topic that had this name, or was first called it, comes back
+        instead, so its reels are under it again.
+        """
+        name = self._topic_name(name)
+        with self._lock:
+            wanted = name.lower()
+            for t in self.removed_topics():
+                if wanted in (t["name"].lower(), t["key"].lower()):
+                    return self.restore_topic(t["key"], name=name)
+            self._name_free(name)
+            topics = self.topics()
+            if len(topics) >= MAX_TOPICS:
+                raise ValueError(f"There can be at most {MAX_TOPICS} topics.")
+            at = next(
+                (i for i, t in enumerate(topics) if t["key"] == FALLBACK_TOPIC),
+                len(topics),
+            )
+            topics.insert(at, {"key": name, "name": name})
+            self.set_topics(topics)
+            return self.topic_state()
+
+    def rename_topic(self, key: str, name: Any) -> Dict[str, Any]:
+        """Change what a topic is called. Its key, and so its reels, stay."""
+        name = self._topic_name(name)
+        with self._lock:
+            topics = self.topics()
+            topic = next((t for t in topics if t["key"] == key), None)
+            if topic is None:
+                raise LookupError("That topic is no longer there.")
+            if key == FALLBACK_TOPIC:
+                raise ValueError(f"{FALLBACK_TOPIC} cannot be renamed.")
+            self._name_free(name, except_key=key)
+            topic["name"] = name
+            self.set_topics(topics)
+            return self.topic_state()
+
+    def order_topics(self, keys: Any) -> Dict[str, Any]:
+        """Put the topics in the order of *keys*.
+
+        A topic the list leaves out (one added in another window) keeps its
+        place after the listed ones, so an order can never drop a topic.
+        """
+        if not isinstance(keys, list):
+            raise ValueError("keys must be a list")
+        with self._lock:
+            topics = self.topics()
+            rank = {k: i for i, k in enumerate(dict.fromkeys(map(str, keys)))}
+            topics.sort(key=lambda t: rank.get(t["key"], len(rank)))
+            self.set_topics(topics)
+            return self.topic_state()
+
+    def remove_topic(self, key: str) -> Dict[str, Any]:
+        """Take a topic off the list. No reel changes; they show under "Other"."""
+        with self._lock:
+            topics = self.topics()
+            at = next((i for i, t in enumerate(topics) if t["key"] == key), -1)
+            if at < 0:
+                return self.topic_state()
+            if key == FALLBACK_TOPIC:
+                raise ValueError(f"{FALLBACK_TOPIC} cannot be removed.")
+            removed = self.removed_topics()
+            gone = topics.pop(at)
+            self.set_topics(topics)
+            self._save_removed([{**gone, "index": at}, *removed])
+            return self.topic_state()
+
+    def restore_topic(self, key: str, *, name: str = "") -> Dict[str, Any]:
+        """Bring a removed topic back to where it was, with the reels it had."""
+        with self._lock:
+            removed = self.removed_topics()
+            gone = next((t for t in removed if t["key"] == key), None)
+            if gone is None:
+                if any(t["key"] == key for t in self.topics()):
+                    return self.topic_state()
+                raise LookupError("That topic can no longer be brought back.")
+            name = name or gone["name"]
+            self._name_free(name)
+            topics = self.topics()
+            if len(topics) >= MAX_TOPICS:
+                raise ValueError(f"There can be at most {MAX_TOPICS} topics.")
+            at = max(0, min(int(gone["index"]), len(topics)))
+            topics.insert(at, {"key": key, "name": name})
+            self.set_topics(topics)
+            self._save_removed([t for t in removed if t["key"] != key])
+            return self.topic_state()
+
+    def prefs(self) -> Dict[str, Any]:
+        """How the user has set the IG Digest page up (look, layout, order)."""
+        raw = self.get_meta(PREFS_KEY)
+        try:
+            value = json.loads(raw) if raw else {}
+        except ValueError:
+            value = {}
+        return value if isinstance(value, dict) else {}
+
+    def set_prefs(self, prefs: Any) -> Dict[str, Any]:
+        if not isinstance(prefs, dict):
+            raise ValueError("prefs must be an object")
+        text = json.dumps(prefs, ensure_ascii=False)
+        if len(text.encode("utf-8")) > MAX_PREFS_BYTES:
+            raise ValueError("prefs are too large")
+        self.set_meta(PREFS_KEY, text)
+        return prefs
+
+    def change_prefs(self, change: Any) -> Dict[str, Any]:
+        """Set the given settings and leave the others as they are.
+
+        A setting that is itself a group, such as the look, is changed value
+        by value. Two open windows then only overwrite each other where they
+        changed the same value.
+        """
+        if not isinstance(change, dict):
+            raise ValueError("prefs must be an object")
+        with self._lock:
+            prefs = self.prefs()
+            for key, value in change.items():
+                held = prefs.get(key)
+                if isinstance(value, dict) and isinstance(held, dict):
+                    value = {**held, **value}
+                prefs[key] = value
+            return self.set_prefs(prefs)
+
     def relabel(
         self,
         rid: str,
@@ -485,9 +735,16 @@ class CollectionStore:
                 raise ValueError(f"verdict must be one of {', '.join(KEPT_VERDICTS)}")
         new_category = reel["category"]
         if category is not None:
-            match = [c for c in CATEGORIES if c.lower() == category.strip().lower()]
+            wanted = category.strip().lower()
+            keys = [*CATEGORIES, *(t["key"] for t in self.topics())]
+            match = [c for c in keys if c.lower() == wanted]
             if not match:
-                raise ValueError(f"category must be one of {', '.join(CATEGORIES)}")
+                names = {t["name"].lower(): t["key"] for t in self.topics()}
+                if wanted not in names:
+                    raise ValueError(
+                        f"category must be one of {', '.join(dict.fromkeys(keys))}"
+                    )
+                match = [names[wanted]]
             new_category = match[0]
         if (new_verdict, new_category) == (reel["verdict"], reel["category"]):
             return reel

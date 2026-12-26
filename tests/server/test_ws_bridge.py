@@ -65,6 +65,39 @@ class TestWSBridge:
             data = ws.receive_json()
             assert data["data"]["agent_id"] == "agent-A"
 
+    def test_a_reminder_waits_for_a_client_that_shows_it(self, app, event_bus):
+        client = TestClient(app)
+        event_bus.publish(EventType.REMINDER_DUE, {"text": "one"})
+        with client.websocket_connect("/v1/agents/events") as other:
+            event_bus.publish(EventType.REMINDER_DUE, {"text": "two"})
+            assert other.receive_json()["data"]["text"] == "two"
+        with client.websocket_connect("/v1/agents/events?reminders=1") as ws:
+            event_bus.publish(EventType.REMINDER_DUE, {"text": "three"})
+            got = [ws.receive_json()["data"]["text"] for _ in range(3)]
+            assert got == ["one", "two", "three"]
+        with client.websocket_connect("/v1/agents/events?reminders=1") as ws:
+            event_bus.publish(EventType.REMINDER_DUE, {"text": "four"})
+            assert ws.receive_json()["data"]["text"] == "four"
+
+    def test_one_snoozed_before_the_buddy_connects_is_not_shown(self, app, event_bus):
+        for origin in (1, 2):
+            event_bus.publish(EventType.REMINDER_DUE, {"text": "x", "origin": origin})
+        event_bus.publish(EventType.REMINDER_SNOOZED, {"origin": 1})
+        client = TestClient(app)
+        with client.websocket_connect("/v1/agents/events?reminders=1") as ws:
+            assert ws.receive_json()["data"]["origin"] == 2
+            event_bus.publish(EventType.REMINDER_SNOOZED, {"origin": 2})
+            assert ws.receive_json()["type"] == "reminder_snoozed"
+
+    def test_an_old_reminder_is_not_shown_late(self, app, event_bus, monkeypatch):
+        from openjarvis.server import ws_bridge
+
+        event_bus.publish(EventType.REMINDER_DUE, {"text": "old"})
+        monkeypatch.setattr(ws_bridge, "_REMINDER_WAIT_SECONDS", -1)
+        with TestClient(app).websocket_connect("/v1/agents/events?reminders=1") as ws:
+            event_bus.publish(EventType.REMINDER_DUE, {"text": "new"})
+            assert ws.receive_json()["data"]["text"] == "new"
+
     def test_client_disconnect_stops_handler(self, event_bus):
         async def exercise():
             from openjarvis.server.ws_bridge import create_ws_router

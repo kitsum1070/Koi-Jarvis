@@ -209,6 +209,79 @@ class TestAgentManagerRoutes:
         templates = resp.json()["templates"]
         assert any(t["id"] == "research_monitor" for t in templates)
 
+    def test_templates_name_the_tools_a_new_agent_cannot_have(self, client):
+        templates = {
+            t["id"]: t for t in client.get("/v1/templates").json()["templates"]
+        }
+        assert "shell_exec" in templates["code_reviewer"]["held_back"]
+        assert "git_diff" not in templates["code_reviewer"]["held_back"]
+        assert templates["personal_deep_research"]["held_back"] == []
+
+    @pytest.mark.parametrize(
+        "config",
+        [
+            {"tools": ["think", "shell_exec"]},
+            {"tools": "think,shell_exec"},
+            {"tools": [{"type": "function", "function": {"name": "shell_exec"}}]},
+            {"tools": ["browser"]},
+            {"mcp_tools": True},
+        ],
+    )
+    def test_new_agent_cannot_have_tools_that_editing_refuses(
+        self, manager, client, config
+    ):
+        resp = client.post("/v1/managed-agents", json={"name": "a", "config": config})
+        assert resp.status_code == 403
+        assert "cannot be switched on here" in resp.json()["detail"]
+        assert manager.list_agents() == []
+
+    @pytest.mark.parametrize(
+        "path", ["/v1/managed-agents", "/v1/templates/code_reviewer/instantiate"]
+    )
+    def test_template_tools_follow_the_same_rule(self, manager, client, path):
+        body = {"name": "reviewer", "template_id": "code_reviewer"}
+        assert client.post(path, json=body).status_code == 403
+        assert manager.list_agents() == []
+
+        body["config"] = {"tools": ["file_read", "git_diff"]}
+        created = client.post(path, json=body)
+        assert created.status_code == 200, created.text
+        prompt = created.json()["config"]["system_prompt"]
+        assert "git_diff()" in prompt
+        assert "shell_exec(command)" not in prompt
+
+    def test_the_personal_assistant_can_still_be_created(self, client):
+        resp = client.post(
+            "/v1/managed-agents",
+            json={"name": "My Assistant", "template_id": "personal_deep_research"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert "scan_chunks" in resp.json()["config"]["tools"]
+
+    def test_new_agent_leaves_connected_mcp_tools_out(self, client):
+        created = client.post("/v1/managed-agents", json={"name": "a"}).json()
+        assert created["config"]["mcp_tools"] is False
+
+    def test_agent_created_elsewhere_keeps_its_tools(self, manager, client):
+        agent = manager.create_from_template("code_reviewer", "Reviewer")
+        config = {**agent["config"], "max_cost": 2}
+        resp = client.patch(
+            f"/v1/managed-agents/{agent['id']}", json={"config": config}
+        )
+        assert resp.status_code == 200
+        assert "shell_exec" in resp.json()["config"]["tools"]
+
+    def test_unknown_template_is_not_found(self, client):
+        resp = client.post(
+            "/v1/managed-agents", json={"name": "a", "template_id": "nope"}
+        )
+        assert resp.status_code == 404
+
+    def test_new_agent_needs_a_schedule_that_can_run(self, client):
+        config = {"schedule_type": "cron", "schedule_value": "often"}
+        resp = client.post("/v1/managed-agents", json={"name": "a", "config": config})
+        assert resp.status_code == 400
+
     def test_recover_agent(self, manager, client):
         # Create agent, save checkpoint, set error status
         agent = manager.create_agent(name="err", agent_type="simple")
@@ -643,21 +716,10 @@ class TestResolveToolSpecs:
     @pytest.fixture
     def _registered_tools(self):
         """Re-register tools after the autouse conftest fixture clears them."""
-        import importlib
-        import sys
-
         from openjarvis.core.registry import ToolRegistry
+        from tests.registering import register_again
 
-        for mod_name in list(sys.modules):
-            if (
-                mod_name.startswith("openjarvis.tools.")
-                and not mod_name.endswith("_stubs")
-                and not mod_name.endswith("agent_tools")
-            ):
-                try:
-                    importlib.reload(sys.modules[mod_name])
-                except Exception:
-                    pass
+        register_again("openjarvis.tools")
         yield ToolRegistry
 
     def test_string_names_resolve_to_openai_specs(self, _registered_tools):

@@ -275,3 +275,221 @@ def test_relabel_keeps_the_judges_labels(store: CollectionStore):
         except ValueError:
             continue
         raise AssertionError(f"expected ValueError for {bad}")
+
+
+def test_star_keeps_its_first_date_and_can_be_cleared(store: CollectionStore):
+    store.add_items([make_item("StarOne01", "Gold")])
+    assert store.get("StarOne01")["starred"] is False
+    first = store.star("StarOne01")
+    assert first["starred"] is True and first["starred_at"]
+    assert store.star("StarOne01")["starred_at"] == first["starred_at"]
+    cleared = store.star("StarOne01", False)
+    assert cleared["starred"] is False and cleared["starred_at"] is None
+    assert store.star("Missing99") is None
+
+
+def test_an_older_database_gains_the_star_column(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE reels (id TEXT PRIMARY KEY, url TEXT NOT NULL, creator TEXT,"
+        " category TEXT NOT NULL DEFAULT 'Other', verdict TEXT NOT NULL,"
+        " title TEXT NOT NULL, takeaway TEXT NOT NULL,"
+        " insights TEXT NOT NULL DEFAULT '[]', action TEXT, caution TEXT,"
+        " recipe TEXT, watch_full INTEGER NOT NULL DEFAULT 0, judged_from TEXT,"
+        " thumbnail TEXT, source TEXT, posted TEXT, duration INTEGER,"
+        " collected_at TEXT NOT NULL, watched_at TEXT, removed_at TEXT,"
+        " rating TEXT, rated_at TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO reels (id, url, verdict, title, takeaway, collected_at,"
+        " watched_at, rating) VALUES ('OldReel01', 'https://x', 'Gold', 'T', 'K',"
+        " '2026-01-01T00:00:00+00:00', '2026-01-02T00:00:00+00:00', 'up')"
+    )
+    conn.commit()
+    conn.close()
+    with CollectionStore(path) as store:
+        reel = store.get("OldReel01")
+        assert (reel["watched"], reel["rating"], reel["starred"]) == (True, "up", False)
+        assert store.star("OldReel01")["starred"] is True
+        assert store.get("OldReel01")["watched_at"] == "2026-01-02T00:00:00+00:00"
+
+
+def test_topics_start_as_the_built_in_categories(store: CollectionStore):
+    keys = [t["key"] for t in store.topics()]
+    assert keys == ["Cooking", "Language", "Life hacks", "Study", "World", "Other"]
+
+
+def test_renaming_reordering_and_removing_topics_changes_no_reel(
+    store: CollectionStore,
+):
+    store.add_items([make_item("TopicOne1", "Gold", category="Cooking")])
+    before = store.get("TopicOne1")
+    saved = store.set_topics(
+        [
+            {"key": "Study", "name": "Revision"},
+            {"name": "Money"},
+            {"key": "Other", "name": "Renamed other"},
+        ]
+    )
+    assert saved == [
+        {"key": "Study", "name": "Revision"},
+        {"key": "Money", "name": "Money"},
+        {"key": "Other", "name": "Other"},
+    ]
+    assert store.topics() == saved
+    assert store.get("TopicOne1") == before
+
+
+def test_other_is_always_kept(store: CollectionStore):
+    assert store.set_topics([{"name": "Only"}])[-1] == {"key": "Other", "name": "Other"}
+
+
+def test_bad_topic_lists_are_refused(store: CollectionStore):
+    import pytest
+
+    for bad in (
+        [],
+        "Cooking",
+        [{"name": ""}],
+        [{"name": "x" * 25}],
+        [{"name": "Same"}, {"name": "same"}],
+        [{"key": "A", "name": "One"}, {"key": "a", "name": "Two"}],
+        [{"name": f"T{i}"} for i in range(41)],
+        ["Cooking"],
+    ):
+        with pytest.raises(ValueError):
+            store.set_topics(bad)
+    assert len(store.topics()) == 6
+
+
+def test_a_reel_can_move_to_a_topic_the_user_made(store: CollectionStore):
+    import pytest
+
+    store.add_items([make_item("MoveOne01", "Gold", category="Cooking")])
+    store.rename_topic("Cooking", "Food")
+    store.add_topic("Money")
+    moved = store.relabel("MoveOne01", category="money")
+    assert (moved["category"], moved["ai_category"]) == ("Money", "Cooking")
+    assert store.relabel("MoveOne01", category="Food")["category"] == "Cooking"
+    assert store.relabel("MoveOne01", category="Study")["category"] == "Study"
+    with pytest.raises(ValueError):
+        store.relabel("MoveOne01", category="Nowhere")
+
+
+def test_two_windows_cannot_wipe_each_others_topics(store: CollectionStore):
+    # Each step is applied to the list as it is now, never to an older copy.
+    store.add_topic("Gym")
+    store.rename_topic("World", "News")
+    store.order_topics(["Study", "Cooking", "Language", "Life hacks", "World", "Other"])
+    assert [(t["key"], t["name"]) for t in store.topics()] == [
+        ("Study", "Study"),
+        ("Cooking", "Cooking"),
+        ("Language", "Language"),
+        ("Life hacks", "Life hacks"),
+        ("World", "News"),
+        ("Other", "Other"),
+        ("Gym", "Gym"),
+    ]
+
+
+def test_a_removed_topic_comes_back_with_its_reels(store: CollectionStore):
+    import pytest
+
+    store.add_items([make_item("LangOne01", "Gold", category="Language")])
+    before = store.get("LangOne01")
+    store.rename_topic("Language", "Languages 語言")
+    state = store.remove_topic("Language")
+    assert state["removed"] == [{"key": "Language", "name": "Languages 語言"}]
+    assert store.get("LangOne01") == before
+    # Other changes in between do not end the way back.
+    store.add_topic("Gym")
+    store.remove_topic("Gym")
+    store.rename_topic("World", "News")
+
+    state = store.restore_topic("Language")
+    assert state["topics"][1] == {"key": "Language", "name": "Languages 語言"}
+    assert [t["key"] for t in state["removed"]] == ["Gym"]
+    assert store.get("LangOne01") == before
+
+    # Typing the name it had, or the one it first had, brings the same topic back.
+    store.remove_topic("Language")
+    assert {"key": "Language", "name": "languages 語言"} in store.add_topic(
+        "languages 語言"
+    )["topics"]
+    store.remove_topic("Language")
+    assert {"key": "Language", "name": "Language"} in store.add_topic("Language")[
+        "topics"
+    ]
+    assert store.removed_topics()[0]["key"] == "Gym"
+    with pytest.raises(LookupError):
+        store.restore_topic("Never there")
+
+
+def test_topic_names_cannot_collide(store: CollectionStore):
+    import pytest
+
+    store.rename_topic("Cooking", "Food")
+    with pytest.raises(ValueError, match="already a topic called Food"):
+        store.add_topic("food")
+    with pytest.raises(ValueError, match="first name of the topic now called Food"):
+        store.add_topic("Cooking")
+    with pytest.raises(ValueError, match="first name"):
+        store.rename_topic("World", "cooking")
+    with pytest.raises(ValueError, match="already a topic called Study"):
+        store.rename_topic("World", "Study")
+    for bad in ("", "   ", "x" * 25):
+        with pytest.raises(ValueError):
+            store.add_topic(bad)
+    with pytest.raises(ValueError):
+        store.rename_topic("Other", "Rest")
+    with pytest.raises(ValueError):
+        store.remove_topic("Other")
+    with pytest.raises(LookupError):
+        store.rename_topic("Nowhere", "X")
+    assert store.rename_topic("Cooking", "Food")["topics"][0]["name"] == "Food"
+    store.remove_topic("Study")
+    store.rename_topic("World", "Study")
+    with pytest.raises(ValueError, match="already a topic called Study"):
+        store.restore_topic("Study")
+    for i in range(40 - len(store.topics())):
+        store.add_topic(f"T{i}")
+    assert len(store.topics()) == 40
+    with pytest.raises(ValueError, match="at most 40"):
+        store.add_topic("One too many")
+
+
+def test_changing_one_setting_keeps_the_others(store: CollectionStore):
+    store.change_prefs({"look": {"size": "l"}, "pin": False})
+    assert store.change_prefs({"look": {"size": "s"}}) == {
+        "look": {"size": "s"},
+        "pin": False,
+    }
+    assert store.prefs() == {"look": {"size": "s"}, "pin": False}
+
+
+def test_two_windows_keep_each_others_look(store: CollectionStore):
+    store.set_prefs({"look": {"size": "m", "gap": "normal", "corner": "round"}})
+    # One window changes the spacing, a window opened earlier the corners.
+    store.change_prefs({"look": {"gap": "tight"}})
+    store.change_prefs({"look": {"corner": "square"}})
+    assert store.prefs()["look"] == {"size": "m", "gap": "tight", "corner": "square"}
+    # A setting that was not a group before is replaced whole.
+    store.change_prefs({"pin": True})
+    assert store.change_prefs({"pin": {"a": 1}})["pin"] == {"a": 1}
+
+
+def test_prefs_round_trip_and_limits(store: CollectionStore):
+    import pytest
+
+    assert store.prefs() == {}
+    assert store.set_prefs({"look": {"size": "l"}}) == {"look": {"size": "l"}}
+    assert store.prefs() == {"look": {"size": "l"}}
+    with pytest.raises(ValueError):
+        store.set_prefs(["no"])
+    with pytest.raises(ValueError):
+        store.set_prefs({"big": "x" * 20000})
+    store.set_meta("page_prefs", "not json")
+    assert store.prefs() == {}

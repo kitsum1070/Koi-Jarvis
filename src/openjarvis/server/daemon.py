@@ -27,6 +27,9 @@ class DaemonServer(uvicorn.Server):
             # daemon's entry. Close this listener and its application cleanly.
             await self.shutdown(sockets=sockets)
             raise
+        restarter = getattr(getattr(self.config.app, "state", None), "restarter", None)
+        if restarter is not None:
+            restarter.ready(self)
 
 
 def run_server(app: Any, *, host: str, port: int, log_level: str = "info") -> None:

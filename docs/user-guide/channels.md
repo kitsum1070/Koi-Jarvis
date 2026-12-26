@@ -366,15 +366,15 @@ When someone texts the SendBlue number, SendBlue POSTs the message to your webho
 
 ### Setup (Browser UI)
 
-The easiest way is through the Agents UI:
+The easiest way is through the dashboard:
 
-1. Go to **Agents → your agent → Messaging** tab
-2. Click **Set Up** on "iMessage / SMS"
-3. Click **Open SendBlue signup** -- create a free account (no credit card required)
+1. Go to **Data Sources → Messaging Channels** and choose the assistant that should answer
+2. Click **Set Up** on "iMessage and SMS"
+3. Open the SendBlue link and create a free account
 4. In the SendBlue dashboard, copy your **API Key ID** and **API Secret Key**
-5. Paste them into the form and click **Verify & Find Number**
+5. Paste them into the form and click **Check keys**
 6. If on the free tier (shared line), copy the phone number shown under "Send from" in your SendBlue dashboard and paste it
-7. Click **Activate Phone Number**
+7. Click **Connect**
 
 ### Tunnel Setup (Required)
 
@@ -392,7 +392,7 @@ ngrok config add-authtoken YOUR_TOKEN
 ngrok http 8222
 ```
 
-Register the ngrok URL as your SendBlue webhook. You can do this via the API:
+Register the ngrok URL as your SendBlue webhook. In the dashboard, open **Details** on "iMessage and SMS", paste the URL and click **Register**. You can also do it through the API:
 
 ```bash
 curl -X PUT https://api.sendblue.co/api/account/webhooks \
@@ -504,10 +504,10 @@ curl -X PUT https://api.sendblue.co/api/account/webhooks \
 |---------|-------|-----|
 | "Message received!" ack sent but no response | DeepResearch agent timed out or errored | Check server logs for errors |
 | No ack, no response | Webhook URL not reachable | Verify ngrok is running; re-register webhook URL |
-| "Disconnected" badge in Messaging tab | Server restarted without restoring bindings | Click "Reconnect" in the UI |
-| SendBlue returns 401 | Invalid API credentials | Re-enter API key and secret in Messaging tab |
+| "Not connected" under Messaging Channels | Server restarted without restoring bindings | Click **Reconnect** |
+| SendBlue returns 401 | Invalid API credentials | Remove the channel under Messaging Channels and set it up again with the right key and secret |
 | "Contacts must text this number first" | Free tier requires verified contacts | Add the recipient in SendBlue dashboard under Contacts |
-| Messages arrive but are not processed | Channel bridge not wired | Remove and re-add the SendBlue binding in Messaging tab |
+| Messages arrive but are not processed | Channel bridge not wired | Remove iMessage and SMS under Messaging Channels and set it up again |
 
 ### Health Check
 
@@ -521,7 +521,7 @@ The server exposes `GET /v1/channels/sendblue/health` which returns:
 }
 ```
 
-If `ready` is `false`, the Messaging tab shows a "Disconnected" badge with a "Reconnect" button.
+If `ready` is `false`, the Messaging Channels tab on the Data Sources page shows "Not connected" with a **Reconnect** button.
 
 ---
 

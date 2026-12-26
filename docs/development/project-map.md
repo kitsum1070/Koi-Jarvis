@@ -70,7 +70,7 @@ Everything else in `src/openjarvis` comes from OpenJarvis. Keeping changes to th
 | Windows helpers | `platform/windows.py` (windows, PowerShell, ports, Start menu apps) and `platform/processes.py` (Job Object, process records) |
 | Settings | `core/user_config.py` |
 | Tools | `tools/open_on_pc.py`, `coding_session.py`, `media_control.py`, `music.py`, `lyrics.py`, `reminders.py`, `quick_lists.py`, `voice_clip.py`, `startpage.py`, `google_calendar.py`, `open_meteo_weather.py`, `igdigest_tools.py`, `record_metric.py` |
-| Server | `server/buddy_routes.py`, `lyrics_routes.py`, `translate_routes.py`, `chinese_script.py`, `igdigest_routes.py`, `channel_restore.py`, `origin_guard.py` |
+| Server | `server/buddy_routes.py`, `lyrics_routes.py`, `translate_routes.py`, `chinese_script.py`, `igdigest_routes.py`, `channel_restore.py`, `origin_guard.py`, `morning_summary.py`, `summary_routes.py` |
 | Agents | `agents/quick_commands.py`, `reply_evidence.py`, `claude_code_runner/chat.mjs` |
 | Operators and scheduling | `operators/runtime.py`, `telemetry/operator_metrics.py`, `scheduler/service.py`, `scheduler/timezones.py` |
 | Command line | `cli/buddy_cmd.py`, `voiceclip_cmd.py`, `igdigest_cmd.py`, `server_log.py` |

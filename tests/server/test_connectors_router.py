@@ -774,6 +774,140 @@ def test_gmail_quota_exhaustion_is_reported_as_rate_limited(app, monkeypatch):
             if state.get("state") == "error":
                 break
             time.sleep(0.01)
-        assert state["error"] == "Rate limited — wait a minute and try again."
+        assert state["error"] == "Rate limited. Wait a minute and try again."
     finally:
         _instances.pop("gmail", None)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expired"),
+    [
+        ("Client error '401 Unauthorized' for url 'https://api.notion.com'", True),
+        ('Google token refresh failed (400): {"error": "invalid_grant"}', True),
+        ("Google token refresh failed (503): unavailable", False),
+        ("IMAP login rejected: b'[AUTHENTICATIONFAILED] Invalid credentials'", True),
+        ("Slack auth.test failed: token_revoked", True),
+        ("Slack auth.test failed: internal_error", False),
+        ("Client error '403 Forbidden' for url 'https://api.example.com'", False),
+        ("document 40112 could not be read", False),
+        (None, False),
+    ],
+)
+def test_expired_sign_in_is_told_apart_from_other_errors(raw, expired) -> None:
+    from openjarvis.server.connectors_router import _needs_sign_in
+
+    assert _needs_sign_in(raw) is expired
+
+
+def test_connecting_again_keeps_the_index_and_clears_the_expired_error(
+    app, tmp_path, monkeypatch
+) -> None:
+    from openjarvis.connectors._stubs import Document
+    from openjarvis.connectors.github_notifications import (
+        GitHubNotificationsConnector,
+    )
+    from openjarvis.connectors.pipeline import IngestionPipeline
+    from openjarvis.connectors.store import KnowledgeStore
+    from openjarvis.connectors.sync_engine import SyncEngine
+    from openjarvis.core.registry import ConnectorRegistry
+    from openjarvis.server.connectors_router import _instances
+
+    source = "github_notifications"
+    path = tmp_path / "github.json"
+    path.write_text('{"token":"expired"}', encoding="utf-8")
+    instance = GitHubNotificationsConnector(token_path=str(path))
+    instance.sync = lambda **_kwargs: iter(())
+    ConnectorRegistry.register_value(source, type(instance))
+    monkeypatch.setattr(
+        "openjarvis.connectors.github_notifications._github_api_get",
+        lambda *args, **kwargs: [],
+    )
+
+    with KnowledgeStore() as store:
+        pipeline = IngestionPipeline(store=store)
+        pipeline.ingest(
+            [
+                Document(
+                    doc_id=f"{source}:1",
+                    source=source,
+                    doc_type="notification",
+                    content="Review requested",
+                )
+            ]
+        )
+        with SyncEngine(pipeline=pipeline) as engine:
+            engine._save_checkpoint(source, 7, error="Client error '401 Unauthorized'")
+
+    _instances[source] = instance
+    try:
+        before = app.get(f"/v1/connectors/{source}/sync").json()
+        assert before["needs_sign_in"] is True
+        assert "Reconnect" in before["error"]
+
+        resp = app.post(f"/v1/connectors/{source}/connect", json={"token": "renewed"})
+        assert resp.status_code == 200, resp.text
+        for _ in range(500):
+            after = app.get(f"/v1/connectors/{source}/sync").json()
+            if after["state"] != "syncing":
+                break
+            time.sleep(0.02)
+
+        assert after["needs_sign_in"] is False
+        assert after["error"] is None
+        assert after["items_synced"] == 7
+        listed = app.get("/v1/connectors").json()["connectors"]
+        assert next(c for c in listed if c["connector_id"] == source)["chunks"] >= 1
+    finally:
+        app.post(f"/v1/connectors/{source}/disconnect")
+        _instances.pop(source, None)
+
+
+@pytest.mark.parametrize(
+    ("platform", "available"), [("win32", False), ("darwin", True)]
+)
+def test_mac_sources_are_only_available_on_a_mac(
+    app, monkeypatch, platform: str, available: bool
+) -> None:
+    import sys
+
+    monkeypatch.setattr(sys, "platform", platform)
+    listed = {
+        c["connector_id"]: c for c in app.get("/v1/connectors").json()["connectors"]
+    }
+    for connector_id in (
+        "apple_calendar",
+        "apple_contacts",
+        "apple_music",
+        "apple_notes",
+        "imessage",
+    ):
+        if connector_id in listed:
+            assert listed[connector_id]["available"] is available, connector_id
+    assert listed["obsidian"]["available"] is True
+    if "apple_health" in listed:
+        assert listed["apple_health"]["available"] is True
+
+
+def test_outlook_is_not_offered(app) -> None:
+    listed = {
+        c["connector_id"]: c for c in app.get("/v1/connectors").json()["connectors"]
+    }
+    assert listed["outlook"]["available"] is False
+    assert listed["imap"]["available"] is True
+
+
+def test_a_refused_microsoft_mailbox_says_why(app, monkeypatch) -> None:
+    from imaplib import IMAP4
+    from unittest.mock import MagicMock
+
+    from openjarvis.connectors.imap import IMAPConnector
+
+    client = MagicMock()
+    client.login.side_effect = IMAP4.error("AUTHENTICATE failed.")
+    monkeypatch.setattr(IMAPConnector, "_make_imap_client", lambda *_: client)
+    reply = app.post(
+        "/v1/connectors/imap/connect",
+        json={"email": "someone@outlook.com", "password": "x"},
+    )
+    assert reply.status_code >= 400
+    assert "Microsoft does not accept passwords" in reply.json()["detail"]

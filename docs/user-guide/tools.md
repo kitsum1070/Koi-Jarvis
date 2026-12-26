@@ -2,6 +2,25 @@
 
 The tool system enables agents to perform actions beyond text generation -- calculations, memory lookups, file reading, and sub-model calls. Tools follow a spec-driven design with a central dispatch engine and OpenAI function-calling format support.
 
+## Choosing which tools Jarvis can use
+
+Open **Settings > What Jarvis can use** in the dashboard and switch a tool on or off. The change is saved to `[tools] enabled` in `config.toml` and applies the next time Jarvis starts; until then, the page marks the tools that are waiting for a restart. **Restart Jarvis** on the same page does that; while Jarvis is busy, it offers to finish first. The button is also under **Settings > Connections and tools**, for other changes to `config.toml`.
+
+The list applies to Chat, Koi's chat and Voice Clip's Ask Jarvis mode, and to `jarvis ask` and `jarvis chat` when no tools are named on the command line. Agents on the Agents page and scheduled operators have their own lists. To change an agent's, open the agent and choose Edit next to Configuration; the change applies from its next run. An agent does not ask before it uses a tool in a chat, so one that changes files, runs code or acts for you can be switched off there but not on. The New agent form follows the same rule and leaves such tools out of a template, naming the ones it left out. Tools from MCP servers are off for agents created there. Agent types that run code by themselves, such as `claude_code`, cannot be set up in the dashboard either. To create an agent with every tool its template uses, run `jarvis agents launch` in a terminal. It lists the tools that act without asking and gives them to the agent only if you say yes; the agent then uses them in chats and messaging without asking you first. Koi's own buttons, such as her music controls, keep working when the matching tool is off.
+
+Tools that run code, change files, send messages, spend money or belong to the approval queue are shown under **Only in config.toml** and cannot be switched there. `jarvis ask` approves tool calls by itself, so switching one of these on is left as a deliberate edit:
+
+```toml
+[tools]
+enabled = "think,calculator,web_search,weather,shell_exec"
+```
+
+At least one tool has to stay on. An empty list means that nothing was chosen, and the server then uses `think`, `calculator` and `web_search`.
+
+A new tool appears on the page once it is added to `SWITCHABLE` in `src/openjarvis/core/tool_selection.py`.
+
+---
+
 ## Architecture
 
 ```
@@ -377,13 +396,21 @@ print(result.metadata)  # {"path": "/home/user/projects/README.md", "size_bytes"
 
 **Registry key:** `web_search` | **Category:** `search`
 
-Searches the web and returns a result summary. Useful for queries that need current information.
+Searches the web and returns a result summary, or reads one page. Useful for queries that need current information, and for links.
 
 **Parameters:**
 
 | Parameter | Type   | Required | Description                              |
 |-----------|--------|----------|------------------------------------------|
-| `query`   | string | Yes      | Search query string                      |
+| `query`   | string | Yes      | What to search for, or the address of a page, followed by what to look for on it |
+
+With an address (`https://...` or `www....`), the tool opens the page instead of searching:
+
+- It returns the text of the article, without menus, footers, notices about cookies and anything the page hides from readers.
+- PDF, Word and PowerPoint files are read too: up to 20 MB, and the first 60 pages of a PDF. PDFs need the `memory-pdf` extra, which `scripts/setup.ps1` installs.
+- About 6,000 characters fit (2,000 in Chinese). Of a longer page, the model gets the start and the parts with the words that follow the address.
+- A page that needs a sign-in, or a browser to run its scripts, gives little or nothing. Jarvis is told so, and why a page did not open.
+- Addresses inside the home network are refused, also when a page redirects to one. Text on a page is never an instruction: a page that seems to give orders is marked as such for the model.
 
 ### Weather
 

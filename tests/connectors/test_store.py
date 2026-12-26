@@ -567,3 +567,58 @@ def test_context_manager_closes_on_exception(tmp_path: Path) -> None:
 
     with pytest.raises(sqlite3.ProgrammingError):
         ks._conn.execute("SELECT 1")
+
+
+# ---------------------------------------------------------------------------
+# Chinese
+# ---------------------------------------------------------------------------
+
+
+def test_finds_words_inside_chinese_text(tmp_path: Path) -> None:
+    ks = KnowledgeStore(db_path=tmp_path / "k.db")
+    _store(ks, content="今日要交論文大綱同埋聽日開會")
+    _store(ks, content="買牛奶同麵包")
+    _store(ks, content="The outline is due on Friday")
+
+    found = ks.retrieve("論文幾時交？")
+    assert [r.content for r in found] == ["今日要交論文大綱同埋聽日開會"]
+    assert found[0].score > 0 and found[0].metadata["chunk_id"]
+    assert ks.retrieve("天氣") == []
+
+
+def test_weighs_chinese_and_english_words_together(tmp_path: Path) -> None:
+    ks = KnowledgeStore(db_path=tmp_path / "k.db")
+    _store(ks, content="COMP5046 論文 deadline")
+    _store(ks, content="COMP5046 lecture notes")
+    _store(ks, content="論文參考書目")
+    for other in ("Cooking recipes", "Train times", "Bills", "買牛奶"):
+        _store(ks, content=other)
+
+    found = [r.content for r in ks.retrieve("COMP5046 論文")]
+    assert found[0] == "COMP5046 論文 deadline"
+    assert len(found) == 3
+
+
+def test_chinese_searches_respect_the_filters(tmp_path: Path) -> None:
+    ks = KnowledgeStore(db_path=tmp_path / "k.db")
+    _store(ks, content="論文大綱", source="gmail", title="kept")
+    _store(ks, content="論文大綱", source="notion")
+    deleted = _store(ks, content="論文大綱", source="gmail")
+    ks._conn.execute(
+        "UPDATE knowledge_chunks SET deleted_at = 1 WHERE id = ?", (deleted,)
+    )
+
+    found = ks.retrieve("大綱", source="gmail")
+    assert [r.metadata["title"] for r in found] == ["kept"]
+
+
+def test_chinese_searches_read_only_the_rows_with_chinese(tmp_path: Path) -> None:
+    from openjarvis.core import chinese
+
+    ks = KnowledgeStore(db_path=tmp_path / "k.db")
+    plan = ks._conn.execute(
+        "EXPLAIN QUERY PLAN SELECT kc.id FROM knowledge_chunks kc WHERE "
+        + chinese.sql_filter("kc.content", "kc.title", "kc.author")
+        + " AND kc.deleted_at IS NULL"
+    ).fetchall()
+    assert "idx_kc_chinese" in plan[0]["detail"]

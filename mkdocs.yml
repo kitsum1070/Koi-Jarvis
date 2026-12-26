@@ -153,6 +153,9 @@ nav:
       - Desktop Buddy: user-guide/desktop-buddy.md
       - PC Control: user-guide/pc-control.md
       - Voice Clip: user-guide/voice-clip.md
+      - Chats: user-guide/chats.md
+      - Pictures in Chat: user-guide/chat-pictures.md
+      - Files in Chat: user-guide/chat-files.md
       - Quick Lists on Telegram: user-guide/quick-lists-telegram.md
       - IG Digest: user-guide/ig-digest.md
       - Operators: user-guide/operators.md
@@ -163,6 +166,7 @@ nav:
       - Agents: user-guide/agents.md
       - Tools: user-guide/tools.md
       - Memory: user-guide/memory.md
+      - Backups: user-guide/backups.md
       - External MCP Servers: user-guide/mcp-external-servers.md
       - System Access: user-guide/system-access.md
       - Security: user-guide/security.md

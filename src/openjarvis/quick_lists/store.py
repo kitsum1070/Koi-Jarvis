@@ -1,15 +1,16 @@
 """SQLite repository for quick-list entries.
 
-Times are stored as UTC ISO 8601 text.  The connection is shared between
-threads (channel listeners and agent tool calls), so every operation runs
-under a re-entrant lock.
+Times are stored as UTC ISO 8601 text and due dates as plain days.  The
+connection is shared between threads (channel listeners and agent tool calls),
+so every operation runs under a re-entrant lock.
 """
 
 from __future__ import annotations
 
 import sqlite3
 import threading
-from datetime import datetime, timezone
+import time
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import List, Optional, Union
 
@@ -23,6 +24,9 @@ from openjarvis.quick_lists.entries import (
     normalise_title,
 )
 from openjarvis.quick_lists.schema import apply_migrations
+
+#: Longest wait, in seconds, for others that open the database too.
+_OPEN_WAIT = 5.0
 
 
 class EntryNotFound(LookupError):
@@ -49,7 +53,7 @@ class Repository:
             secure_create(path)
         conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode = WAL")
+        _use_wal(conn)
         conn.execute("PRAGMA foreign_keys = ON")
         apply_migrations(conn)
         return cls(conn, clock)
@@ -68,15 +72,29 @@ class Repository:
     def __exit__(self, *exc: object) -> None:
         self.close()
 
-    def add(self, kind: Kind, title: str, list_name: Optional[str] = None) -> Entry:
+    def add(
+        self,
+        kind: Kind,
+        title: str,
+        list_name: Optional[str] = None,
+        due_on: Optional[date] = None,
+    ) -> Entry:
         title = normalise_title(title)
         list_name = normalise_list_name(list_name, kind)
         created_at = self._clock.now()
         with self._lock:
             cur = self._conn.execute(
-                "INSERT INTO entries (kind, title, list_name, state, created_at)"
-                " VALUES (?, ?, ?, ?, ?)",
-                (kind.value, title, list_name, State.ACTIVE.value, _dump(created_at)),
+                "INSERT INTO entries"
+                " (kind, title, list_name, state, created_at, due_on)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    kind.value,
+                    title,
+                    list_name,
+                    State.ACTIVE.value,
+                    _dump(created_at),
+                    _dump_day(due_on),
+                ),
             )
             entry_id = int(cur.lastrowid)
         return Entry(
@@ -86,6 +104,7 @@ class Repository:
             list_name=list_name,
             state=State.ACTIVE,
             created_at=created_at,
+            due_on=due_on,
         )
 
     def get(self, entry_id: int) -> Entry:
@@ -143,6 +162,14 @@ class Repository:
         with self._lock:
             return self._save(self.get(entry_id).rename(title))
 
+    def set_due(
+        self, entry_id: int, due_on: Optional[date], title: Optional[str] = None
+    ) -> Entry:
+        """Set or, with None, remove the due date, and change the title if given."""
+        with self._lock:
+            entry = self.get(entry_id).with_due(due_on)
+            return self._save(entry if title is None else entry.rename(title))
+
     def move(self, entry_id: int, kind: Kind, list_name: Optional[str] = None) -> Entry:
         with self._lock:
             return self._save(self.get(entry_id).move(kind, list_name))
@@ -151,17 +178,34 @@ class Repository:
         with self._lock:
             self._conn.execute(
                 "UPDATE entries SET kind = ?, title = ?, list_name = ?, state = ?,"
-                " completed_at = ? WHERE id = ?",
+                " completed_at = ?, due_on = ? WHERE id = ?",
                 (
                     entry.kind.value,
                     entry.title,
                     entry.list_name,
                     entry.state.value,
                     None if entry.completed_at is None else _dump(entry.completed_at),
+                    _dump_day(entry.due_on),
                     entry.id,
                 ),
             )
         return entry
+
+
+def _use_wal(conn: sqlite3.Connection) -> None:
+    """Switch to a write-ahead log, waiting for others that open the file too.
+
+    SQLite does not apply its own waiting time to this switch.
+    """
+    give_up = time.monotonic() + _OPEN_WAIT
+    while True:
+        try:
+            conn.execute("PRAGMA journal_mode = WAL")
+            return
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc) or time.monotonic() > give_up:
+                raise
+        time.sleep(0.02)
 
 
 def _dump(moment: datetime) -> str:
@@ -170,8 +214,14 @@ def _dump(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).isoformat()
 
 
+def _dump_day(day: Optional[date]) -> Optional[str]:
+    return None if day is None else day.isoformat()
+
+
 def _load(row: sqlite3.Row) -> Entry:
     completed_at = row["completed_at"]
+    # The dashboard reads a database from before due dates without upgrading it.
+    due_on = row["due_on"] if "due_on" in row.keys() else None
     return Entry(
         id=row["id"],
         kind=Kind(row["kind"]),
@@ -182,6 +232,7 @@ def _load(row: sqlite3.Row) -> Entry:
         completed_at=(
             None if completed_at is None else datetime.fromisoformat(completed_at)
         ),
+        due_on=None if due_on is None else date.fromisoformat(due_on),
     )
 
 

@@ -75,6 +75,8 @@ class BaseConnector(ABC):
     display_name: str
     auth_type: str  # "oauth" | "local" | "bridge" | "filesystem"
     indexed_sources: tuple[str, ...] = ()
+    macos_only: bool = False  # Reads the data of a Mac app
+    retired: bool = False  # Its provider no longer accepts this sign-in
 
     def knowledge_sources(self) -> tuple[str, ...]:
         """Return KnowledgeStore source values owned by this connector."""

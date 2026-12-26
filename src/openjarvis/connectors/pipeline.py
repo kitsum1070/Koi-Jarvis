@@ -14,6 +14,7 @@ Typical usage::
 from __future__ import annotations
 
 import hashlib
+import logging
 import time
 from typing import TYPE_CHECKING, Iterable, Optional
 
@@ -21,6 +22,16 @@ from openjarvis.connectors._stubs import Attachment, Document
 from openjarvis.connectors.chunker import SemanticChunker
 from openjarvis.connectors.embeddings import OllamaEmbedder
 from openjarvis.connectors.store import KnowledgeStore
+from openjarvis.tools.storage import readers
+
+logger = logging.getLogger(__name__)
+
+_OFFICE = "application/vnd.openxmlformats-officedocument"
+_DOCUMENT_TYPES = {
+    "application/pdf": ".pdf",
+    f"{_OFFICE}.wordprocessingml.document": ".docx",
+    f"{_OFFICE}.presentationml.presentation": ".pptx",
+}
 
 
 def _namespace_thread_id(source: str, thread_id: Optional[str]) -> Optional[str]:
@@ -119,15 +130,12 @@ class IngestionPipeline:
         Returns the extracted text, or an empty string if the MIME type is
         unsupported or extraction fails.
         """
-        if att.mime_type == "application/pdf":
+        suffix = _DOCUMENT_TYPES.get(att.mime_type)
+        if suffix:
             try:
-                import io
-
-                import pdfplumber
-
-                with pdfplumber.open(io.BytesIO(att.content)) as pdf:
-                    return "\n".join(page.extract_text() or "" for page in pdf.pages)
-            except Exception:  # noqa: BLE001
+                return readers.read_bytes(f"attachment{suffix}", att.content)
+            except (ImportError, readers.UnreadableDocument) as exc:
+                logger.info("Left out the attachment %s: %s", att.filename, exc)
                 return ""
         if att.mime_type in ("text/plain", "text/markdown", "text/csv"):
             return att.content.decode("utf-8", errors="replace")

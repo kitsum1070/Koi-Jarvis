@@ -155,7 +155,7 @@ Write-Host 'Everything needed is installed.'
 Write-Step 'Installing the Python packages into .venv'
 # --inexact keeps extras that were added by hand on an earlier run.
 # desktop-native builds the Rust extension, which takes a few minutes the first time.
-$sync = @('sync', '--inexact', '--group', 'desktop-native', '--extra', 'desktop', '--extra', 'lyrics', '--extra', 'voiceclip', '--extra', 'channel-telegram')
+$sync = @('sync', '--inexact', '--group', 'desktop-native', '--extra', 'desktop', '--extra', 'lyrics', '--extra', 'voiceclip', '--extra', 'memory-pdf', '--extra', 'channel-telegram')
 foreach ($extra in $Extras) { $sync += @('--extra', $extra) }
 Invoke-Native 'uv' $sync $Repo $FilesInUseHint
 

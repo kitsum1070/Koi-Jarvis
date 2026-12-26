@@ -126,7 +126,7 @@ describe('settings window', () => {
 
   it('first opens on her left, level with her message box', () => {
     const anchor = { x: 1500, y: 900 };
-    const b = settingsBounds(null, anchor, face, [area], area);
+    const b = settingsBounds(null, anchor, face, area);
     expect(b.x + b.width).toBeLessThanOrEqual(anchor.x - face / 2);
     expect(b.y + b.height).toBe(anchor.y + FOOT_ROOM);
     expect({ width: b.width, height: b.height }).toEqual(SETTINGS_PANEL);
@@ -134,44 +134,40 @@ describe('settings window', () => {
 
   it('opens on her right when her left has no room', () => {
     const anchor = clampAnchor({ x: 0, y: 900 }, area, face);
-    const b = settingsBounds(null, anchor, face, [area], area);
+    const b = settingsBounds(null, anchor, face, area);
     expect(b.x).toBeGreaterThanOrEqual(anchor.x + face / 2);
     expect(inside(b, area)).toBe(true);
   });
 
-  it('goes back wherever it was put, on any display', () => {
+  it('goes back where it was put on her display', () => {
     for (const spot of [
       { x: 40, y: 30 },
       { x: 1200, y: 400 },
-      { x: 3000, y: 200 },
     ]) {
-      const b = settingsBounds(spot, { x: 1500, y: 900 }, face, [area, second], area);
+      const b = settingsBounds(spot, { x: 1500, y: 900 }, face, area);
       expect({ x: b.x, y: b.y }).toEqual(spot);
     }
   });
 
-  it('stays wholly on the display it was put on', () => {
-    const b = settingsBounds({ x: 1900, y: 1000 }, { x: 500, y: 900 }, face, [area, second], area);
-    expect(inside(b, area)).toBe(true);
-    const far = settingsBounds(
-      { x: 4400, y: 1300 },
-      { x: 500, y: 900 },
-      face,
-      [area, second],
-      area,
-    );
-    expect(inside(far, second)).toBe(true);
+  it('opens beside her when it was put on a display she is not on', () => {
+    const left = { x: -1098, y: 88, width: 1098, height: 618 };
+    const above = { x: 200, y: -1080, width: 1920, height: 1080 };
+    for (const hers of [left, above, second]) {
+      const anchor = { x: hers.x + hers.width - 200, y: hers.y + hers.height - 40 };
+      const b = settingsBounds({ x: 730, y: 99 }, anchor, face, hers);
+      expect(b).toEqual(settingsBounds(null, anchor, face, hers));
+      expect(inside(b, hers)).toBe(true);
+    }
   });
 
-  it('opens beside her again when its display has gone', () => {
-    const anchor = { x: 1500, y: 900 };
-    const b = settingsBounds({ x: 3000, y: 200 }, anchor, face, [area], area);
-    expect(b).toEqual(settingsBounds(null, anchor, face, [area], area));
+  it('stays wholly on the display it was put on', () => {
+    const b = settingsBounds({ x: 1900, y: 1000 }, { x: 500, y: 900 }, face, area);
+    expect(inside(b, area)).toBe(true);
   });
 
   it('fits a short screen', () => {
     const short = { x: 0, y: 0, width: 1280, height: 400 };
-    const b = settingsBounds(null, { x: 900, y: 390 }, face, [short], short);
+    const b = settingsBounds(null, { x: 900, y: 390 }, face, short);
     expect(b.height).toBe(400);
     expect(inside(b, short)).toBe(true);
   });

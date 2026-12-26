@@ -198,7 +198,8 @@ async function main() {
 
     // Settings panel: the controls write to Jarvis.
     let settings = await openSettings(app, page);
-    const show = settings.getByLabel('Show lyrics while music plays');
+    await settings.locator('.settings-nav button', { hasText: 'Lyrics' }).click();
+    const show = settings.getByLabel('Show lyrics', { exact: true });
     await show.waitFor();
     check('settings: show box ticked', await show.isChecked());
     await settings.locator('#ls-timing').fill('-300');
@@ -211,6 +212,7 @@ async function main() {
       `offsetMs ${now.lyrics.offsetMs}`,
     );
     await settings.locator('#ls-timing').fill('0');
+    await settings.locator('.ls-more > summary').click();
     const full = settings.getByLabel('Hide when an app is full screen');
     await full.uncheck();
     await page.waitForTimeout(500);
@@ -236,6 +238,7 @@ async function main() {
 
     settings = await openSettings(app, page);
     await settings.getByRole('button', { name: 'Clear saved lyrics' }).click();
+    await settings.getByRole('button', { name: 'Clear', exact: true }).click();
     await settings.waitForSelector('.settings .note');
     check(
       'Clear saved lyrics',

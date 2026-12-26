@@ -1,11 +1,16 @@
 """Short commands that run a tool straight away, without asking the model.
 
-"pause", "next song", "volume 30", "vc" or "remind me to cook dinner at
-1630" have exactly one meaning. Sending them through the local model costs a
-few seconds and sometimes ends in a reply that claims the action without
-calling the tool. These patterns match the whole message (after dropping
-"jarvis", "please" and punctuation), so anything longer or less clear still
-goes to the model as before.
+"pause", "next song", "volume 30", "vc", "note: the wifi code is 1234" or
+"remind me to cook dinner at 1630" have exactly one meaning. Sending them
+through the local model costs a few seconds and sometimes ends in a reply that
+claims the action without calling the tool. These patterns match the whole
+message (after dropping "jarvis", "please" and punctuation), so anything longer
+or less clear still goes to the model as before.
+
+The tidied message only shows which command it is. What gets stored (a note, a
+task, a list entry, a reminder) is taken from the message as it was typed, so
+"note: the code is AbC9!" keeps its capitals and its "!". Only a time or the
+name of a list that was understood as such is left out.
 """
 
 from __future__ import annotations
@@ -15,7 +20,15 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
-from openjarvis.reminders.timeparse import split_reminder_request
+from openjarvis.agents import chinese_phrases
+from openjarvis.core.chinese import has_chinese
+from openjarvis.reminders.repeats import split_repeat_request
+from openjarvis.reminders.timeparse import (
+    TimeParseError,
+    mentions_time,
+    parse_snooze,
+    split_reminder_request,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,24 +45,65 @@ _LEAD = re.compile(
 _TAIL = re.compile(
     r"[\s,]+(?:please|pls|thanks|thank you|cheers|jarvis|now|for me)$", re.IGNORECASE
 )
+# The end of a song's name can be "now" or "thank you", so those only go after
+# a comma: "lyrics to don't stop me now", but "lyrics to yellow, thanks".
+_TITLE_TAIL = re.compile(
+    r"[\s,]+(?:please|pls|jarvis|for me)$|,\s*(?:thanks|thank you|cheers|now)$",
+    re.IGNORECASE,
+)
 
 
-def normalise(text: str) -> str:
-    """Lower case, no wake word, politeness or end punctuation."""
-    text = (text or "").strip().lower().replace("’", "'")
+def normalise(text: str, tail: Optional[re.Pattern[str]] = _TAIL) -> str:
+    """Lower case, no wake word, politeness or end punctuation.
+
+    This is for telling which command a message is. It drops and changes
+    words, so nothing that is kept for the user may be taken from it.
+    """
+    text = (text or "").strip().lower().replace("\u2019", "'")
     text = re.sub(r"[.!?]+$", "", text).strip()
     for _ in range(3):
         before = text
         text = _LEAD.sub("", text).strip(" ,")
-        text = _TAIL.sub("", text).strip(" ,")
+        if tail is not None:
+            text = tail.sub("", text).strip(" ,")
         text = re.sub(r"[.!?]+$", "", text).strip()
         if text == before:
             break
     return re.sub(r"\s+", " ", text)
 
 
+def _as_typed(text: str) -> str:
+    """*text* without the wake word and "please" before the command.
+
+    Everything after that stays exactly as it was typed.
+    """
+    text = (text or "").strip()
+    for _ in range(3):
+        shorter = _LEAD.sub("", text).lstrip(" ,")
+        if shorter == text:
+            break
+        text = shorter
+    return text
+
+
 def _media(action: str) -> Callable[[re.Match[str]], QuickCommand]:
     return lambda _m: QuickCommand("media_control", {"action": action})
+
+
+def _snooze(m: re.Match[str]) -> Optional[QuickCommand]:
+    when = m.group("when") or "10 minutes"
+    try:
+        parse_snooze(when)
+    except TimeParseError:
+        return None
+    return QuickCommand(
+        "reminder_set",
+        {
+            "text": m.group("number") or m.group("which") or "last",
+            "when": when,
+            "snooze": True,
+        },
+    )
 
 
 def _set_volume(m: re.Match[str]) -> Optional[QuickCommand]:
@@ -63,6 +117,9 @@ def _lyrics(action: str) -> Callable[[re.Match[str]], QuickCommand]:
     return lambda _m: QuickCommand("lyrics", {"action": action})
 
 
+# The list that "note: ..." adds to.
+_NOTES_LIST = "notes"
+
 _AMOUNT_WORDS = {
     "half a": 0.5,
     "a half": 0.5,
@@ -71,6 +128,30 @@ _AMOUNT_WORDS = {
     "one": 1.0,
     "two": 2.0,
 }
+
+
+#: What someone means by the song that is on, rather than a title.
+_THIS_SONG = re.compile(
+    r"^(?:it|this(?:\s+one)?|that|(?:(?:this|that|the)\s+)?(?:current\s+)?"
+    r"(?:song|track|music)(?:\s+(?:that'?s\s+|that\s+is\s+)?(?:on|playing)(?:\s+now)?)?"
+    r"|what'?s\s+(?:on|playing)(?:\s+now)?)$"
+)
+#: Lyrics to be written or explained, which is the model's work.
+_NOT_A_TITLE = re.compile(
+    r"^(?:an?|my|our|your|some|all|every|any)\s.*\b(?:songs?|tracks?|tunes?|raps?|poems?"
+    r"|verses?|jingles?)\b|\babout\b|\btranslat|\bexplain|\bmean(?:s|ing)?\b"
+    r"|\band\s+(?:then\s+)?(?:tell|say|write|give|show|play|put)\b"
+)
+
+
+def _lyrics_of(m: re.Match[str]) -> Optional[QuickCommand]:
+    """'lyrics to yellow by coldplay'."""
+    song = m.group("song").strip(" \"'")
+    if _THIS_SONG.match(song) or _THIS_SONG.match(normalise(song)):
+        return QuickCommand("lyrics", {"action": "full"})
+    if not song or _NOT_A_TITLE.search(song):
+        return None
+    return QuickCommand("lyrics", {"action": "find", "title": song})
 
 
 def _lyrics_timing(m: re.Match[str]) -> Optional[QuickCommand]:
@@ -237,12 +318,150 @@ _PATTERNS: list[
     ),
     (
         re.compile(
+            r"^(?:(?:show|find|get|give|look\s+up|search\s+for|what\s+are|what're)\s+"
+            r"(?:me\s+)?)?(?:the\s+)?(?:full\s+|whole\s+)?lyrics\s+(?:to|of|for)\s+"
+            r"(?P<song>.+)$"
+        ),
+        _lyrics_of,
+    ),
+    (
+        re.compile(
             r"^(?:(?:list|show)(?:\s+me)?\s+)?(?:all\s+)?(?:my\s+)?reminders$"
             r"|^what\s+reminders\s+do\s+i\s+have$|^any\s+reminders$"
         ),
         lambda _m: QuickCommand("reminder_list"),
     ),
+    # What "note: ..." has put away; see _jot.
+    (
+        re.compile(r"^(?:show|list)(?:\s+me)?\s+(?:my|the)\s+notes$"),
+        lambda _m: QuickCommand("quick_list_show", {"list": _NOTES_LIST}),
+    ),
+    # "snooze", "snooze it for an hour", "snooze the dinner reminder until 5pm"
+    (
+        re.compile(
+            r"^(?:snooze|remind\s+me\s+(?=again\b))"
+            r"(?:\s*(?:(?:(?:the|my|this|that)\s+)?"
+            r"(?:(?P<which>(?!for\b|until\b|till\b|in\b)[^,]{1,60}?)\s+)?"
+            r"reminder(?:\s+#?(?P<number>\d+)(?=$|\s+(?:for|until|till|in)\b))?"
+            r"|again|it|this|that)\b)?"
+            r"(?:\s*(?P<when>\S.*))?$"
+        ),
+        _snooze,
+    ),
 ]
+
+
+# The patterns below read the message as it was typed (see _as_typed), so that
+# what they find can be stored without a word or a mark changed.
+_APOSTROPHE = "['\u2019]"
+# "todo: buy milk", "reminder: call mum at 5pm", "make a note to buy milk".
+_JOT_TASK = re.compile(
+    r"^(?:(?P<todo>to-?\s?do|task)\s*:"
+    rf"|(?P<remind>reminder\s*:|do(?:n{_APOSTROPHE}t|\s+not)\s+let\s+me\s+forget\s+to\b)"
+    r"|(?:make\s+a\s+)?note\s+to\s+self\s*:?\s+to\b"
+    r"|make\s+a\s+note\s+to\b(?!\s+self))"
+    r"\s*(?P<task>\S.*)$",
+    re.IGNORECASE,
+)
+# "note: the wifi code is 1234". Without the colon it can be a request to write notes.
+_JOT_NOTE = re.compile(
+    r"^(?:(?:make\s+a\s+)?note(?:\s+to\s+self|\s+down)?|jot(?:\s+(?:this\s+)?down)?)\s*:"
+    r"\s*(?P<note>\S.*)$",
+    re.IGNORECASE,
+)
+# What may follow the name of the list: said to Jarvis, so not part of the entry.
+_AFTER_LIST = (
+    r"(?:,?\s+(?:for\s+me|(?:would|will|could|can)\s+you|please|pls|thanks"
+    r"|thank\s+you|cheers|now|jarvis|koi))*[\s.!?]*$"
+)
+_ADD_TO_LIST = re.compile(
+    r"^(?:add|put|pop|stick)\s+(?P<item>[^,:;]{1,80}?)\s+(?:to|on|onto)\s+"
+    r"(?:my|the|our)\s+"
+    rf"(?:(?P<list>[a-z](?:[a-z -]|{_APOSTROPHE}){{1,30}}?)\s+list"
+    rf"|(?P<tasks>tasks|to-?\s?dos?)){_AFTER_LIST}",
+    re.IGNORECASE,
+)
+# "add it to ..." and "add milk and eggs to ..." need the model.
+_NOT_ONE_ITEM = re.compile(
+    r"\b(?:and|it|this|that|these|those|them|something|everything|all|items?|entry)\b",
+    re.IGNORECASE,
+)
+
+
+def _says_something(words: str) -> bool:
+    """Whether *words* hold more than marks: "note: ?" notes nothing down."""
+    return re.search(r"\w", words) is not None
+
+
+def _jot(typed: str) -> Optional[QuickCommand]:
+    """Something to note down, with a reminder if it ends with a time.
+
+    *typed* is the message as it was written, and what is noted down is a part
+    of it with nothing changed. Whatever mentions a time that is not plainly
+    when to remind the user goes to the model, so that no time is lost in a
+    list without anyone noticing.
+    """
+    task = _JOT_TASK.match(typed)
+    if task:
+        words = task.group("task").strip()
+        if not _says_something(words):
+            return None
+        if mentions_time(words):
+            if task.group("todo") and re.search(r"\bby\b", words, re.IGNORECASE):
+                return None  # A deadline of a task, which is not when to remind them.
+            return _set_reminder(f"remind me to {words}")
+        if task.group("remind"):
+            return None  # They expect to be reminded, so the model asks when.
+        return QuickCommand("quick_list_add", {"title": words})
+    note = _JOT_NOTE.match(typed)
+    if note:
+        words = note.group("note").strip()
+        if _says_something(words) and not mentions_time(words):
+            return QuickCommand("quick_list_add", {"title": words, "list": _NOTES_LIST})
+        return None
+    add = _ADD_TO_LIST.match(typed)
+    if add:
+        item = add.group("item").strip()
+        name = " ".join((add.group("list") or "").lower().split())
+        name = name.replace("\u2019", "'")
+        if name == "play" or not _says_something(item):
+            return None
+        if not mentions_time(item) and not _NOT_ONE_ITEM.search(item):
+            arguments = {"title": item}
+            if name:
+                arguments["list"] = f"{name} list"
+            return QuickCommand("quick_list_add", arguments)
+    return None
+
+
+def _match_chinese(text: str) -> Optional[QuickCommand]:
+    """The tool call for a short command in Chinese, such as 暫停 or 下一首."""
+    command = chinese_phrases.match_command(text)
+    if command is not None:
+        return QuickCommand(*command)
+    target = chinese_phrases.match_open(text)
+    if target and _names_something_exactly(target):
+        return QuickCommand("open_on_pc", {"target": target})
+    return None
+
+
+def _set_reminder(typed: str) -> Optional[QuickCommand]:
+    """The reminder that *typed* asks for, with the task as it was written."""
+    request = split_reminder_request(typed)
+    if request is not None:
+        task, _due, when = request
+        return QuickCommand("reminder_set", {"text": task, "when": _time_words(when)})
+    repeat = split_repeat_request(typed)
+    if repeat is not None:
+        # The tool explains a repeat it cannot set. Left to the model, one that
+        # was refused could be tried again as a single reminder.
+        return QuickCommand("reminder_set", {"text": repeat[0], "when": repeat[1]})
+    return None
+
+
+def _time_words(when: str) -> str:
+    """A time that was read, in the plain form the reminder tool is given."""
+    return " ".join(when.lower().replace("\u2019", "'").split())
 
 
 def match_quick_command(text: str) -> Optional[QuickCommand]:
@@ -252,16 +471,22 @@ def match_quick_command(text: str) -> Optional[QuickCommand]:
     phrase = normalise(text)
     if not phrase:
         return None
+    in_chinese = _match_chinese(text) if has_chinese(text) else None
+    if in_chinese is not None:
+        return in_chinese
     for pattern, build in _PATTERNS:
-        m = pattern.match(phrase)
+        if build is _lyrics_of:
+            # A song's name is not tidied like a command: see _TITLE_TAIL.
+            m = pattern.match(normalise(text, _TITLE_TAIL))
+            m = m or pattern.match(normalise(text, None))
+        else:
+            m = pattern.match(phrase)
         if m:
             return build(m)
-    request = split_reminder_request(phrase)
-    if request is not None:
-        task, _due, when = request
-        # Keep the user's casing for the reminder text.
-        original = _original_case(text, task)
-        return QuickCommand("reminder_set", {"text": original, "when": when})
+    typed = _as_typed(text)
+    noted = _set_reminder(typed) or _jot(typed)
+    if noted is not None:
+        return noted
     opened = _OPEN_RE.match(phrase)
     if opened and _names_something_exactly(opened.group("target")):
         return QuickCommand("open_on_pc", {"target": opened.group("target")})
@@ -351,7 +576,8 @@ def _asked_something(reply: str) -> bool:
         if trimmed == reply:
             break
         reply = trimmed
-    return bool(_ASKED.search(reply))
+    # A question in Chinese ends in a full-width mark, or has none at all.
+    return bool(_ASKED.search(reply)) or chinese_phrases.asks(reply)
 
 
 def match_acknowledgement(text: str, last_reply: str = "") -> Optional[str]:
@@ -365,6 +591,8 @@ def match_acknowledgement(text: str, last_reply: str = "") -> Optional[str]:
         return None
     if last_reply and _asked_something(last_reply):
         return None
+    if has_chinese(text):
+        return chinese_phrases.acknowledgement(text, last_reply)
     phrase = text.strip().lower().replace("’", "'")
     phrase = re.sub(r"\s+", " ", re.sub(r"[.!,]+", " ", phrase)).strip()
     if _WAKE.match(phrase):
@@ -389,16 +617,29 @@ def _names_something_exactly(target: str) -> bool:
         return False
 
 
-def _original_case(text: str, task: str) -> str:
-    idx = text.lower().find(task.lower())
-    return text[idx : idx + len(task)] if idx >= 0 else task
-
-
 _CODING_MODEL = re.compile(r"\b(opus|sonnet|haiku|fable)\b")
 _EFFORT_LEVEL = r"(low|medium|high|extra[\s-]?high|xhigh|max(?:imum)?)"
 _CODING_EFFORT = re.compile(
     rf"\b{_EFFORT_LEVEL}\s+effort\b|\beffort\s*(?:of|at|to|level|:|=)?\s*{_EFFORT_LEVEL}\b"
 )
+
+
+def _keep_chinese_name(arguments: str, request: str) -> str:
+    """Put back the Chinese name of a file or folder that the model translated.
+
+    An app or a site can go by either name, but nothing on the PC is called
+    "thesis outline" when the user wrote 論文大綱.
+    """
+    wanted = chinese_phrases.match_open(request)
+    if not wanted or not chinese_phrases.names_a_file(wanted):
+        return arguments
+    try:
+        args = json.loads(arguments or "{}")
+    except (TypeError, ValueError):
+        return arguments
+    if not isinstance(args, dict) or has_chinese(str(args.get("target") or "")):
+        return arguments
+    return json.dumps({**args, "target": wanted}, ensure_ascii=False)
 
 
 def complete_arguments(tool: str, arguments: str, request: str) -> str:
@@ -407,8 +648,11 @@ def complete_arguments(tool: str, arguments: str, request: str) -> str:
     The local model sometimes drops "model opus with high effort" from a
     ``start_coding_session`` call while writing the task. Values it did set
     are kept; only a missing model or effort is filled, and only when the
-    request names exactly one.
+    request names exactly one. The name of a file or folder to open is kept in
+    Chinese if it was asked for so.
     """
+    if tool == "open_on_pc" and has_chinese(request):
+        return _keep_chinese_name(arguments, request)
     if tool != "start_coding_session" or not request:
         return arguments
     try:

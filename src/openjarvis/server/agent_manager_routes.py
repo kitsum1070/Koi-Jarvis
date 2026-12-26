@@ -7,7 +7,19 @@ import re as _re
 import threading
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from openjarvis.agents.budget import budget_message, over_budget
 from openjarvis.agents.manager import AgentManager
+from openjarvis.agents.metering import (
+    SpendMeter,
+    record_spend,
+    stop_if_over_budget,
+)
+from openjarvis.agents.schedule import (
+    ScheduleError,
+    check_schedule,
+    schedule_of,
+    schedule_problem,
+)
 from openjarvis.agents.tool_resolver import (
     BROWSER_SUB_TOOLS as _BROWSER_SUB_TOOLS,
 )
@@ -19,6 +31,14 @@ from openjarvis.agents.tool_resolver import (
 )
 from openjarvis.agents.tool_resolver import (
     ensure_registries_populated as _ensure_registries_populated,
+)
+from openjarvis.server.agent_edits import (
+    EditRefused,
+    check_budget,
+    check_type,
+    merge_changes,
+    new_agent_tools_refused,
+    tools_needing_review,
 )
 from openjarvis.server.model_capabilities import is_embed_only_model
 
@@ -89,7 +109,12 @@ class CreateAgentRequest(BaseModel):
 class UpdateAgentRequest(BaseModel):
     name: Optional[str] = None
     agent_type: Optional[str] = None
+    # Replaces every setting. The next three change only what they name, so an
+    # edit made elsewhere in the meantime is kept; prefer them.
     config: Optional[Dict[str, Any]] = None
+    config_changes: Dict[str, Any] = {}
+    tools_on: List[str] = []
+    tools_off: List[str] = []
 
 
 class CreateTaskRequest(BaseModel):
@@ -882,6 +907,8 @@ async def _stream_managed_agent(
     from openjarvis.core.types import Message, Role
 
     agent_id = agent_record["id"]
+    meter = SpendMeter()
+    engine = meter.wrap(engine)
 
     completion_lock = threading.Lock()
     completion_called = False
@@ -889,11 +916,17 @@ async def _stream_managed_agent(
     def _complete_stream() -> None:
         nonlocal completion_called
         with completion_lock:
-            if completion_called or on_complete is None:
+            if completion_called:
                 return
             completion_called = True
         try:
-            on_complete()
+            record_spend(manager, agent_id, meter.take())
+        except Exception:
+            logger.warning("Could not save what a chat used", exc_info=True)
+        try:
+            if on_complete is not None:
+                on_complete()
+            stop_if_over_budget(manager, bus, agent_id)
         except Exception:
             logger.warning("Managed agent stream cleanup failed", exc_info=True)
 
@@ -1643,68 +1676,147 @@ def create_agent_manager_router(
 
     # ── Agent lifecycle ──────────────────────────────────────
 
+    def _shown(agent: Dict[str, Any]) -> Dict[str, Any]:
+        """The agent as the dashboard gets it, with why it cannot run by itself."""
+        return {**agent, "schedule_problem": schedule_problem(agent["config"])}
+
+    def _refuse_over_budget(agent: Dict[str, Any], request: Request) -> None:
+        if over_budget(agent):
+            stop_if_over_budget(
+                manager, getattr(request.app.state, "bus", None), agent["id"]
+            )
+            raise HTTPException(status_code=409, detail=budget_message(agent))
+
+    def _sync_schedules(request: Request) -> None:
+        scheduler = getattr(request.app.state, "agent_scheduler", None)
+        if scheduler:
+            scheduler.sync()
+
+    async def _update_messaging(request: Request) -> None:
+        """Stop a paused agent's messaging, or start a resumed one's."""
+        import asyncio
+
+        from openjarvis.server.channel_restore import get_channel_runtime
+
+        try:
+            await asyncio.to_thread(get_channel_runtime(request.app).follow_agents)
+        except Exception:
+            logger.warning("Messaging could not follow the pause", exc_info=True)
+
     @agents_router.get("")
     async def list_agents():
-        return {"agents": manager.list_agents()}
+        return {"agents": [_shown(agent) for agent in manager.list_agents()]}
+
+    def _refuse_tools(refused: List[str]) -> None:
+        if refused:
+            raise HTTPException(
+                status_code=403,
+                detail=f"These cannot be switched on here: {', '.join(refused)}.",
+            )
+
+    def _create(
+        name: str,
+        agent_type: str,
+        config: Optional[Dict[str, Any]],
+        template_id: Optional[str],
+    ) -> Dict[str, Any]:
+        if template_id:
+            try:
+                agent_type, settings = manager.template_config(template_id, config)
+            except ValueError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from None
+        else:
+            settings = dict(config or {})
+        settings.setdefault("mcp_tools", False)
+        try:
+            check_type(agent_type)
+            check_schedule(settings)
+            check_budget(settings)
+        except (EditRefused, ScheduleError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        _refuse_tools(new_agent_tools_refused(agent_type, settings))
+        return manager.create_agent(name=name, agent_type=agent_type, config=settings)
 
     @agents_router.post("")
     async def create_agent(req: CreateAgentRequest, request: Request):
-        if req.template_id:
-            agent = manager.create_from_template(
-                req.template_id, req.name, overrides=req.config
-            )
-        else:
-            agent = manager.create_agent(
-                name=req.name, agent_type=req.agent_type, config=req.config
-            )
-
-        # Register with scheduler if cron/interval
-        scheduler = getattr(request.app.state, "agent_scheduler", None)
-        sched_type = (req.config or {}).get("schedule_type", "manual")
-        if scheduler and sched_type in ("cron", "interval"):
-            scheduler.register_agent(agent["id"])
-
-        return agent
+        agent = _create(req.name, req.agent_type, req.config, req.template_id)
+        _sync_schedules(request)
+        return _shown(agent)
 
     @agents_router.get("/{agent_id}")
     async def get_agent(agent_id: str):
         agent = manager.get_agent(agent_id)
         if not agent:
             raise HTTPException(status_code=404, detail="Agent not found")
-        return agent
+        return _shown(agent)
 
     @agents_router.patch("/{agent_id}")
-    async def update_agent(agent_id: str, req: UpdateAgentRequest):
-        if not manager.get_agent(agent_id):
+    async def update_agent(agent_id: str, req: UpdateAgentRequest, request: Request):
+        agent = manager.get_agent(agent_id)
+        if not agent:
             raise HTTPException(status_code=404, detail="Agent not found")
-        kwargs: Dict[str, Any] = {}
+        before = agent["config"]
+        base = before if req.config is None else req.config
+        after = merge_changes(base, req.config_changes, req.tools_on, req.tools_off)
+        rescheduled = schedule_of(after) != schedule_of(before)
+        try:
+            if req.agent_type not in (None, agent["agent_type"]):
+                check_type(req.agent_type)
+            if rescheduled:
+                check_schedule(after)
+            if after.get("max_cost") != before.get("max_cost"):
+                check_budget(after)
+        except (EditRefused, ScheduleError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        _refuse_tools(tools_needing_review(before, after))
+        kwargs: Dict[str, Any] = {"config": after}
         if req.name is not None:
             kwargs["name"] = req.name
         if req.agent_type is not None:
             kwargs["agent_type"] = req.agent_type
-        if req.config is not None:
-            kwargs["config"] = req.config
-        return manager.update_agent(agent_id, **kwargs)
+        updated = manager.update_agent(agent_id, **kwargs)
+        released = updated["status"] == "budget_exceeded" and not over_budget(updated)
+        if released:
+            updated = manager.update_agent(agent_id, status="idle")
+        elif manager.stop_if_over_budget(agent_id):
+            updated = manager.get_agent(agent_id)
+        scheduler = getattr(request.app.state, "agent_scheduler", None)
+        if scheduler and (rescheduled or released):
+            scheduler.register_agent(agent_id)
+        return _shown(updated)
 
     @agents_router.delete("/{agent_id}")
-    async def delete_agent(agent_id: str):
+    async def delete_agent(agent_id: str, request: Request):
+        import asyncio
+
+        from openjarvis.server.channel_restore import get_channel_runtime
+
         if not manager.get_agent(agent_id):
             raise HTTPException(status_code=404, detail="Agent not found")
         manager.delete_agent(agent_id)
+        try:
+            await asyncio.to_thread(
+                get_channel_runtime(request.app).stop_agent, agent_id
+            )
+        except Exception:
+            logger.warning("Stopping the channels of %s failed", agent_id)
         return {"status": "archived"}
 
     @agents_router.post("/{agent_id}/pause")
-    async def pause_agent(agent_id: str):
+    async def pause_agent(agent_id: str, request: Request):
         if not manager.get_agent(agent_id):
             raise HTTPException(status_code=404, detail="Agent not found")
         manager.pause_agent(agent_id)
+        await _update_messaging(request)
         return {"status": "paused"}
 
     @agents_router.post("/{agent_id}/resume")
-    async def resume_agent(agent_id: str):
+    async def resume_agent(agent_id: str, request: Request):
         if not manager.get_agent(agent_id):
             raise HTTPException(status_code=404, detail="Agent not found")
         manager.resume_agent(agent_id)
+        _sync_schedules(request)
+        await _update_messaging(request)
         return {"status": "idle"}
 
     @agents_router.post("/{agent_id}/run")
@@ -1714,6 +1826,7 @@ def create_agent_manager_router(
             raise HTTPException(status_code=404, detail="Agent not found")
         if agent["status"] == "archived":
             raise HTTPException(status_code=400, detail="Agent is archived")
+        _refuse_over_budget(agent, request)
 
         # Auto-recover from error/needs_attention state
         if agent["status"] in ("error", "needs_attention"):
@@ -1724,6 +1837,7 @@ def create_agent_manager_router(
             manager.start_tick(agent_id)
         except ValueError:
             raise HTTPException(status_code=409, detail="Agent is already running")
+        _sync_schedules(request)
 
         # Re-use the server's engine + model so we don't pick a
         # random model from Ollama's list.
@@ -1763,10 +1877,9 @@ def create_agent_manager_router(
                     exc_info=True,
                 )
                 try:
-                    manager.end_tick(agent_id)
+                    manager.end_tick(agent_id, "error")
                 except Exception:
                     pass
-                manager.update_agent(agent_id, status="error")
                 manager.update_summary_memory(
                     agent_id,
                     f"ERROR: {exc}",
@@ -1789,10 +1902,11 @@ def create_agent_manager_router(
     # ── Recover ──────────────────────────────────────────────
 
     @agents_router.post("/{agent_id}/recover")
-    def recover_agent(agent_id: str):
+    def recover_agent(agent_id: str, request: Request):
         if not manager.get_agent(agent_id):
             raise HTTPException(status_code=404, detail="Agent not found")
         checkpoint = manager.recover_agent(agent_id)
+        _sync_schedules(request)
         return {"recovered": True, "checkpoint": checkpoint}
 
     # ── Tasks ────────────────────────────────────────────────
@@ -1882,6 +1996,19 @@ def create_agent_manager_router(
             logger.warning("Stopping channel binding %s failed", binding_id)
         return {"status": "unbound"}
 
+    @agents_router.post("/{agent_id}/channels/{binding_id}/restart")
+    async def restart_channel(agent_id: str, binding_id: str, request: Request):
+        import asyncio
+
+        from openjarvis.server.channel_restore import get_channel_runtime
+
+        bindings = manager.list_channel_bindings(agent_id)
+        binding = next((b for b in bindings if b["id"] == binding_id), None)
+        if binding is None:
+            raise HTTPException(status_code=404, detail="Channel not found")
+        runtime = get_channel_runtime(request.app)
+        return await asyncio.to_thread(runtime.restart_binding, binding)
+
     # ── Messaging ────────────────────────────────────────────
 
     @agents_router.get("/{agent_id}/messages")
@@ -1893,6 +2020,8 @@ def create_agent_manager_router(
         agent_record = manager.get_agent(agent_id)
         if not agent_record:
             raise HTTPException(status_code=404, detail="Agent not found")
+        if req.stream or req.mode == "immediate":
+            _refuse_over_budget(agent_record, request)
 
         # Auto-recover error-state agents on immediate messages
         if req.mode == "immediate" and agent_record["status"] in (
@@ -1983,10 +2112,9 @@ def create_agent_manager_router(
                         exc_info=True,
                     )
                     try:
-                        manager.end_tick(agent_id)
+                        manager.end_tick(agent_id, "error")
                     except Exception:
                         pass
-                    manager.update_agent(agent_id, status="error")
                     manager.update_summary_memory(
                         agent_id,
                         f"ERROR: {exc}",
@@ -2035,7 +2163,7 @@ def create_agent_manager_router(
         if agent is None:
             raise HTTPException(status_code=404, detail="Agent not found")
         return {
-            "agent": agent,
+            "agent": _shown(agent),
             "tasks": manager.list_tasks(agent_id),
             "channels": manager.list_channel_bindings(agent_id),
             "messages": manager.list_messages(agent_id),
@@ -2132,11 +2260,21 @@ def create_agent_manager_router(
 
     @templates_router.get("")
     async def list_templates():
-        return {"templates": AgentManager.list_templates()}
+        templates = AgentManager.list_templates()
+        for template in templates:
+            template["held_back"] = new_agent_tools_refused(
+                template.get("agent_type", ""),
+                {"tools": template.get("tools"), "mcp_tools": False},
+            )
+        return {"templates": templates}
 
     @templates_router.post("/{template_id}/instantiate")
-    async def instantiate_template(template_id: str, req: CreateAgentRequest):
-        return manager.create_from_template(template_id, req.name, overrides=req.config)
+    async def instantiate_template(
+        template_id: str, req: CreateAgentRequest, request: Request
+    ):
+        agent = _create(req.name, req.agent_type, req.config, template_id)
+        _sync_schedules(request)
+        return _shown(agent)
 
     # ── Global agent endpoints ───────────────────────────────
 

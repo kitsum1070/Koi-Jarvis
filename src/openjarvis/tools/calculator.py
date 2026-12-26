@@ -125,6 +125,8 @@ class CalculatorTool(BaseTool):
                 "Evaluate a mathematical expression safely."
                 " Supports arithmetic, math functions"
                 " (sqrt, log, sin, cos), and constants."
+                " Between two times of day, count in minutes:"
+                " (21*60) - (20*60+3)."
             ),
             parameters={
                 "type": "object",

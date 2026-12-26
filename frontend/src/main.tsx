@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import App from './App';
+import { RestartStatus } from './components/Settings/Restart';
 import './index.css';
 
 function applyTheme() {
@@ -28,7 +29,7 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ErrorBoundary>
       <BrowserRouter>
-        <App />
+        <RestartStatus><App /></RestartStatus>
       </BrowserRouter>
     </ErrorBoundary>
   </StrictMode>,

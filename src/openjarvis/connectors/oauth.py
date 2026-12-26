@@ -41,6 +41,9 @@ class OAuthProvider:
     scopes: List[str]
     setup_url: str  # URL where user creates OAuth credentials
     setup_hint: str  # One-line instruction for setup
+    # The same for signing in through the dashboard, where the provider returns
+    # to the server. "{redirect_uri}" stands for that address.
+    web_setup_hint: str = ""
     callback_port: int = 8789
     callback_host: str = "127.0.0.1"
     callback_path: str = "/callback"
@@ -113,6 +116,7 @@ OAUTH_PROVIDERS: Dict[str, OAuthProvider] = {
         scopes=["user-read-recently-played"],
         setup_url="https://developer.spotify.com/dashboard",
         setup_hint=("Create an app, add redirect URI: http://127.0.0.1:8888/callback"),
+        web_setup_hint="Create an app, add redirect URI: {redirect_uri}",
         callback_port=8888,
         token_auth="basic",
         connector_ids=("spotify",),
@@ -661,6 +665,52 @@ def _exchange_token(
     tokens = resp.json()
     require_access_token(tokens)
     return tokens
+
+
+def refresh_provider_token(provider: OAuthProvider, path: str) -> str:
+    """Exchange the refresh token saved at *path* for a new access token.
+
+    The file keeps its other fields. Providers that rotate refresh tokens have
+    the new one saved too.
+    """
+    import httpx
+
+    saved = load_tokens(path) or {}
+    creds = get_client_credentials(provider)
+    client_id = saved.get("client_id") or (creds[0] if creds else "")
+    client_secret = saved.get("client_secret") or (creds[1] if creds else "")
+    refresh_token = saved.get("refresh_token")
+    if not (refresh_token and client_id and client_secret):
+        raise RuntimeError(
+            f"No {provider.display_name} refresh token saved; "
+            "re-run the connector OAuth flow."
+        )
+
+    data: Dict[str, str] = {
+        "refresh_token": refresh_token,
+        "grant_type": "refresh_token",
+    }
+    headers: Dict[str, str] = {}
+    if provider.token_auth == "basic":
+        basic = base64.b64encode(f"{client_id}:{client_secret}".encode()).decode()
+        headers["Authorization"] = f"Basic {basic}"
+    else:
+        data["client_id"] = client_id
+        data["client_secret"] = client_secret
+
+    resp = httpx.post(provider.token_endpoint, data=data, headers=headers, timeout=30.0)
+    if resp.status_code >= 400:
+        raise RuntimeError(
+            f"{provider.display_name} token refresh failed ({resp.status_code})"
+        )
+    tokens = resp.json()
+    access_token = require_access_token(tokens)
+    saved.update(
+        access_token=access_token,
+        refresh_token=tokens.get("refresh_token") or refresh_token,
+    )
+    save_tokens(path, saved)
+    return access_token
 
 
 def run_connector_oauth(

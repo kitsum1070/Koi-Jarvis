@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import type { SpeechState } from '../../hooks/useSpeech';
+import type { SpeechState } from '../../lib/dictation';
 
 interface MicButtonProps {
   state: SpeechState;

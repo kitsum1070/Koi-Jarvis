@@ -53,6 +53,25 @@ export function getAgentSchedule(agent: AgentScheduleSource): AgentSchedule {
   };
 }
 
+/** Pick the wizard option that shows a template's schedule as it will run. */
+export function wizardSchedule(type: unknown, value: unknown): AgentScheduleConfig {
+  const current = scheduleValue(value)?.trim() ?? '';
+  if (type === 'interval') {
+    const { value: seconds } = normalizeAgentSchedule('interval', current);
+    const hours = Number(seconds) / 3600;
+    return { type: Number.isInteger(hours) && hours <= 24 ? 'hourly' : 'interval', value: seconds };
+  }
+  if (type === 'cron') {
+    return { type: isDailyCron(current) ? 'daily' : isWeeklyCron(current) ? 'weekly' : 'cron', value: current };
+  }
+  return { type: 'manual', value: '' };
+}
+
+/** The starting value when the wizard's schedule option changes. */
+export function defaultScheduleValue(type: string): string {
+  return type === 'cron' ? DEFAULT_DAILY_CRON : normalizeAgentSchedule(type, '').value;
+}
+
 /** Convert the launch wizard's friendly presets to a valid API schedule. */
 export function normalizeAgentSchedule(type: string, value: unknown): AgentScheduleConfig {
   const current = scheduleValue(value)?.trim() ?? '';

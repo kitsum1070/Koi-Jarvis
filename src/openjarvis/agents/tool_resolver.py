@@ -312,6 +312,34 @@ def _normalized_tool_config(tool_config: Any) -> list[Any]:
         return []
 
 
+def configured_tool_names(tool_config: Any) -> set[str]:
+    """The names of the tools an agent's ``tools`` setting asks for."""
+    names: set[str] = set()
+    for entry in _normalized_tool_config(tool_config):
+        if isinstance(entry, Mapping):
+            names.add(_spec_name(entry))
+        elif isinstance(entry, str):
+            names.update(BROWSER_SUB_TOOLS if entry == "browser" else (entry,))
+    return names - {""}
+
+
+def switch_tools(tool_config: Any, on: Iterable[str], off: Iterable[str]) -> list[Any]:
+    """An agent's ``tools`` setting with some tools switched on and others off.
+
+    Entries that stay are kept as they are, since a tool can carry its own
+    description.
+    """
+
+    def name(entry: Any) -> Any:
+        return _spec_name(entry) if isinstance(entry, Mapping) else entry
+
+    entries = _normalized_tool_config(tool_config)
+    dropped = set(off)
+    kept = [entry for entry in entries if name(entry) not in dropped]
+    present = {name(entry) for entry in kept}
+    return [*kept, *(tool for tool in dict.fromkeys(on) if tool not in present)]
+
+
 def resolve_agent_tools(
     agent_record: Mapping[str, Any],
     *,

@@ -2,9 +2,27 @@
 
 from __future__ import annotations
 
+import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+
+
+@pytest.fixture
+def write_model_state(tmp_openjarvis_home: Path) -> Callable[..., Path]:
+    """Write a model's state file under the name ``pull-model.sh`` gives it.
+
+    On Windows, Git Bash and WSL store the colon in a model name as U+F03A.
+    """
+
+    def write(model: str, state: str, contents: str = "") -> Path:
+        name = model.replace(":", "\uf03a") if sys.platform == "win32" else model
+        path = tmp_openjarvis_home / ".state" / "models" / f"{name}.{state}"
+        path.write_text(contents)
+        return path
+
+    return write
 
 
 @pytest.fixture

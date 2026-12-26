@@ -23,6 +23,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from openjarvis.connectors._stubs import BaseConnector, Document, SyncStatus
 from openjarvis.core.registry import ConnectorRegistry
+from openjarvis.core.utils import clock_time
 from openjarvis.tools._stubs import ToolSpec
 
 # ---------------------------------------------------------------------------
@@ -188,6 +189,7 @@ class AppleCalendarConnector(BaseConnector):
     connector_id = "apple_calendar"
     display_name = "Apple Calendar"
     auth_type = "local"
+    macos_only = True
 
     def __init__(
         self,
@@ -239,12 +241,13 @@ class AppleCalendarConnector(BaseConnector):
             start_ts, end_ts, start_tz, bool(all_day)
         )
 
+        day = f"{start_dt:%A, %B} {start_dt.day} {start_dt.year}"
         if all_day:
-            date_str = start_dt.strftime("%A, %B %-d %Y (all day)")
+            date_str = f"{day} (all day)"
         else:
-            date_str = start_dt.strftime("%A, %B %-d %Y at %-I:%M %p")
+            date_str = f"{day} at {clock_time(start_dt)}"
             if end_dt:
-                date_str += end_dt.strftime(" – %-I:%M %p")
+                date_str += f" - {clock_time(end_dt)}"
             if start_tz and start_tz != "_float":
                 date_str += f" ({start_tz})"
 

@@ -6,7 +6,8 @@ import builtins
 import sys
 from unittest.mock import MagicMock
 
-from openjarvis.tools.pdf_tool import PDFExtractTool, _parse_pages
+from openjarvis.tools.pdf_tool import PDFExtractTool
+from openjarvis.tools.storage.readers import page_numbers
 
 
 class TestPDFExtractTool:
@@ -169,29 +170,29 @@ class TestPDFExtractTool:
 
 class TestParsePages:
     def test_single_page(self):
-        assert _parse_pages("3", 10) == [2]
+        assert page_numbers("3", 10) == [2]
 
     def test_range(self):
-        assert _parse_pages("1-5", 10) == [0, 1, 2, 3, 4]
+        assert page_numbers("1-5", 10) == [0, 1, 2, 3, 4]
 
     def test_comma_separated(self):
-        assert _parse_pages("1,3,5", 10) == [0, 2, 4]
+        assert page_numbers("1,3,5", 10) == [0, 2, 4]
 
     def test_mixed(self):
-        result = _parse_pages("1-3,5", 10)
+        result = page_numbers("1-3,5", 10)
         assert result == [0, 1, 2, 4]
 
     def test_out_of_range_clamped(self):
         # Page 20 is out of range for a 5-page doc
-        assert _parse_pages("20", 5) == []
+        assert page_numbers("20", 5) == []
 
     def test_range_clamped_to_total(self):
         # "1-100" on a 3-page doc should only return 3 pages
-        assert _parse_pages("1-100", 3) == [0, 1, 2]
+        assert page_numbers("1-100", 3) == [0, 1, 2]
 
     def test_duplicates_removed(self):
-        result = _parse_pages("1,1,2,2", 5)
+        result = page_numbers("1,1,2,2", 5)
         assert result == [0, 1]
 
     def test_empty_string(self):
-        assert _parse_pages("", 5) == []
+        assert page_numbers("", 5) == []

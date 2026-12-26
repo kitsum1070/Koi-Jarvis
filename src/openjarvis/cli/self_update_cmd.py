@@ -1,21 +1,14 @@
-"""`jarvis self-update` — upgrade OpenJarvis to the latest release.
+"""`jarvis self-update`: bring a Git checkout up to date.
 
-Runs the right upgrade command for how the user installed OpenJarvis:
-
-- PyPI installs get ``pip install --upgrade openjarvis``.
-- uv-tool installs get ``uv tool upgrade openjarvis``.
-- Editable Git checkouts recover release-tag history, fast-forward, and rebuild
-  OpenJarvis in the running environment. The inexact sync preserves packages
-  previously installed through extras and dependency groups.
-
-The detection logic is shared with the post-command "new version
-available" hint in ``_version_check.py`` so both surfaces stay in sync.
+Recovers release-tag history, fast-forwards, and rebuilds the package in the
+running environment. The inexact sync preserves packages previously installed
+through extras and dependency groups. Copies installed any other way are not
+updated (see ``_install_detect.py``).
 """
 
 from __future__ import annotations
 
 import os
-import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -24,6 +17,9 @@ import click
 
 import openjarvis
 from openjarvis.cli._install_detect import detect_install
+
+_REPOSITORY = "https://github.com/kitsum1070/Koi-Jarvis"
+_SETUP = Path("scripts", "setup.ps1")
 
 
 def _update_git_checkout(repo_root: Path) -> int:
@@ -89,19 +85,28 @@ def _update_git_checkout(repo_root: Path) -> int:
     return result.returncode
 
 
+def _setup_hint(repo_root: Path) -> str:
+    """How to rebuild what is not Python: the dashboard's packages and Koi."""
+    if sys.platform != "win32" or not (repo_root / _SETUP).is_file():
+        return ""
+    return (
+        "To update the dashboard's packages and Koi as well, quit Jarvis, open "
+        f"PowerShell in {repo_root} and run:\n"
+        f"  powershell -ExecutionPolicy Bypass -File .\\{_SETUP}"
+    )
+
+
 @click.command(
     "self-update",
     help=(
-        "Upgrade Koi-Jarvis to the latest release. Detects how you "
-        "installed (pip, uv tool, editable git) and runs the right "
-        "command. Use --check to only print the upgrade command "
-        "without running it."
+        "Update Koi-Jarvis from the Git repository it was cloned from. "
+        "Use --check to see what would be done without doing it."
     ),
 )
 @click.option(
     "--check",
     is_flag=True,
-    help="Print the upgrade command that would run, without executing it.",
+    help="Show what would be done, without doing it.",
 )
 @click.option(
     "--yes",
@@ -111,56 +116,41 @@ def _update_git_checkout(repo_root: Path) -> int:
 )
 def self_update(check: bool, yes: bool) -> None:
     info = detect_install()
-    current = openjarvis.__version__
 
-    click.echo(f"Current Koi-Jarvis version: v{current}")
-    click.echo(f"Install method: {info.kind}")
-    if info.kind == "editable-git":
-        click.echo(f"Repository: {info.repo_root}")
-        click.echo(
-            "Upgrade plan: restore release-tag history, git pull --ff-only, "
-            "then rebuild Koi-Jarvis while preserving installed extras."
+    click.echo(f"Current Koi-Jarvis version: v{openjarvis.__version__}")
+    if info.repo_root is None:
+        raise click.ClickException(
+            "This copy was not installed from a Git checkout, so it cannot "
+            f"update itself. Clone {_REPOSITORY} and follow its README."
         )
-    else:
-        click.echo(f"Upgrade command: {info.upgrade_command}")
+    click.echo(f"Repository: {info.repo_root}")
+    click.echo(
+        "Upgrade plan: restore release-tag history, git pull --ff-only, "
+        "then rebuild Koi-Jarvis while preserving installed extras."
+    )
 
     if check:
         return
 
-    if info.kind == "unknown":
-        click.echo(
-            "\nCould not determine install method with confidence. The "
-            "command above is a best guess; verify it matches how you "
-            "installed before running.",
-            err=True,
-        )
-
     if not yes:
-        if not click.confirm("\nRun the upgrade command now?", default=True):
+        if not click.confirm("\nUpdate now?", default=True):
             click.echo("Aborted.")
             sys.exit(1)
 
-    if info.kind == "editable-git":
-        click.echo("\nUpdating the source checkout...\n")
-    else:
-        click.echo(f"\n→ {info.upgrade_command}\n")
-
+    click.echo("\nUpdating the source checkout...\n")
     try:
-        if info.kind == "editable-git":
-            if info.repo_root is None:
-                raise click.ClickException("Could not locate the editable checkout.")
-            returncode = _update_git_checkout(info.repo_root)
-        else:
-            returncode = subprocess.run(shlex.split(info.upgrade_command)).returncode
+        returncode = _update_git_checkout(info.repo_root)
     except OSError as exc:
         raise click.ClickException(f"Could not run the upgrade: {exc}") from exc
 
     if returncode != 0:
         click.echo(
-            f"\nUpgrade command exited with code {returncode}. "
-            "Inspect the output above for the failure mode.",
+            f"\nThe update stopped with exit code {returncode}. "
+            "The output above says why.",
             err=True,
         )
         sys.exit(returncode)
 
     click.echo("\nUpgrade complete. Re-run `jarvis --version` to confirm.")
+    if hint := _setup_hint(info.repo_root):
+        click.echo(hint)

@@ -2,6 +2,7 @@
 
 pub mod backend_enum;
 pub mod bm25;
+mod chinese;
 pub mod colbert;
 pub mod faiss;
 pub mod hybrid;

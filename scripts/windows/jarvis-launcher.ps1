@@ -5,6 +5,10 @@
 #                    is already open is reused, so clicking again reopens only what
 #                    you closed and brings the dashboard to the front.
 #   -Open dashboard  Open only the dashboard (the buddy's tray menu uses this).
+#   -Open koi        Open the buddy again in place of the one that is open (the buddy's
+#                    "Restart Jarvis"). That one closes once the new one is there. The
+#                    server is started if it is down, unless $env:OPENJARVIS_STARTING
+#                    is 1: then it is already on its way.
 #   -Open stop       Close the buddy and the dashboard and stop the server
 #                    (the buddy's "Quit Jarvis").
 #
@@ -25,7 +29,7 @@
 # State and log: %USERPROFILE%\.openjarvis\launcher (or $env:OPENJARVIS_HOME\launcher)
 
 param(
-    [ValidateSet('all', 'dashboard', 'stop')]
+    [ValidateSet('all', 'dashboard', 'koi', 'stop')]
     [string]$Open = 'all',
     [switch]$SplashShown
 )
@@ -358,10 +362,11 @@ namespace OpenJarvisLauncher {
 
 # With -ServerStarting the buddy says Jarvis is waking up and holds messages
 # until the server answers, instead of offering to start a second one.
-function Start-Buddy([switch]$ServerStarting) {
-    if (Get-BuddyProcesses) { return }
+# With -Replace it opens next to the one that is open, which then makes way.
+function Start-Buddy([switch]$ServerStarting, [switch]$Replace) {
+    if (-not $Replace -and (Get-BuddyProcesses)) { return }
     Write-Log 'Starting the desktop buddy'
-    # Lets the buddy's tray offer "Open dashboard" and "Quit Jarvis".
+    # Lets the buddy's tray offer "Open dashboard", "Restart Jarvis" and "Quit Jarvis".
     $env:OPENJARVIS_LAUNCHER = $LauncherVbs
     if ($ServerStarting) { $env:OPENJARVIS_STARTING = '1' }
     try {
@@ -447,11 +452,13 @@ if (-not (Test-Path $Jarvis)) {
 
 # One launch at a time, so the sign-in start and a quick click don't race.
 $launchMutex = New-Object System.Threading.Mutex($false, 'Local\OpenJarvisLauncher')
+$opensDashboard = $Open -in 'all', 'dashboard'
+$serverComing = $Open -eq 'koi' -and $env:OPENJARVIS_STARTING -eq '1'
 if ($Open -ne 'stop') {
     Set-Content -Path $LaunchRequest -Value (Get-Date -Format o) -Encoding Ascii
 }
 try {
-    if ($Open -ne 'stop' -and -not $SplashShown) { Show-Splash }
+    if ($opensDashboard -and -not $SplashShown) { Show-Splash }
     # Another launch or a stop is still running: the splash stays up meanwhile.
     if (-not (Lock-Launcher $launchMutex 0)) {
         if ($Open -ne 'stop') { Set-SplashStep "Waiting for the previous launch to finish$([char]0x2026)" }
@@ -462,23 +469,28 @@ try {
     $script:BrowserOpened = $false
     try {
         $apiUp = Test-Url $ApiHealth
-        if (-not $apiUp) {
+        if (-not $apiUp -and -not $serverComing) {
             Remove-Item -Path $ServerMarker -Force -ErrorAction SilentlyContinue
         }
         if ($Open -ne 'stop') {
             # The server is the slow part, so it starts first and everything
             # else starts while it loads.
-            if (-not $apiUp) {
+            if (-not $apiUp -and -not $serverComing) {
                 Start-Ollama
                 Set-SplashStep "Starting the Jarvis server$([char]0x2026)"
                 Start-Api
             }
             Start-Frontend
-            if ($Open -eq 'all') { Start-Buddy -ServerStarting:(-not $apiUp) }
+            if ($Open -ne 'dashboard') {
+                Start-Buddy -ServerStarting:(-not $apiUp) -Replace:($Open -eq 'koi')
+            }
         }
         switch ($Open) {
             'stop' {
                 Stop-All
+            }
+            'koi' {
+                $watch = $UseAppWindow -and ($apiUp -or (Wait-Api))
             }
             default {
                 if ($apiUp -or (Wait-Api)) {
@@ -490,7 +502,7 @@ try {
                 }
             }
         }
-        if ($Open -ne 'stop') {
+        if ($opensDashboard) {
             if ($script:BrowserOpened) {
                 Hide-Splash
             } elseif ($watch -and ((Wait-DashboardWindow 20) -or (Get-DashboardWindowProcesses))) {

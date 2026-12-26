@@ -5,13 +5,17 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import httpx
 import pytest
 import respx
 
-from openjarvis.lyrics.providers import LRCLIB_URL
-
-from .test_service import LRC, _no_youtube_music, play, session, svc  # noqa: F401
+from .test_service import (  # noqa: F401
+    _no_youtube_music,
+    lrclib_has,
+    play,
+    record,
+    session,
+    svc,
+)
 
 EXAMPLE = (
     Path(__file__).resolve().parents[2]
@@ -40,21 +44,7 @@ def test_snapshot_matches_the_buddy_example(svc):  # noqa: F811
     if not EXAMPLE.exists():
         pytest.skip("buddy sources are not in this checkout")
     svc.store.update_settings(online=True)
-    respx.get(f"{LRCLIB_URL}/api/get").mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "id": 7,
-                "trackName": "Song",
-                "artistName": "Artist",
-                "albumName": "",
-                "duration": 201,
-                "instrumental": False,
-                "syncedLyrics": LRC,
-                "plainLyrics": "one\ntwo\nthree",
-            },
-        )
-    )
+    lrclib_has(record())
     play(svc, session())
 
     example = json.loads(EXAMPLE.read_text(encoding="utf-8"))

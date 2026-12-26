@@ -13,6 +13,9 @@ from typing import Dict, Optional
 
 from openjarvis.core import config
 
+# Windows file names cannot hold a colon, so Git Bash and WSL store this instead.
+_WINDOWS_COLON = "\uf03a"
+
 
 @dataclass(slots=True)
 class BgStatus:
@@ -71,7 +74,7 @@ def get_status(home: Optional[Path] = None) -> BgStatus:
         for f in models_dir.iterdir():
             if f.suffix not in (".downloading", ".ready", ".failed"):
                 continue
-            model_id = f.name[: -len(f.suffix)]
+            model_id = f.name[: -len(f.suffix)].replace(_WINDOWS_COLON, ":")
             new_state = f.suffix.lstrip(".")
             current = seen.get(model_id, "")
             # Precedence: ready > failed > downloading

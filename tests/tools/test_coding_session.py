@@ -32,6 +32,18 @@ def test_resolve_folder_by_name_and_limits(roots, tmp_path):
         cs.resolve_folder("nothing like it", roots)
 
 
+def test_resolve_folder_tells_chinese_names_apart(tmp_path):
+    for name in ("論文大綱", "實習報告", "OpenJarvis"):
+        (tmp_path / name).mkdir()
+    roots = [str(tmp_path)]
+    assert cs.resolve_folder("實習報告", roots).name == "實習報告"
+    assert cs.resolve_folder("我的論文大綱資料夾", roots).name == "論文大綱"
+    assert cs.resolve_folder("論文", roots).name == "論文大綱"
+    for unknown in ("旅行計劃", "！？", "the project"):
+        with pytest.raises(cs.SessionError):
+            cs.resolve_folder(unknown, roots)
+
+
 def test_build_args_passes_model_effort_and_task():
     args = cs.build_args("claude.exe", "Investigate the tasks bug", "opus", "high")
     assert args[:5] == ["claude.exe", "--model", "opus", "--effort", "high"]

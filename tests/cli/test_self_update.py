@@ -9,42 +9,40 @@ from __future__ import annotations
 
 from pathlib import Path
 from subprocess import CompletedProcess
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from click.testing import CliRunner
 
 from openjarvis.cli._install_detect import InstallInfo
-from openjarvis.cli.self_update_cmd import self_update
+from openjarvis.cli.self_update_cmd import _setup_hint, self_update
 
 
-def _mock_info(kind: str = "pypi") -> InstallInfo:
-    return InstallInfo(
-        kind=kind,
-        upgrade_command={
-            "pypi": "pip install --upgrade openjarvis",
-            "uv-tool": "uv tool upgrade openjarvis",
-            "editable-git": "jarvis self-update",
-            "unknown": "pip install --upgrade openjarvis",
-        }[kind],
-        repo_root=Path("/tmp/repo with spaces") if kind == "editable-git" else None,
-    )
+def _mock_info(kind: str = "editable-git") -> InstallInfo:
+    if kind != "editable-git":
+        return InstallInfo(kind)
+    return InstallInfo(kind, "jarvis self-update", Path("/tmp/repo with spaces"))
 
 
-def test_check_flag_prints_command_and_exits_clean():
-    with patch(
-        "openjarvis.cli.self_update_cmd.detect_install",
-        return_value=_mock_info("pypi"),
+def test_check_shows_the_plan_and_runs_nothing():
+    with (
+        patch(
+            "openjarvis.cli.self_update_cmd.detect_install",
+            return_value=_mock_info(),
+        ),
+        patch("openjarvis.cli.self_update_cmd.subprocess.run") as mock_run,
     ):
-        runner = CliRunner()
-        result = runner.invoke(self_update, ["--check"])
+        result = CliRunner().invoke(self_update, ["--check"])
     assert result.exit_code == 0
-    assert "pip install --upgrade openjarvis" in result.output
-    assert "Install method: pypi" in result.output
+    assert "git pull --ff-only" in result.output
+    assert "repo with spaces" in result.output
+    mock_run.assert_not_called()
 
 
-@pytest.mark.parametrize("kind", ["pypi", "editable-git"])
-def test_check_does_not_invoke_subprocess(kind):
+@pytest.mark.parametrize("args", [["--check"], ["-y"], []])
+@pytest.mark.parametrize("kind", ["pypi", "uv-tool", "unknown"])
+def test_a_copy_that_is_not_a_checkout_is_left_alone(kind, args):
+    """The ``openjarvis`` package on PyPI is a different project."""
     with (
         patch(
             "openjarvis.cli.self_update_cmd.detect_install",
@@ -52,29 +50,25 @@ def test_check_does_not_invoke_subprocess(kind):
         ),
         patch("openjarvis.cli.self_update_cmd.subprocess.run") as mock_run,
     ):
-        CliRunner().invoke(self_update, ["--check"])
+        result = CliRunner().invoke(self_update, args)
+    assert result.exit_code == 1
+    assert "cannot update itself" in result.output
+    assert "pip" not in result.output
     mock_run.assert_not_called()
 
 
-def test_yes_skips_confirmation_and_runs():
-    mock_proc = MagicMock(returncode=0)
-    with (
-        patch(
-            "openjarvis.cli.self_update_cmd.detect_install",
-            return_value=_mock_info("pypi"),
-        ),
-        patch(
-            "openjarvis.cli.self_update_cmd.subprocess.run",
-            return_value=mock_proc,
-        ) as mock_run,
-    ):
-        result = CliRunner().invoke(self_update, ["-y"])
-    assert result.exit_code == 0
-    mock_run.assert_called_once()
-    # PyPI path uses shlex.split (no shell=True)
-    args, kwargs = mock_run.call_args
-    assert kwargs.get("shell") is not True
-    assert args[0] == ["pip", "install", "--upgrade", "openjarvis"]
+@pytest.mark.parametrize(
+    "platform, script, said",
+    [("win32", True, True), ("win32", False, False), ("linux", True, False)],
+)
+def test_windows_is_told_how_to_update_koi(
+    tmp_path, monkeypatch, platform, script, said
+):
+    if script:
+        (tmp_path / "scripts").mkdir()
+        (tmp_path / "scripts" / "setup.ps1").touch()
+    monkeypatch.setattr("openjarvis.cli.self_update_cmd.sys.platform", platform)
+    assert ("setup.ps1" in _setup_hint(tmp_path)) is said
 
 
 @pytest.mark.parametrize("shallow", ["true", "false"])
@@ -88,7 +82,7 @@ def test_editable_git_repairs_history_and_rebuilds_active_venv(monkeypatch, shal
     with (
         patch(
             "openjarvis.cli.self_update_cmd.detect_install",
-            return_value=_mock_info("editable-git"),
+            return_value=_mock_info(),
         ),
         patch(
             "openjarvis.cli.self_update_cmd.subprocess.run",
@@ -114,7 +108,7 @@ def test_editable_git_repairs_history_and_rebuilds_active_venv(monkeypatch, shal
     ]
     for call in mock_run.call_args_list:
         assert call.kwargs.get("shell") is not True
-        assert call.kwargs["cwd"] == _mock_info("editable-git").repo_root
+        assert call.kwargs["cwd"] == _mock_info().repo_root
     assert mock_run.call_args.kwargs["env"]["UV_PROJECT_ENVIRONMENT"] == "/managed venv"
 
 
@@ -130,7 +124,7 @@ def test_editable_global_install_rebuilds_running_interpreter(monkeypatch):
     with (
         patch(
             "openjarvis.cli.self_update_cmd.detect_install",
-            return_value=_mock_info("editable-git"),
+            return_value=_mock_info(),
         ),
         patch(
             "openjarvis.cli.self_update_cmd.subprocess.run",
@@ -161,7 +155,7 @@ def test_editable_upgrade_stops_on_failure(monkeypatch, failed_step):
     with (
         patch(
             "openjarvis.cli.self_update_cmd.detect_install",
-            return_value=_mock_info("editable-git"),
+            return_value=_mock_info(),
         ),
         patch(
             "openjarvis.cli.self_update_cmd.subprocess.run", side_effect=responses
@@ -173,44 +167,11 @@ def test_editable_upgrade_stops_on_failure(monkeypatch, failed_step):
     assert "Upgrade complete" not in result.output
 
 
-def test_failed_upgrade_propagates_exit_code():
-    mock_proc = MagicMock(returncode=3)
-    with (
-        patch(
-            "openjarvis.cli.self_update_cmd.detect_install",
-            return_value=_mock_info("pypi"),
-        ),
-        patch(
-            "openjarvis.cli.self_update_cmd.subprocess.run",
-            return_value=mock_proc,
-        ),
-    ):
-        result = CliRunner().invoke(self_update, ["-y"])
-    assert result.exit_code == 3
-
-
-def test_unknown_install_kind_warns_but_proceeds():
-    mock_proc = MagicMock(returncode=0)
-    with (
-        patch(
-            "openjarvis.cli.self_update_cmd.detect_install",
-            return_value=_mock_info("unknown"),
-        ),
-        patch(
-            "openjarvis.cli.self_update_cmd.subprocess.run",
-            return_value=mock_proc,
-        ),
-    ):
-        result = CliRunner().invoke(self_update, ["-y"])
-    assert result.exit_code == 0
-    assert "Could not determine install method" in result.output
-
-
 def test_decline_confirmation_exits_nonzero():
     with (
         patch(
             "openjarvis.cli.self_update_cmd.detect_install",
-            return_value=_mock_info("pypi"),
+            return_value=_mock_info(),
         ),
         patch("openjarvis.cli.self_update_cmd.subprocess.run") as mock_run,
     ):

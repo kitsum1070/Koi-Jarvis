@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 from io import StringIO
 from unittest.mock import MagicMock, patch
@@ -67,12 +68,61 @@ class TestInit:
 # ---------------------------------------------------------------------------
 
 
+_MODULE = "openjarvis.channels.whatsapp_baileys"
+
+
+def _compiled_bridge(tmp_path):
+    """Return a channel whose bridge is compiled but has no packages yet."""
+    ch = WhatsAppBaileysChannel()
+    ch._runtime_dir = tmp_path / "runtime"
+    bridge_js = ch._runtime_dir / "dist" / "bridge.js"
+    bridge_js.parent.mkdir(parents=True)
+    bridge_js.write_text("// bridge")
+    return ch
+
+
 class TestEnsureBridge:
     def test_raises_when_node_not_found(self):
         ch = WhatsAppBaileysChannel()
         with patch("shutil.which", return_value=None):
             with pytest.raises(RuntimeError, match="Node.js is required"):
                 ch._ensure_bridge()
+
+    def test_uncompiled_bridge_installs_nothing(self, tmp_path):
+        ch = WhatsAppBaileysChannel()
+        ch._runtime_dir = tmp_path / "runtime"
+        with (
+            patch(f"{_MODULE}._BRIDGE_SRC", tmp_path / "source"),
+            patch("shutil.which", side_effect=lambda name: f"/bin/{name}"),
+            patch("subprocess.run") as run,
+        ):
+            with pytest.raises(RuntimeError, match="has been compiled"):
+                ch._ensure_bridge()
+        run.assert_not_called()
+
+    def test_npm_runs_from_its_full_path(self, tmp_path):
+        ch = _compiled_bridge(tmp_path)
+        with (
+            patch(f"{_MODULE}._BRIDGE_SRC", tmp_path / "source"),
+            patch("shutil.which", side_effect=lambda name: f"/bin/{name}.cmd"),
+            patch("subprocess.run") as run,
+        ):
+            assert ch._ensure_bridge() == ch._runtime_dir / "dist" / "bridge.js"
+        assert run.call_args.args[0][0] == "/bin/npm.cmd"
+
+    @pytest.mark.parametrize(
+        "error",
+        [FileNotFoundError("npm"), subprocess.CalledProcessError(1, ["npm"])],
+    )
+    def test_failed_npm_install_sets_error_status(self, tmp_path, error):
+        ch = _compiled_bridge(tmp_path)
+        with (
+            patch(f"{_MODULE}._BRIDGE_SRC", tmp_path / "source"),
+            patch("shutil.which", side_effect=lambda name: f"/bin/{name}"),
+            patch("subprocess.run", side_effect=error),
+        ):
+            ch.connect()
+        assert ch.status() == ChannelStatus.ERROR
 
 
 # ---------------------------------------------------------------------------

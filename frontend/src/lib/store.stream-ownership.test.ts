@@ -48,7 +48,7 @@ describe('conversation stream ownership', () => {
       isStreaming: true,
       content: 'streamed response',
     });
-    store.getState().updateLastAssistant(sourceId, 'streamed response');
+    store.getState().updateReply(sourceId, 'assistant', 'streamed response');
 
     expect(store.getState().activeId).toBe(activeId);
     expect(store.getState().messages).toEqual([]);
@@ -67,14 +67,14 @@ describe('conversation stream ownership', () => {
       isStreaming: true,
     });
 
-    store.getState().deleteConversation(sourceId);
+    await store.getState().deleteConversation(sourceId);
     expect(
       store.getState().conversations.map((conversation) => conversation.id),
     ).toContain(sourceId);
     expect(store.getState().activeId).toBe(activeId);
 
     store.getState().resetStream();
-    store.getState().deleteConversation(sourceId);
+    await store.getState().deleteConversation(sourceId);
     expect(
       store.getState().conversations.map((conversation) => conversation.id),
     ).not.toContain(sourceId);

@@ -143,3 +143,16 @@ async def test_multi_routes_stream_full_by_model():
         result_b.append(chunk)
 
     assert result_b[0].content == "from B"
+
+
+def test_multi_prefers_the_first_engine_that_has_a_model():
+    configured = _FakeStreamFullEngine([])
+    configured.list_models = lambda: ["shared"]
+    found = _FakeStreamFullEngine([])
+    found.list_models = lambda: ["shared", "only-here"]
+
+    multi = MultiEngine([("ollama", configured), ("vllm", found)])
+
+    assert multi.engine_key_for("shared") == "ollama"
+    assert multi._engine_for("shared") is configured
+    assert multi.engine_key_for("only-here") == "vllm"

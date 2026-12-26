@@ -15,6 +15,7 @@ from openjarvis.core.config import load_config
 from openjarvis.core.credentials import inject_credentials
 from openjarvis.core.events import EventBus
 from openjarvis.core.paths import get_config_dir
+from openjarvis.core.tool_selection import resolve
 from openjarvis.engine import (
     LOCAL_ENGINE_WAIT_SECONDS,
     discover_engines,
@@ -28,7 +29,6 @@ from openjarvis.intelligence import (
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_TOOLS = frozenset({"think", "calculator", "web_search"})
 # Tools that read the connectors' KnowledgeStore (knowledge.db).
 _KNOWLEDGE_TOOLS = frozenset({"knowledge_search", "knowledge_sql"})
 
@@ -61,19 +61,8 @@ def _resolve_allowed_tools(config: object) -> tuple[set[str], bool]:
     the interactive CLI.  ``agent.tools`` remains as a backward-compatible
     fallback, followed by the server's default tool set when neither is set.
     """
-    configured = config.tools.enabled or config.agent.tools
-    if not configured:
-        return set(_DEFAULT_TOOLS), False
-
-    if isinstance(configured, list):
-        allowed = {
-            tool.strip()
-            for tool in configured
-            if isinstance(tool, str) and tool.strip()
-        }
-    else:
-        allowed = {tool.strip() for tool in configured.split(",") if tool.strip()}
-    return allowed, True
+    names, explicit = resolve(config.tools.enabled, config.agent.tools)
+    return set(names), explicit
 
 
 def _unique_model_ids(model_ids: list[str]) -> list[str]:
@@ -242,6 +231,38 @@ def serve(
             "  [cyan]uv sync --extra server[/cyan]"
         )
         sys.exit(1)
+
+    from openjarvis.cli.daemon_cmd import (
+        other_server_starting,
+        serve_options,
+        wait_for_predecessor,
+    )
+    from openjarvis.server.restart import Restarter
+
+    # As it was before keys are loaded into it, for a restart from the dashboard.
+    environment = dict(os.environ)
+    # A restarted server lets the one before it finish with the data.
+    wait_for_predecessor()
+    starting = other_server_starting()
+    if starting is not None:
+        console.print(f"[yellow]Jarvis is already starting (PID {starting}).[/yellow]")
+        sys.exit(1)
+    restarter = Restarter(
+        serve_options(engine_key, model_name, agent_name), environment
+    )
+
+    # Before anything opens the data: put back a backup if that was asked for in
+    # Settings, or undo a restore that was cut short.
+    from openjarvis.backup.errors import UnfinishedRestore
+    from openjarvis.backup.restore import prepare_start
+
+    try:
+        restored = prepare_start()
+    except UnfinishedRestore as exc:
+        console.print(f"[red bold]{exc}[/red bold]")
+        sys.exit(1)
+    if restored is not None:
+        console.print("[green]Backup restored.[/green]")
 
     # Tool credentials saved through the browser UI live in the OpenJarvis
     # credential store. Restore them before engines and tools are constructed
@@ -773,17 +794,11 @@ def serve(
                 executor=executor,
                 event_bus=bus,
             )
-            for ag in agent_manager.list_agents():
-                sched_type = ag.get("config", {}).get("schedule_type", "manual")
-                if sched_type in ("cron", "interval") and ag["status"] not in (
-                    "archived",
-                    "error",
-                ):
-                    agent_scheduler.register_agent(ag["id"])
+            agent_scheduler.sync()
             agent_scheduler.start()
             console.print("  Scheduler: [cyan]active[/cyan]")
         except Exception as exc:
-            logger.debug("Agent scheduler init failed: %s", exc)
+            logger.warning("Agent scheduler failed to start: %s", exc)
 
     # --- Channel Gateway: API key, sessions, ChannelBridge ---
     import os as _os
@@ -872,6 +887,7 @@ def serve(
         cors_origins=cors_origins,
         bind_host=bind_host,
     )
+    app.state.restarter = restarter
 
     console.print(
         f"[green]Starting Koi-Jarvis API server[/green]\n"
@@ -930,10 +946,35 @@ def serve(
     try:
         from openjarvis.reminders.service import start_service
 
-        reminder_service = start_service(bus=bus)
+        shown_host = "127.0.0.1" if bind_host in ("0.0.0.0", "::", "") else bind_host
+        if ":" in shown_host:
+            shown_host = f"[{shown_host}]"
+        reminder_service = start_service(
+            bus=bus, dashboard_url=f"http://{shown_host}:{bind_port}"
+        )
         console.print("  Reminders: [cyan]on[/cyan]")
     except Exception as exc:
         logger.warning("Reminder service failed to start: %s", exc)
+
+    from openjarvis.backup.service import DailyBackup
+
+    daily_backup = DailyBackup()
+    daily_backup.start()
+
+    koi_traces = None
+    if app.state.trace_store is not None:
+        from openjarvis.traces.koi import KoiTraceCleanUp
+
+        koi_traces = KoiTraceCleanUp(app.state.trace_store)
+        koi_traces.start()
+
+    # Off unless switched on in the dashboard's settings.
+    from openjarvis.server.morning_summary import MorningSummary
+
+    morning_summary = MorningSummary(
+        bus, can_be_shown=getattr(app.state, "summary_can_be_shown", lambda: False)
+    )
+    morning_summary.start()
 
     _load_speech_in_background(app, config, console)
 
@@ -942,6 +983,10 @@ def serve(
     try:
         run_server(app, host=bind_host, port=bind_port, log_level="info")
     finally:
+        morning_summary.stop()
+        daily_backup.stop()
+        if koi_traces is not None:
+            koi_traces.stop()
         if reminder_service is not None:
             reminder_service.stop()
         if task_scheduler_service is not None:

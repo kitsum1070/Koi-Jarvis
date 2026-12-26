@@ -120,21 +120,24 @@ export class ClaudeProvider implements Provider {
   async chat(request: ChatRequest): Promise<ChatResponse> {
     let response: Anthropic.Beta.BetaMessage;
     try {
-      response = await this.client.beta.messages.create({
-        model: this.model,
-        max_tokens: MAX_TOKENS,
-        // Server-side refusal fallback: a classifier decline is re-run on the
-        // model Anthropic recommends for that category inside the same call.
-        betas: [FALLBACK_BETA],
-        fallbacks: 'default',
-        // Thinking is adaptive and always on for current models, so `thinking`
-        // is omitted and effort is the lever; routing a command needs little.
-        // Forced tool_choice is rejected on these models, so it is left at auto.
-        output_config: { effort: 'low' },
-        system: request.system,
-        tools: request.tools.length ? toClaudeTools(request.tools) : undefined,
-        messages: toClaudeMessages(request.messages),
-      });
+      response = await this.client.beta.messages.create(
+        {
+          model: this.model,
+          max_tokens: MAX_TOKENS,
+          // Server-side refusal fallback: a classifier decline is re-run on the
+          // model Anthropic recommends for that category inside the same call.
+          betas: [FALLBACK_BETA],
+          fallbacks: 'default',
+          // Thinking is adaptive and always on for current models, so `thinking`
+          // is omitted and effort is the lever; routing a command needs little.
+          // Forced tool_choice is rejected on these models, so it is left at auto.
+          output_config: { effort: 'low' },
+          system: request.system,
+          tools: request.tools.length ? toClaudeTools(request.tools) : undefined,
+          messages: toClaudeMessages(request.messages),
+        },
+        { signal: request.signal },
+      );
     } catch (err) {
       if (err instanceof Anthropic.AuthenticationError)
         throw new Error('Claude API key was rejected');

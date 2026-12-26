@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -1708,6 +1710,25 @@ class TestHealthEndpoint:
         client = TestClient(app)
         resp = client.get("/health")
         assert resp.status_code == 503
+
+    def test_slow_check_does_not_hold_up_other_requests(self):
+        checking = threading.Event()
+        answered = threading.Event()
+
+        def health():
+            checking.set()
+            return answered.wait(5)
+
+        engine = _make_engine()
+        engine.health.side_effect = health
+        app = create_app(engine, "test-model", config=_test_config())
+        with TestClient(app) as client, ThreadPoolExecutor(1) as pool:
+            waiting = pool.submit(client.get, "/health")
+            assert checking.wait(5)
+            assert client.get("/v1/models").status_code == 200
+            assert not waiting.done()
+            answered.set()
+            assert waiting.result().status_code == 200
 
 
 # ---------------------------------------------------------------------------

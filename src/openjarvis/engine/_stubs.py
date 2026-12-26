@@ -136,5 +136,22 @@ class InferenceEngine(ABC):
     def prepare(self, model: str) -> None:
         """Optional warm-up hook called before the first request."""
 
+    def prepare_prompt(
+        self,
+        model: str,
+        messages: Sequence[Message],
+        tools: Sequence[Dict[str, Any]] = (),
+    ) -> None:
+        """``prepare`` for requests that will start with *messages* and *tools*.
+
+        An engine that keeps what it has read can read them ahead, so the first
+        request only has its own words left to read.
+        """
+        self.prepare(model)
+
+    def context_window(self, model: str) -> Optional[int]:
+        """How many tokens *model* reads at once here, or None if not known."""
+        return None
+
 
 __all__ = ["InferenceEngine", "ResponseFormat", "StreamChunk"]

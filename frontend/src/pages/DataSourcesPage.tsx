@@ -1,21 +1,25 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
+import { useSearchParams } from 'react-router';
 import { motion } from 'motion/react';
-import { useAppStore } from '../lib/store';
+import { useAppStore, type CachedConnector } from '../lib/store';
 import { handleTabListKeys } from '../lib/keyboard-nav';
 import {
   fetchManagedAgents,
   fetchAgentChannels,
+  fetchChannelStatuses,
   bindAgentChannel,
   unbindAgentChannel,
   createManagedAgent,
-  sendblueRegisterWebhook,
-  sendblueHealth,
   getMemoryStats,
   searchMemory,
   storeMemory,
   indexMemoryPath,
+  deleteEarlierUpload,
+  type EarlierUpload,
+  type KeptApartFile,
+  type SkippedFile,
 } from '../lib/api';
-import type { ChannelBinding, ManagedAgent, MemoryStats, MemorySearchResult } from '../lib/api';
+import type { ChannelBinding, ChannelStatus, ManagedAgent, MemoryStats, MemorySearchResult } from '../lib/api';
 import { apiFetch } from '../lib/api';
 import {
   Database, MessageSquare, Loader2, Brain, Search, FolderOpen, FileText,
@@ -24,8 +28,13 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { CONNECTOR_DESCRIPTIONS, SOURCE_CATALOG } from '../types/connectors';
-import type { ConnectRequest, ConnectorMeta, SyncStatus, OAuthSetupInfo } from '../types/connectors';
-import { listConnectors, connectSource, disconnectSourceUntilComplete, getConnector, getSyncStatus, triggerSync, startServerOAuth } from '../lib/connectors-api';
+import type { ConnectorInfo, ConnectRequest, ConnectorMeta, SetupStep, SyncStatus, OAuthSetupInfo } from '../types/connectors';
+import { listConnectors, connectSource, disconnectSourceUntilComplete, getConnector, getSyncStatus, triggerSync, SignInCancelled, startServerOAuth, waitUntilConnected } from '../lib/connectors-api';
+import { ChatChangeDialog } from '../components/Chat/ChatChangeDialog';
+import { TextMessagesCard } from '../components/Messaging/TextMessagesCard';
+import { describeChannel, MESSAGING_CHANNELS, type MessagingChannelConfig } from '../lib/messaging-channels';
+import '../components/Dashboard/dashboard.css';
+import './settings-page.css';
 
 // ---------------------------------------------------------------------------
 // Inline connect form (reused from AgentsPage pattern)
@@ -90,7 +99,7 @@ function InlineConnectForm({
               background: 'var(--color-bg)',
               border: '1px solid var(--color-border)',
               borderRadius: 4, color: 'var(--color-text)',
-              fontSize: 12, marginBottom: 6,
+              fontSize: '0.75rem', marginBottom: 6,
               boxSizing: 'border-box',
             }}
           >
@@ -105,13 +114,14 @@ function InlineConnectForm({
             onChange={(e) => update(f.name, e.target.value)}
             placeholder={f.placeholder}
             type={f.type || 'text'}
+            aria-label={f.placeholder}
             required={f.required !== false}
             style={{
               width: '100%', padding: '7px 10px',
               background: 'var(--color-bg)',
               border: '1px solid var(--color-border)',
               borderRadius: 4, color: 'var(--color-text)',
-              fontSize: 12, marginBottom: 6,
+              fontSize: '0.75rem', marginBottom: 6,
               boxSizing: 'border-box',
             }}
           />
@@ -122,9 +132,9 @@ function InlineConnectForm({
         disabled={submitDisabled}
         style={{
           width: '100%', padding: 8,
-          background: submitDisabled ? 'var(--color-disabled-bg)' : 'var(--color-accent-purple)',
-          color: 'var(--color-on-accent)', border: 'none',
-          borderRadius: 6, fontSize: 12,
+          background: submitDisabled ? 'var(--color-disabled-bg)' : 'var(--color-accent)',
+          color: submitDisabled ? 'var(--color-text-tertiary)' : 'var(--color-on-accent)', border: 'none',
+          borderRadius: 6, fontSize: '0.75rem',
           cursor: submitDisabled ? 'default' : 'pointer',
         }}
       >
@@ -143,6 +153,10 @@ function InlineConnectForm({
 // Branches on auth_type using the same primitives the hardcoded catalog
 // entries already use (InlineConnectForm, oauth start+poll).
 // ---------------------------------------------------------------------------
+
+function providerName(provider: string): string {
+  return provider.charAt(0).toUpperCase() + provider.slice(1);
+}
 
 function GenericConnectPanel({
   connectorId,
@@ -186,20 +200,21 @@ function GenericConnectPanel({
         .map((url) => ({ url }));
       return (
         <div>
-          <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginBottom: 10 }}>
+          <div style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)', marginBottom: 10 }}>
             Add one RSS or Atom feed URL per line.
           </div>
           <textarea
             value={feedUrls}
             onChange={(event) => setFeedUrls(event.target.value)}
+            aria-label="Feed URLs"
             placeholder={'https://example.com/feed.xml\nhttps://example.org/rss'}
             rows={4}
-            style={{ width: '100%', padding: '7px 10px', background: 'var(--color-bg)', border: '1px solid var(--color-border)', borderRadius: 4, color: 'var(--color-text)', fontSize: 12, marginBottom: 6, boxSizing: 'border-box' }}
+            style={{ width: '100%', padding: '7px 10px', background: 'var(--color-bg)', border: '1px solid var(--color-border)', borderRadius: 4, color: 'var(--color-text)', fontSize: '0.75rem', marginBottom: 6, boxSizing: 'border-box' }}
           />
           <button
             onClick={() => onConnect({ config: { feeds } })}
             disabled={loading || disabled || feeds.length === 0}
-            style={{ width: '100%', padding: 8, background: loading || disabled || feeds.length === 0 ? 'var(--color-disabled-bg)' : 'var(--color-accent-purple)', color: 'var(--color-on-accent)', border: 'none', borderRadius: 6, fontSize: 12, cursor: loading || disabled || feeds.length === 0 ? 'default' : 'pointer' }}
+            style={{ width: '100%', padding: 8, background: loading || disabled || feeds.length === 0 ? 'var(--color-disabled-bg)' : 'var(--color-accent)', color: loading || disabled || feeds.length === 0 ? 'var(--color-text-tertiary)' : 'var(--color-on-accent)', border: 'none', borderRadius: 6, fontSize: '0.75rem', cursor: loading || disabled || feeds.length === 0 ? 'default' : 'pointer' }}
           >
             {loading ? 'Connecting...' : 'Save feeds'}
           </button>
@@ -208,7 +223,7 @@ function GenericConnectPanel({
     }
     return (
       <div>
-        <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginBottom: 10 }}>
+        <div style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)', marginBottom: 10 }}>
           Reads data on this device. Grant access if asked.
         </div>
         <button
@@ -216,9 +231,9 @@ function GenericConnectPanel({
           disabled={loading || disabled}
           style={{
             width: '100%', padding: 8,
-            background: loading || disabled ? 'var(--color-disabled-bg)' : 'var(--color-accent-purple)',
-            color: 'var(--color-on-accent)', border: 'none',
-            borderRadius: 6, fontSize: 12,
+            background: loading || disabled ? 'var(--color-disabled-bg)' : 'var(--color-accent)',
+            color: loading || disabled ? 'var(--color-text-tertiary)' : 'var(--color-on-accent)', border: 'none',
+            borderRadius: 6, fontSize: '0.75rem',
             cursor: loading || disabled ? 'default' : 'pointer',
           }}
         >
@@ -250,7 +265,7 @@ function GenericConnectPanel({
   if (oauthSetup?.has_credentials) {
     return (
       <div>
-        <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginBottom: 10 }}>
+        <div style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)', marginBottom: 10 }}>
           App credentials are already set up.
         </div>
         <button
@@ -258,13 +273,13 @@ function GenericConnectPanel({
           disabled={loading || disabled}
           style={{
             width: '100%', padding: 8,
-            background: loading || disabled ? 'var(--color-disabled-bg)' : 'var(--color-accent-purple)',
-            color: 'var(--color-on-accent)', border: 'none',
-            borderRadius: 6, fontSize: 12,
+            background: loading || disabled ? 'var(--color-disabled-bg)' : 'var(--color-accent)',
+            color: loading || disabled ? 'var(--color-text-tertiary)' : 'var(--color-on-accent)', border: 'none',
+            borderRadius: 6, fontSize: '0.75rem',
             cursor: loading || disabled ? 'default' : 'pointer',
           }}
         >
-          {loading ? 'Connecting...' : `Continue with ${oauthSetup.provider || displayName}`}
+          {loading ? 'Connecting...' : `Continue with ${providerName(oauthSetup.provider) || displayName}`}
         </button>
       </div>
     );
@@ -278,15 +293,15 @@ function GenericConnectPanel({
           border: '1px solid var(--color-border)',
           borderRadius: 6, padding: 10, marginBottom: 10,
         }}>
-          <div style={{ color: 'var(--color-accent-purple)', fontSize: 10, fontWeight: 600, marginBottom: 3 }}>
+          <div style={{ color: 'var(--color-accent)', fontSize: '0.75rem', fontWeight: 600, marginBottom: 3 }}>
             SETUP REQUIRED
           </div>
-          <div style={{ fontSize: 12, marginBottom: 6 }}>{oauthSetup.setup_hint}</div>
+          <div style={{ fontSize: '0.75rem', marginBottom: 6 }}>{oauthSetup.setup_hint}</div>
           <a
             href={oauthSetup.setup_url}
             target="_blank"
             rel="noopener noreferrer"
-            style={{ color: 'var(--color-accent)', fontSize: 11, textDecoration: 'underline' }}
+            style={{ color: 'var(--color-accent)', fontSize: '0.75rem', textDecoration: 'underline' }}
           >
             Open developer dashboard &rarr;
           </a>
@@ -309,15 +324,18 @@ function GenericConnectPanel({
 // Upload / Paste form
 // ---------------------------------------------------------------------------
 
-const ACCEPTED_EXTENSIONS = '.txt,.md,.pdf,.docx,.csv';
+const ACCEPTED_EXTENSIONS = '.txt,.md,.pdf,.docx,.pptx,.csv';
 
 function UploadForm({ onDone }: { onDone?: () => void }) {
   const [tab, setTab] = useState<'paste' | 'upload'>('paste');
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [files, setFiles] = useState<File[]>([]);
+  const fileInput = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState('');
+  const [skipped, setSkipped] = useState<SkippedFile[]>([]);
+  const [keptApart, setKeptApart] = useState<KeptApartFile[]>([]);
   const [error, setError] = useState('');
 
   const handlePaste = async () => {
@@ -366,8 +384,12 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
         throw new Error(err.detail || `Upload failed: ${res.status}`);
       }
       const data = await res.json();
-      setResult(data.chunks_added ? `Added ${files.length} file${files.length !== 1 ? 's' : ''}` : 'Nothing to add');
+      setResult(uploadResult(data.files_added ?? 0, data.unchanged ?? []));
+      setSkipped(data.skipped ?? []);
+      setKeptApart(data.kept_apart ?? []);
       setFiles([]);
+      // Otherwise choosing the same file again, after editing it, does nothing.
+      if (fileInput.current) fileInput.current.value = '';
       setTitle('');
       onDone?.();
     } catch (err: any) {
@@ -379,9 +401,9 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
 
   const tabStyle = (active: boolean): React.CSSProperties => ({
     flex: 1, padding: '6px 0', textAlign: 'center',
-    fontSize: 12, fontWeight: 600, cursor: 'pointer',
-    background: active ? 'var(--color-accent-purple)' : 'transparent',
-    color: active ? 'white' : 'var(--color-text-secondary)',
+    fontSize: '0.75rem', fontWeight: 600, cursor: 'pointer',
+    background: active ? 'var(--color-accent)' : 'transparent',
+    color: active ? 'var(--color-on-accent)' : 'var(--color-text-secondary)',
     border: 'none', borderRadius: 4,
   });
 
@@ -390,7 +412,7 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
     background: 'var(--color-bg)',
     border: '1px solid var(--color-border)',
     borderRadius: 4, color: 'var(--color-text)',
-    fontSize: 12, marginBottom: 6,
+    fontSize: '0.75rem', marginBottom: 6,
     boxSizing: 'border-box' as const,
   };
 
@@ -428,7 +450,7 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
       <input
         value={title}
         onChange={(e) => setTitle(e.target.value)}
-        placeholder="Title (optional)"
+        placeholder="Title (optional)" aria-label="Title"
         style={inputStyle}
       />
 
@@ -437,7 +459,7 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
           <textarea
             value={content}
             onChange={(e) => setContent(e.target.value)}
-            placeholder="Paste text"
+            placeholder="Paste text" aria-label="Text"
             rows={6}
             style={{
               ...inputStyle,
@@ -451,9 +473,9 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
             disabled={busy || !content.trim()}
             style={{
               width: '100%', padding: 8,
-              background: busy || !content.trim() ? 'var(--color-disabled-bg)' : 'var(--color-accent-purple)',
-              color: 'var(--color-on-accent)', border: 'none',
-              borderRadius: 6, fontSize: 12, cursor: 'pointer',
+              background: busy || !content.trim() ? 'var(--color-disabled-bg)' : 'var(--color-accent)',
+              color: busy || !content.trim() ? 'var(--color-text-tertiary)' : 'var(--color-on-accent)', border: 'none',
+              borderRadius: 6, fontSize: '0.75rem', cursor: 'pointer',
             }}
           >
             {busy ? 'Adding...' : 'Add'}
@@ -464,17 +486,21 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
       {tab === 'upload' && (
         <>
           <input
+            ref={fileInput}
             type="file"
+            aria-label="Files"
             multiple
             accept={ACCEPTED_EXTENSIONS}
             onChange={(e) => {
               const selected = Array.from(e.target.files || []);
               setFiles(selected);
+              setSkipped([]);
+              setKeptApart([]);
             }}
             style={{ ...inputStyle, padding: 6 }}
           />
           {files.length > 0 && (
-            <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', marginBottom: 6 }}>
+            <div style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)', marginBottom: 6 }}>
               {files.map((f) => f.name).join(', ')}
             </div>
           )}
@@ -483,9 +509,9 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
             disabled={busy || files.length === 0}
             style={{
               width: '100%', padding: 8,
-              background: busy || files.length === 0 ? 'var(--color-disabled-bg)' : 'var(--color-accent-purple)',
-              color: 'var(--color-on-accent)', border: 'none',
-              borderRadius: 6, fontSize: 12, cursor: 'pointer',
+              background: busy || files.length === 0 ? 'var(--color-disabled-bg)' : 'var(--color-accent)',
+              color: busy || files.length === 0 ? 'var(--color-text-tertiary)' : 'var(--color-on-accent)', border: 'none',
+              borderRadius: 6, fontSize: '0.75rem', cursor: 'pointer',
             }}
           >
             {busy ? 'Uploading...' : 'Upload'}
@@ -494,12 +520,16 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
       )}
 
       {result && (
-        <div style={{ fontSize: 12, color: 'var(--color-success)', marginTop: 8 }}>
+        <div style={{ fontSize: '0.75rem', color: 'var(--color-success)', marginTop: 8 }}>
           {result}
         </div>
       )}
+      <div role="status" className="text-xs">
+        <KeptApartFiles files={keptApart} />
+        <SkippedFiles files={skipped} />
+      </div>
       {error && (
-        <div style={{ fontSize: 12, color: 'var(--color-error)', marginTop: 8 }}>
+        <div style={{ fontSize: '0.75rem', color: 'var(--color-error)', marginTop: 8 }}>
           {error}
         </div>
       )}
@@ -545,6 +575,163 @@ function metaFor(connectorId: string) {
   return SOURCE_CATALOG.find((s) => s.connector_id === id);
 }
 
+function SetupSteps({ steps }: { steps: SetupStep[] }) {
+  return (
+    <>
+      {steps.map((step, i) => (
+        <div
+          key={i}
+          style={{
+            background: 'var(--color-bg)',
+            border: '1px solid var(--color-border)',
+            borderRadius: 6, padding: 10,
+            marginBottom: 8,
+          }}
+        >
+          <div style={{ color: 'var(--color-accent)', fontSize: '0.75rem', fontWeight: 600, marginBottom: 3 }}>
+            STEP {i + 1}
+          </div>
+          <div style={{ fontSize: '0.75rem', marginBottom: step.url ? 4 : 0 }}>{step.label}</div>
+          {step.url && (
+            <a
+              href={step.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{ color: 'var(--color-accent)', fontSize: '0.75rem', textDecoration: 'underline' }}
+            >
+              {step.urlLabel || 'Open'} &rarr;
+            </a>
+          )}
+        </div>
+      ))}
+    </>
+  );
+}
+
+export function ConnectProgress({ stage, onCancel }: {
+  stage: string;
+  /** Set while a sign-in window is open. */
+  onCancel?: () => void;
+}) {
+  if (!stage) return null;
+  return (
+    <div style={{ marginTop: 8 }}>
+      <div role="status" style={{
+        display: 'flex', alignItems: 'center', gap: 6,
+        fontSize: '0.75rem', color: 'var(--color-warning)',
+      }}>
+        <div className="animate-spin" style={{
+          width: 12, height: 12, borderRadius: '50%',
+          border: '2px solid var(--color-warning)',
+          borderTopColor: 'transparent',
+        }} />
+        {stage}
+      </div>
+      <div style={{
+        height: 3, borderRadius: 2, marginTop: 6,
+        background: 'var(--color-bg-tertiary)',
+        overflow: 'hidden',
+      }}>
+        <div style={{
+          height: '100%', borderRadius: 2, background: 'var(--color-warning)',
+          width: stage.includes('Sync') ? '75%' : stage.includes('sign in') ? '25%' : '50%',
+          transition: 'width 0.5s ease',
+        }} />
+      </div>
+      {onCancel && (
+        <button type="button" className="jarvis-button" style={{ marginTop: 8 }} onClick={onCancel}>
+          Cancel sign-in
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Whether a source is reached with a sign-in, rather than files on this PC. */
+export function hasSignIn(authType: string | undefined): boolean {
+  return authType === 'oauth' || authType === 'token';
+}
+
+export function ReconnectForm({
+  connectorId,
+  displayName,
+  authType,
+  setup,
+  loading,
+  disabled = false,
+  onConnect,
+  onSignIn,
+}: {
+  connectorId: string;
+  displayName: string;
+  authType: string;
+  setup: OAuthSetupInfo | null;
+  loading: boolean;
+  disabled?: boolean;
+  onConnect: (req: ConnectRequest) => void;
+  onSignIn: () => void;
+}) {
+  const meta = metaFor(connectorId);
+
+  if (setup?.has_credentials) {
+    return (
+      <button type="button" className="jarvis-button" onClick={onSignIn} disabled={loading || disabled}>
+        {loading ? 'Connecting...' : `Sign in with ${providerName(setup.provider)}`}
+      </button>
+    );
+  }
+  if (!setup && meta?.inputFields) {
+    return (
+      <>
+        {meta.steps && <SetupSteps steps={meta.steps} />}
+        <InlineConnectForm fields={meta.inputFields} loading={loading} disabled={disabled} onSubmit={onConnect} />
+      </>
+    );
+  }
+  return (
+    <GenericConnectPanel
+      connectorId={connectorId}
+      displayName={displayName}
+      authType={authType}
+      loading={loading}
+      disabled={disabled}
+      onConnect={onConnect}
+      onOAuthStart={onSignIn}
+    />
+  );
+}
+
+function ReconnectPanel(props: Omit<Parameters<typeof ReconnectForm>[0], 'setup'>) {
+  const { connectorId } = props;
+  const [setup, setSetup] = useState<OAuthSetupInfo | null | undefined>(undefined);
+  const [failed, setFailed] = useState(false);
+
+  const load = useCallback(() => {
+    setFailed(false);
+    getConnector(connectorId)
+      .then((info) => setSetup(info.oauth_setup ?? null))
+      .catch(() => setFailed(true));
+  }, [connectorId]);
+  useEffect(load, [load]);
+
+  return (
+    <>
+      <div style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)', marginBottom: 10 }}>
+        Everything already indexed stays. To switch to another account, disconnect first.
+      </div>
+      {failed ? (
+        <p className="dash-note" role="alert">
+          Could not load the sign-in. <button type="button" className="dash-link" onClick={load}>Try again</button>
+        </p>
+      ) : setup === undefined ? (
+        <p className="dash-note">Loading…</p>
+      ) : (
+        <ReconnectForm {...props} setup={setup} />
+      )}
+    </>
+  );
+}
+
 // Advanced OAuth disclosure for the unified Gmail card. Hidden by default;
 // expands to a Client ID + Client Secret form that POSTs to the OAuth
 // `gmail` backend connector. Lives here rather than in SOURCE_CATALOG
@@ -569,7 +756,7 @@ function GmailOAuthAdvanced({
           background: 'transparent',
           border: 'none',
           padding: 0,
-          fontSize: 11,
+          fontSize: '0.75rem',
           color: 'var(--color-text-tertiary)',
           cursor: disabled ? 'default' : 'pointer',
           opacity: disabled ? 0.5 : 1,
@@ -588,7 +775,7 @@ function GmailOAuthAdvanced({
             borderRadius: 6,
           }}
         >
-          <div style={{ fontSize: 11, color: 'var(--color-text-tertiary)', marginBottom: 8 }}>
+          <div style={{ fontSize: '0.75rem', color: 'var(--color-text-tertiary)', marginBottom: 8 }}>
             Enable the Gmail API, create a Desktop OAuth client in{' '}
             <a
               href="https://console.cloud.google.com/apis/credentials"
@@ -692,10 +879,10 @@ export function SyncStatusDisplay({
   if (sync?.state === 'stopping') {
     return (
       <div>
-        <div style={{ fontSize: 12, color: 'var(--color-warning)', marginBottom: 4 }}>
+        <div style={{ fontSize: '0.75rem', color: 'var(--color-warning)', marginBottom: 4 }}>
           Disconnect pending: waiting for the active sync to stop.
         </div>
-        <div style={{ fontSize: 10.5, color: 'var(--color-text-tertiary)' }}>
+        <div style={{ fontSize: '0.75rem', color: 'var(--color-text-tertiary)' }}>
           Indexed data will be cleaned up before this source disconnects.
         </div>
       </div>
@@ -706,20 +893,20 @@ export function SyncStatusDisplay({
   if (sync?.error) {
     return (
       <div>
-        <div style={{ fontSize: 12, color: 'var(--color-error)', marginBottom: 4 }}>
-          Error: {sync.error}
+        <div style={{ fontSize: '0.75rem', color: 'var(--color-error)', marginBottom: 4 }}>
+          {sync.needs_sign_in ? sync.error : `Error: ${sync.error}`}
         </div>
-        <button
+        {!sync.needs_sign_in && <button
           onClick={handleSync}
           disabled={syncing || disabled}
           style={{
-            fontSize: 10, padding: '2px 10px',
-            background: 'var(--color-accent-purple)', color: 'var(--color-on-accent)',
+            fontSize: '0.75rem', whiteSpace: 'nowrap', flexShrink: 0, minHeight: 24, padding: '2px 10px',
+            background: 'var(--color-accent)', color: 'var(--color-on-accent)',
             border: 'none', borderRadius: 3,
             cursor: syncing || disabled ? 'default' : 'pointer', fontWeight: 600,
             opacity: syncing || disabled ? 0.5 : 1,
           }}
-        >{syncing ? 'Retrying...' : 'Retry Sync'}</button>
+        >{syncing ? 'Retrying...' : 'Retry sync'}</button>}
       </div>
     );
   }
@@ -742,7 +929,7 @@ export function SyncStatusDisplay({
     const rangeLabel = backlogRange;
     return (
       <div>
-        <div style={{ fontSize: 11, color: 'var(--color-warning)', marginBottom: 4 }}>
+        <div style={{ fontSize: '0.75rem', color: 'var(--color-warning)', marginBottom: 4 }}>
           Indexed{' '}
           <span key={totalIndexed} className="sync-bump">
             {totalIndexed.toLocaleString()} {unitLabel}
@@ -756,7 +943,7 @@ export function SyncStatusDisplay({
             · Still indexing…
           </span>
         </div>
-        <div style={{ fontSize: 10.5, color: 'var(--color-text-tertiary)' }}>
+        <div style={{ fontSize: '0.75rem', color: 'var(--color-text-tertiary)' }}>
           Already searchable.
         </div>
       </div>
@@ -773,7 +960,7 @@ export function SyncStatusDisplay({
     return (
       <div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span style={{ fontSize: 12, color: 'var(--color-success)' }}>
+          <span style={{ fontSize: '0.75rem', color: 'var(--color-success)' }}>
             Indexed {totalIndexed.toLocaleString()} {unitLabel}
             {rangeLabel && (
               <span style={{ color: 'var(--color-text-tertiary)' }}>
@@ -790,7 +977,7 @@ export function SyncStatusDisplay({
             onClick={handleSync}
             disabled={syncing || disabled}
             style={{
-              fontSize: 9, padding: '1px 6px',
+              fontSize: '0.75rem', whiteSpace: 'nowrap', flexShrink: 0, minHeight: 24, padding: '1px 6px',
               background: 'transparent',
               color: 'var(--color-text-tertiary)',
               border: '1px solid var(--color-border)',
@@ -801,7 +988,7 @@ export function SyncStatusDisplay({
           >{syncing ? '...' : 'Re-sync'}</button>
         </div>
         {syncError && (
-          <div style={{ fontSize: 11, color: 'var(--color-error)', marginTop: 4 }}>
+          <div style={{ fontSize: '0.75rem', color: 'var(--color-error)', marginTop: 4 }}>
             {syncError}
           </div>
         )}
@@ -814,7 +1001,7 @@ export function SyncStatusDisplay({
   return (
     <div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <span style={{ fontSize: 12, color: 'var(--color-text-tertiary)' }}>
+        <span style={{ fontSize: '0.75rem', color: 'var(--color-text-tertiary)' }}>
           {hasSynced
             ? `Synced, no ${unitLabel} found`
             : 'Connected, not synced yet'}
@@ -823,16 +1010,16 @@ export function SyncStatusDisplay({
           onClick={handleSync}
           disabled={syncing || disabled}
           style={{
-            fontSize: 10, padding: '2px 10px',
-            background: 'var(--color-accent-purple)', color: 'var(--color-on-accent)',
+            fontSize: '0.75rem', whiteSpace: 'nowrap', flexShrink: 0, minHeight: 24, padding: '2px 10px',
+            background: 'var(--color-accent)', color: 'var(--color-on-accent)',
             border: 'none', borderRadius: 3,
             cursor: syncing || disabled ? 'default' : 'pointer', fontWeight: 600,
             opacity: syncing || disabled ? 0.5 : 1,
           }}
-        >{syncing ? 'Syncing...' : hasSynced ? 'Re-sync' : 'Sync Now'}</button>
+        >{syncing ? 'Syncing...' : hasSynced ? 'Re-sync' : 'Sync now'}</button>
       </div>
       {syncError && (
-        <div style={{ fontSize: 11, color: 'var(--color-error)', marginTop: 4 }}>
+        <div style={{ fontSize: '0.75rem', color: 'var(--color-error)', marginTop: 4 }}>
           {syncError}
         </div>
       )}
@@ -840,10 +1027,28 @@ export function SyncStatusDisplay({
   );
 }
 
+function toCached(c: ConnectorInfo): CachedConnector {
+  return {
+    connector_id: c.connector_id,
+    display_name: c.display_name,
+    connected: c.connected,
+    chunks: c.chunks ?? 0,
+    auth_type: c.auth_type,
+    available: c.available ?? true,
+  };
+}
+
+/** Sources that can be added here. One in use is listed with the connected ones. */
+export function addableSources(connectors: CachedConnector[]): CachedConnector[] {
+  return connectors.filter((c) => !c.connected && c.available);
+}
+
 function DataSourcesSection() {
   const cachedConnectors = useAppStore((s) => s.cachedConnectors);
   const setCachedConnectors = useAppStore((s) => s.setCachedConnectors);
   const connectors = cachedConnectors ?? [];
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [confirming, setConfirming] = useState<{ id: string; name: string } | null>(null);
   const isFirstLoad = cachedConnectors === null;
   const [syncStatuses, setSyncStatuses] = useState<Record<string, SyncStatus>>({});
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -855,21 +1060,13 @@ function DataSourcesSection() {
   const loadConnectors = useCallback(async () => {
     try {
       const list = await listConnectors();
-      setCachedConnectors(
-        list.map((c) => ({
-          connector_id: c.connector_id,
-          display_name: c.display_name,
-          connected: c.connected,
-          chunks: (c as any).chunks || 0,
-          auth_type: c.auth_type,
-        })),
-      );
+      setCachedConnectors(list.map(toCached));
+      setLoadFailed(false);
     } catch {
       // The periodic refresh will try again.
+      setLoadFailed(true);
     }
   }, [setCachedConnectors]);
-
-  const setConnectors = setCachedConnectors;
 
   // Poll sync status for connected sources
   const loadSyncStatuses = useCallback(async () => {
@@ -902,8 +1099,24 @@ function DataSourcesSection() {
   const [connectingId, setConnectingId] = useState<string | null>(null);
   const [connectStage, setConnectStage] = useState<string>('');
   const [connectError, setConnectError] = useState<string>('');
+  const [signIn, setSignIn] = useState<AbortController | null>(null);
+  const cancelSignIn = signIn ? () => signIn.abort() : undefined;
 
   useEffect(() => () => disconnectAbortRef.current?.abort(), []);
+  useEffect(() => () => signIn?.abort(), [signIn]);
+
+  // The buttons used while connecting go away afterwards; keep the keyboard at that source.
+  const lastConnecting = useRef<string | null>(null);
+  useEffect(() => {
+    const finished = connectingId === null ? lastConnecting.current : null;
+    if (finished && document.activeElement === document.body) document.getElementById(`source-${finished}`)?.focus();
+    lastConnecting.current = connectingId;
+  }, [connectingId]);
+
+  const toggleExpanded = (id: string) => {
+    setConnectError('');
+    setExpandedId(expandedId === id ? null : id);
+  };
 
   const handleDisconnect = async (id: string) => {
     if (disconnectAbortRef.current || loading) return;
@@ -965,33 +1178,27 @@ function DataSourcesSection() {
       // OAuth connectors (Google Drive/Calendar/Contacts/Gmail/Tasks): pasting
       // a Client ID / Secret only registers the app credentials. The backend
       // returns `oauth_required` with the path to the in-process consent flow,
-      // which is the only path that actually mints an access token. Open it now
-      // and wait for the callback to flip the connector to connected. Without
-      // this the connector would stay "pending" forever — the exact #512 bug.
+      // which is the only path that actually mints an access token (#512).
       if (req === null || resp?.status === 'oauth_required') {
-        setConnectStage('Opening provider sign-in...');
-        await startServerOAuth(id, resp?.oauth_start);
-      }
-
-      setConnectStage('Connected! Starting sync...');
-
-      // Wait for connector to show as connected
-      for (let i = 0; i < 20; i++) {
-        await new Promise((r) => setTimeout(r, 2000));
-        const updated = await listConnectors();
-        const target = updated.find((c) => c.connector_id === id);
-        if (target?.connected) {
-          setConnectors(updated.map((c) => ({
-            connector_id: c.connector_id,
-            display_name: c.display_name,
-            connected: c.connected,
-            chunks: (c as any).chunks || 0,
-            auth_type: c.auth_type,
-          })));
-          break;
+        setConnectStage('Waiting for you to sign in...');
+        const controller = new AbortController();
+        setSignIn(controller);
+        try {
+          await startServerOAuth(id, resp?.oauth_start, controller.signal);
+        } finally {
+          setSignIn(null);
         }
-        setConnectStage(i < 5 ? 'Authenticating...' : 'Waiting for connection...');
       }
+
+      setConnectStage('Authenticating...');
+
+      // A local source has no sign-in to wait for: it works now or not at all.
+      const local = connectors.some((c) => c.connector_id === id && c.auth_type === 'local');
+      const updated = await waitUntilConnected(id, {
+        attempts: local ? 1 : 20,
+        onWaiting: (attempt) => setConnectStage(attempt < 5 ? 'Authenticating...' : 'Waiting for connection...'),
+      });
+      setCachedConnectors(updated.map(toCached));
 
       // Trigger sync
       setConnectStage('Syncing data...');
@@ -1005,7 +1212,7 @@ function DataSourcesSection() {
       loadConnectors();
       loadSyncStatuses();
     } catch (err: any) {
-      let errorMsg = err.message || 'Connection failed';
+      let errorMsg = err instanceof SignInCancelled ? '' : err.message || 'Connection failed';
       if (id === 'gmail_imap' && (errorMsg.includes('auth') || errorMsg.includes('credentials') || errorMsg.includes('LOGIN'))) {
         errorMsg = 'Gmail rejected the login. Use a 16-character app password, not your normal password.';
       }
@@ -1043,13 +1250,21 @@ function DataSourcesSection() {
   })();
 
   const connected = unifiedConnectors.filter((c) => c.connected);
-  const notConnectedBase = unifiedConnectors.filter((c) => !c.connected);
+  const notConnectedBase = addableSources(unifiedConnectors);
   // Always show the upload card in the not-connected list (it has no backend connector)
-  const uploadEntry = { connector_id: 'upload', display_name: 'Upload / Paste', connected: false, chunks: 0, auth_type: 'local' };
+  const uploadEntry = { connector_id: 'upload', display_name: 'Upload / Paste', connected: false, chunks: 0, auth_type: 'local', available: true };
   const notConnected = notConnectedBase.some((c) => c.connector_id === 'upload')
     ? notConnectedBase
     : [...notConnectedBase, uploadEntry];
   const connectorActionsBusy = loading || disconnectingId !== null;
+
+  if (isFirstLoad && loadFailed) {
+    return (
+        <section className="dash-card" role="alert">
+          <p className="dash-note">Could not load the data sources. <button type="button" className="dash-link" onClick={() => void loadConnectors()}>Try again</button></p>
+        </section>
+    );
+  }
 
   if (isFirstLoad) {
     return (
@@ -1078,6 +1293,15 @@ function DataSourcesSection() {
 
   return (
     <div className="flex flex-col gap-5">
+      {confirming && (
+        <ChatChangeDialog
+          title={`Disconnect ${confirming.name}?`}
+          description="This deletes its saved sign-in and everything Jarvis indexed from it. To use it again you will need to connect it and sync from the start."
+          confirmLabel="Disconnect"
+          onCancel={() => setConfirming(null)}
+          onConfirm={() => { void handleDisconnect(confirming.id); setConfirming(null); }}
+        />
+      )}
       {/* Connected sources */}
       {connected.length > 0 && (
         <section>
@@ -1091,6 +1315,9 @@ function DataSourcesSection() {
             const unit = meta?.unitLabel || 'items';
             const sync = syncStatuses[c.connector_id];
             const hasError = !!sync?.error;
+            const name = meta?.display_name ?? c.display_name;
+            const isExpanded = expandedId === c.connector_id;
+            const busy = connectorActionsBusy || sync?.state === 'syncing' || sync?.state === 'stopping';
             return (
               <div
                 key={c.connector_id}
@@ -1103,11 +1330,11 @@ function DataSourcesSection() {
               >
                 <div style={{
                   padding: '14px 18px',
-                  display: 'flex', alignItems: 'center', gap: 14,
+                  display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 14,
                 }}>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div className="font-semibold" style={{ fontSize: 14, fontWeight: 600, color: 'var(--color-text)' }}>
-                      {meta?.display_name ?? c.display_name}
+                  <div style={{ flex: '1 1 220px', minWidth: 0 }}>
+                    <div className="font-semibold" style={{ fontSize: '0.875rem', fontWeight: 600, color: 'var(--color-text)' }}>
+                      {name}
                     </div>
                     <SyncStatusDisplay
                       chunks={c.chunks}
@@ -1118,31 +1345,59 @@ function DataSourcesSection() {
                       onSyncTriggered={loadConnectors}
                     />
                     {disconnectError?.id === c.connector_id && (
-                      <div style={{ fontSize: 11, color: 'var(--color-error)', marginTop: 4 }}>
+                      <div style={{ fontSize: '0.75rem', color: 'var(--color-error)', marginTop: 4 }}>
                         Disconnect failed: {disconnectError.message}
                       </div>
                     )}
                   </div>
+                  <div className="flex shrink-0 gap-2">
+                  {hasSignIn(c.auth_type) && (
+                    <button
+                      id={`source-${c.connector_id}`}
+                      type="button"
+                      className="jarvis-button shrink-0"
+                      aria-label={isExpanded ? `Close ${name} sign-in` : `Reconnect ${name}`}
+                      aria-expanded={isExpanded}
+                      onClick={() => toggleExpanded(c.connector_id)}
+                      disabled={busy}
+                    >
+                      {isExpanded ? 'Close' : 'Reconnect'}
+                    </button>
+                  )}
                   <button
-                    onClick={() => handleDisconnect(c.connector_id)}
+                    type="button"
+                    className="jarvis-button shrink-0"
+                    aria-label={`${sync?.state === 'stopping' ? 'Finish disconnecting' : 'Disconnect'} ${name}`}
+                    onClick={() => (sync?.state === 'stopping'
+                      ? void handleDisconnect(c.connector_id)
+                      : setConfirming({ id: c.connector_id, name }))}
                     disabled={connectorActionsBusy}
-                    className="hud-label"
-                    style={{
-                      padding: '6px 12px',
-                      background: 'transparent',
-                      color: 'var(--color-text-secondary)',
-                      border: '1px solid var(--color-border)',
-                      borderRadius: 4,
-                      cursor: connectorActionsBusy ? 'default' : 'pointer',
-                      letterSpacing: '0.15em',
-                      opacity: connectorActionsBusy ? 0.5 : 1,
-                    }}
                   >
                     {disconnectingId === c.connector_id
                       ? sync?.state === 'stopping' ? 'Cleaning up…' : 'Disconnecting…'
                       : sync?.state === 'stopping' ? 'Finish disconnect' : 'Disconnect'}
                   </button>
+                  </div>
                 </div>
+                {isExpanded && hasSignIn(c.auth_type) && (
+                  <div style={{ borderTop: '1px solid var(--color-border)', padding: 12 }}>
+                    <ReconnectPanel
+                      connectorId={c.connector_id}
+                      displayName={name}
+                      authType={c.auth_type}
+                      loading={loading && connectingId === c.connector_id}
+                      disabled={busy}
+                      onConnect={(req) => handleConnect(c.connector_id, req)}
+                      onSignIn={() => handleConnect(c.connector_id, null)}
+                    />
+                    {connectingId === c.connector_id && <ConnectProgress stage={connectStage} onCancel={cancelSignIn} />}
+                    {connectError && connectingId === null && (
+                      <div role="alert" style={{ fontSize: '0.75rem', color: 'var(--color-error)', marginTop: 6 }}>
+                        {connectError}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })}
@@ -1157,7 +1412,7 @@ function DataSourcesSection() {
             <span style={{ display: 'inline-block', width: 6, height: 6, borderRadius: 999, background: 'var(--color-text-tertiary)' }} />
             Available · {notConnected.length}
           </div>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           {notConnected.map((c) => {
             const meta = metaFor(c.connector_id);
             const isExpanded = expandedId === c.connector_id;
@@ -1168,11 +1423,11 @@ function DataSourcesSection() {
                 className="hud-panel"
                 style={{
                   gridColumn: isExpanded ? '1 / -1' : undefined,
-                  opacity: isExpanded ? 1 : 0.85,
                   borderStyle: isExpanded ? 'solid' : 'dashed',
                 }}
               >
                 <button
+                  id={`source-${c.connector_id}`}
                   type="button"
                   aria-expanded={isExpanded}
                   style={{
@@ -1181,25 +1436,25 @@ function DataSourcesSection() {
                     cursor: 'pointer',
                     width: '100%', textAlign: 'left', background: 'transparent', border: 'none', color: 'inherit', font: 'inherit',
                   }}
-                  onClick={() => setExpandedId(isExpanded ? null : c.connector_id)}
+                  onClick={() => toggleExpanded(c.connector_id)}
                 >
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div className="font-semibold" style={{ fontSize: 14, fontWeight: 600, color: 'var(--color-text)' }}>
+                    <div className="font-semibold" style={{ fontSize: '0.875rem', fontWeight: 600, color: 'var(--color-text)' }}>
                       {meta?.display_name ?? c.display_name}
                     </div>
-                    <div style={{ fontSize: 11, color: 'var(--color-text-tertiary)', marginTop: 2 }}>
+                    <div style={{ fontSize: '0.75rem', color: 'var(--color-text-tertiary)', marginTop: 2 }}>
                       {meta?.description ?? CONNECTOR_DESCRIPTIONS[c.connector_id] ?? ''}
                     </div>
                   </div>
-                  <span style={{ color: 'var(--color-text-secondary)', fontSize: 12, fontWeight: 500 }}>
+                  <span style={{ color: 'var(--color-text-secondary)', fontSize: '0.75rem', fontWeight: 500 }}>
                     {isExpanded ? '× Close' : '+ Add'}
                   </span>
                 </button>
 
                 {isExpanded && c.connector_id === 'upload' && (
                   <div style={{ borderTop: '1px solid var(--color-border)', padding: 12 }}>
-                    <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginBottom: 10 }}>
-                      Accepts .txt, .md, .pdf, .docx and .csv files.
+                    <div style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)', marginBottom: 10 }}>
+                      Accepts .txt, .md, .csv, .pdf, .docx and .pptx files.
                     </div>
                     <UploadForm onDone={loadConnectors} />
                   </div>
@@ -1207,32 +1462,7 @@ function DataSourcesSection() {
 
                 {isExpanded && c.connector_id !== 'upload' && meta?.steps && (
                   <div style={{ borderTop: '1px solid var(--color-border)', padding: 12 }}>
-                    {meta.steps.map((step, i) => (
-                      <div
-                        key={i}
-                        style={{
-                          background: 'var(--color-bg)',
-                          border: '1px solid var(--color-border)',
-                          borderRadius: 6, padding: 10,
-                          marginBottom: 8,
-                        }}
-                      >
-                        <div style={{ color: 'var(--color-accent-purple)', fontSize: 10, fontWeight: 600, marginBottom: 3 }}>
-                          STEP {i + 1}
-                        </div>
-                        <div style={{ fontSize: 12, marginBottom: step.url ? 4 : 0 }}>{step.label}</div>
-                        {step.url && (
-                          <a
-                            href={step.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            style={{ color: 'var(--color-accent)', fontSize: 11, textDecoration: 'underline' }}
-                          >
-                            {step.urlLabel || 'Open'} &rarr;
-                          </a>
-                        )}
-                      </div>
-                    ))}
+                    <SetupSteps steps={meta.steps} />
                     {meta?.inputFields && (
                       <InlineConnectForm
                         fields={meta.inputFields}
@@ -1250,48 +1480,22 @@ function DataSourcesSection() {
                     )}
                     {meta?.troubleshooting && (
                       <details className="mt-2">
-                        <summary className="text-[11px] cursor-pointer" style={{ color: 'var(--color-text-tertiary)' }}>
+                        <summary className="text-xs cursor-pointer" style={{ color: 'var(--color-text-tertiary)' }}>
                           Having trouble?
                         </summary>
                         <ul className="mt-1 space-y-1">
                           {meta.troubleshooting.map((tip: string, i: number) => (
-                            <li key={i} className="text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>
+                            <li key={i} className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
                               {tip}
                             </li>
                           ))}
                         </ul>
                       </details>
                     )}
-                    {/* Connection progress */}
-                    {connectingId === c.connector_id && connectStage && (
-                      <div style={{ marginTop: 8 }}>
-                        <div style={{
-                          display: 'flex', alignItems: 'center', gap: 6,
-                          fontSize: 12, color: 'var(--color-warning)',
-                        }}>
-                          <div className="animate-spin" style={{
-                            width: 12, height: 12, borderRadius: '50%',
-                            border: '2px solid var(--color-warning)',
-                            borderTopColor: 'transparent',
-                          }} />
-                          {connectStage}
-                        </div>
-                        <div style={{
-                          height: 3, borderRadius: 2, marginTop: 6,
-                          background: 'var(--color-bg-tertiary)',
-                          overflow: 'hidden',
-                        }}>
-                          <div style={{
-                            height: '100%', borderRadius: 2, background: 'var(--color-warning)',
-                            width: connectStage.includes('Sync') ? '75%' : connectStage.includes('Connected') ? '50%' : '25%',
-                            transition: 'width 0.5s ease',
-                          }} />
-                        </div>
-                      </div>
-                    )}
+                    {connectingId === c.connector_id && <ConnectProgress stage={connectStage} onCancel={cancelSignIn} />}
                     {/* Connection error */}
                     {connectError && connectingId === null && expandedId === c.connector_id && (
-                      <div style={{ fontSize: 11, color: 'var(--color-error)', marginTop: 6 }}>
+                      <div role="alert" style={{ fontSize: '0.75rem', color: 'var(--color-error)', marginTop: 6 }}>
                         {connectError}
                       </div>
                     )}
@@ -1309,13 +1513,9 @@ function DataSourcesSection() {
                       onConnect={(req) => handleConnect(c.connector_id, req)}
                       onOAuthStart={() => handleConnect(c.connector_id, null)}
                     />
-                    {connectingId === c.connector_id && connectStage && (
-                      <div style={{ marginTop: 8, fontSize: 12, color: 'var(--color-warning)' }}>
-                        {connectStage}
-                      </div>
-                    )}
+                    {connectingId === c.connector_id && <ConnectProgress stage={connectStage} onCancel={cancelSignIn} />}
                     {connectError && connectingId === null && expandedId === c.connector_id && (
-                      <div style={{ fontSize: 11, color: 'var(--color-error)', marginTop: 6 }}>
+                      <div role="alert" style={{ fontSize: '0.75rem', color: 'var(--color-error)', marginTop: 6 }}>
                         {connectError}
                       </div>
                     )}
@@ -1335,384 +1535,30 @@ function DataSourcesSection() {
 // Messaging channels section
 // ---------------------------------------------------------------------------
 
-interface ChannelField {
-  key: string;
-  label: string;
-  placeholder: string;
-  type?: 'text' | 'password';
-  required?: boolean;
-}
-
-interface MessagingChannelConfig {
-  type: string;
-  name: string;
-  icon: string;
-  description: string;
-  setupSteps: string[];
-  fields: ChannelField[];
-  activeLabel: (cfg: Record<string, unknown>) => string;
-  howToUse: (cfg: Record<string, unknown>) => string;
-}
-
-const MESSAGING_CHANNELS: MessagingChannelConfig[] = [
-  {
-    type: 'slack',
-    name: 'Slack',
-    icon: '#',
-    description: 'DM the assistant in Slack',
-    setupSteps: [
-      '1. At api.slack.com/apps, click "Create New App" \u2192 "From an app manifest".',
-      '2. Pick your workspace, choose JSON and paste this manifest:',
-      'COPYABLE:{"display_information":{"name":"Koi-Jarvis"},"features":{"app_home":{"home_tab_enabled":true,"messages_tab_enabled":true,"messages_tab_read_only_enabled":false},"bot_user":{"display_name":"Koi-Jarvis","always_online":true}},"oauth_config":{"scopes":{"bot":["chat:write","im:write","im:read","im:history","mpim:read","mpim:history","users:read","channels:read","channels:history","channels:join","groups:read","groups:history","app_mentions:read"]}},"settings":{"event_subscriptions":{"bot_events":["message.im"]},"socket_mode_enabled":true}}',
-      '3. Click "Next" \u2192 "Create". Then "Install App" \u2192 "Install to Workspace" \u2192 "Allow".',
-      '4. In "OAuth & Permissions", copy the "Bot User OAuth Token" (starts with xoxb-).',
-      '5. In "Basic Information" \u2192 "App-Level Tokens", click "Generate Token and Scopes", name it "socket", add the "connections:write" scope, click "Generate" and copy the token (starts with xapp-).',
-      '6. Optional: under "Display Information", upload the OpenJarvis icon.',
-      '7. Paste both tokens below.',
-    ],
-    fields: [
-      { key: 'bot_token', label: 'Bot Token', placeholder: 'xoxb-...', type: 'password', required: true },
-      { key: 'app_token', label: 'App Token', placeholder: 'xapp-...', type: 'password', required: true },
-    ],
-    activeLabel: () => 'Connected to Slack',
-    howToUse: () => 'DM @Koi-Jarvis in Slack.',
-  },
-];
-
 // SendBlue wizard — simplified for standalone page
-function SendBlueSection({
-  agentId,
-  binding,
-  onDone,
-  onRemove,
-}: {
-  agentId: string;
-  binding?: ChannelBinding;
-  onDone: () => void;
-  onRemove: (id: string) => void;
-}) {
-  const [step, setStep] = useState(0);
-  const [apiKey, setApiKey] = useState('');
-  const [apiSecret, setApiSecret] = useState('');
-  const [phone, setPhone] = useState('');
-  const [webhookUrl, setWebhookUrl] = useState('');
-  const [webhookStatus, setWebhookStatus] = useState<'idle' | 'registering' | 'done' | 'error'>('idle');
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  const [health, setHealth] = useState<any>(null);
-
-  useEffect(() => {
-    if (binding) {
-      sendblueHealth().then(setHealth).catch(() => {});
-    }
-  }, [agentId, binding]);
-
-  const registerWebhook = async () => {
-    if (!webhookUrl.trim()) return;
-    setWebhookStatus('registering');
-    try {
-      const url = webhookUrl.trim().replace(/\/+$/, '') + '/v1/channels/sendblue/webhook';
-      await sendblueRegisterWebhook(apiKey.trim(), apiSecret.trim(), url);
-      setWebhookStatus('done');
-    } catch {
-      setWebhookStatus('error');
-    }
-  };
-
-  if (binding) {
-    const cfg = (binding.config || {}) as Record<string, unknown>;
-    return (
-      <div style={{
-        background: 'var(--color-bg-secondary)',
-        border: '1px solid color-mix(in srgb, var(--color-success) 22%, transparent)',
-        borderRadius: 8, marginBottom: 10,
-        overflow: 'hidden',
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', padding: '12px 14px' }}>
-          <span style={{ fontSize: 18, marginRight: 10 }}>{'\uD83D\uDCF1'}</span>
-          <div style={{ flex: 1 }}>
-            <div style={{ fontWeight: 600, fontSize: 13 }}>iMessage + SMS</div>
-            <div style={{ fontSize: 11, color: 'var(--color-success)' }}>
-              Active: text {(cfg.phone_number as string) || 'your number'} to chat
-            </div>
-          </div>
-          <button
-            onClick={() => onRemove(binding.id)}
-            style={{
-              fontSize: 10, padding: '2px 8px',
-              background: 'transparent',
-              color: 'var(--color-text-secondary)',
-              border: '1px solid var(--color-border)',
-              borderRadius: 4, cursor: 'pointer',
-            }}
-          >Remove</button>
-        </div>
-        {health && (
-          <div style={{
-            borderTop: '1px solid var(--color-border)',
-            padding: '8px 14px', fontSize: 11,
-            color: 'var(--color-text-secondary)',
-          }}>
-            Webhook: {health.webhook_registered ? 'registered' : 'not registered'}
-            {health.phone_number && ` \u2022 ${health.phone_number}`}
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  const inputStyle: React.CSSProperties = {
-    width: '100%', padding: '6px 10px',
-    background: 'var(--color-bg)', border: '1px solid var(--color-border)',
-    borderRadius: 4, color: 'var(--color-text)', fontSize: 12,
-    boxSizing: 'border-box',
-  };
-
-  // Not active — setup wizard
-  const steps = [
-    {
-      title: 'Get SendBlue API keys',
-      content: (
-        <div>
-          <div style={{ fontSize: 12, marginBottom: 8 }}>
-            You need a SendBlue account and its API key and secret.
-          </div>
-          <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
-            <a
-              href="https://sendblue.co"
-              target="_blank"
-              rel="noopener noreferrer"
-              style={{ color: 'var(--color-accent)', fontSize: 12, textDecoration: 'underline' }}
-            >
-              1. Sign up at sendblue.co &rarr;
-            </a>
-          </div>
-          <div style={{ marginBottom: 8 }}>
-            <a
-              href="https://dashboard.sendblue.co/api-credentials"
-              target="_blank"
-              rel="noopener noreferrer"
-              style={{ color: 'var(--color-accent)', fontSize: 12, textDecoration: 'underline' }}
-            >
-              2. Open API Credentials &rarr;
-            </a>
-          </div>
-          <input value={apiKey} onChange={(e) => setApiKey(e.target.value)}
-            placeholder="API Key" style={{ ...inputStyle, marginTop: 4 }} />
-          <input value={apiSecret} onChange={(e) => setApiSecret(e.target.value)}
-            placeholder="API Secret" type="password" style={{ ...inputStyle, marginTop: 4 }} />
-        </div>
-      ),
-      canAdvance: apiKey.trim() && apiSecret.trim(),
-    },
-    {
-      title: 'Enter your phone number',
-      content: (
-        <div>
-          <div style={{ fontSize: 12, marginBottom: 8 }}>
-            The SendBlue number people will text.
-          </div>
-          <input value={phone} onChange={(e) => setPhone(e.target.value)}
-            placeholder="+1XXXXXXXXXX" style={inputStyle} />
-        </div>
-      ),
-      canAdvance: phone.trim().length >= 10,
-    },
-    {
-      title: 'Webhook (optional)',
-      content: (
-        <div>
-          <div style={{ fontSize: 12, marginBottom: 8 }}>
-            Incoming texts need a public URL to reach this PC. ngrok can give you one.
-          </div>
-          <div style={{
-            fontSize: 11, lineHeight: 1.6,
-            color: 'var(--color-text-secondary)',
-            padding: '8px 10px', marginBottom: 10,
-            background: 'var(--color-bg-secondary)',
-            borderRadius: 6,
-            borderLeft: '3px solid var(--color-accent, var(--color-accent-purple))',
-          }}>
-            <div><strong>1.</strong> Run <code style={{ color: 'var(--color-accent)', background: 'var(--color-bg)', padding: '1px 4px', borderRadius: 3 }}>ngrok http 8000</code></div>
-            <div style={{ marginTop: 4 }}><strong>2.</strong> Copy the <code style={{ color: 'var(--color-accent)', background: 'var(--color-bg)', padding: '1px 4px', borderRadius: 3 }}>https://</code> forwarding URL (e.g. https://abc123.ngrok.io)</div>
-            <div style={{ marginTop: 4 }}><strong>3.</strong> Paste it below and click "Register Webhook"</div>
-          </div>
-          <div style={{ display: 'flex', gap: 6 }}>
-            <input
-              value={webhookUrl}
-              onChange={(e) => { setWebhookUrl(e.target.value); setWebhookStatus('idle'); }}
-              placeholder="https://abc123.ngrok-free.app"
-              style={{ ...inputStyle, flex: 1 }}
-            />
-            <button
-              onClick={registerWebhook}
-              disabled={!webhookUrl.trim() || webhookStatus === 'registering'}
-              style={{
-                fontSize: 11, padding: '6px 12px', whiteSpace: 'nowrap',
-                background: webhookStatus === 'done' ? 'var(--color-success)' : 'var(--color-accent-purple)',
-                color: 'var(--color-on-accent)', border: 'none', borderRadius: 4,
-                cursor: 'pointer', fontWeight: 600,
-                opacity: !webhookUrl.trim() || webhookStatus === 'registering' ? 0.5 : 1,
-              }}
-            >
-              {webhookStatus === 'registering' ? 'Registering...'
-                : webhookStatus === 'done' ? 'Registered'
-                : webhookStatus === 'error' ? 'Retry'
-                : 'Register Webhook'}
-            </button>
-          </div>
-          {webhookStatus === 'error' && (
-            <div style={{ fontSize: 11, color: 'var(--color-error)', marginTop: 6 }}>
-              Could not register the webhook. Check the ngrok URL and the SendBlue keys.
-            </div>
-          )}
-          <div style={{ fontSize: 10, color: 'var(--color-text-tertiary)', marginTop: 8 }}>
-            <a href="https://ngrok.com/download" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-accent)', textDecoration: 'underline' }}>Get ngrok</a>. You can skip this and register the webhook later.
-          </div>
-        </div>
-      ),
-      canAdvance: true, // webhook is optional — user can skip
-    },
-  ];
-
-  const handleFinish = async () => {
-    setLoading(true);
-    setError('');
-    try {
-      await bindAgentChannel(agentId, 'sendblue', {
-        api_key: apiKey.trim(),
-        api_secret: apiSecret.trim(),
-        phone_number: phone.trim(),
-      });
-      // If webhook was registered in the wizard, that's already done.
-      // If not, try a best-effort registration with the provided URL.
-      if (webhookUrl.trim() && webhookStatus !== 'done') {
-        try {
-          const url = webhookUrl.trim().replace(/\/+$/, '') + '/v1/channels/sendblue/webhook';
-          await sendblueRegisterWebhook(apiKey.trim(), apiSecret.trim(), url);
-        } catch { /* */ }
-      }
-      onDone();
-      setStep(0);
-      setApiKey('');
-      setApiSecret('');
-      setPhone('');
-      setWebhookUrl('');
-      setWebhookStatus('idle');
-    } catch (err: any) {
-      setError(err.message || 'Could not connect');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  return (
-    <div style={{
-      background: 'var(--color-bg-secondary)',
-      border: '1px dashed var(--color-border)',
-      borderRadius: 8, marginBottom: 10,
-      overflow: 'hidden',
-    }}>
-      <button
-        type="button"
-        aria-expanded={step >= 0}
-        style={{
-          display: 'flex', alignItems: 'center',
-          padding: '12px 14px', cursor: 'pointer',
-          width: '100%', textAlign: 'left', background: 'transparent', border: 'none', color: 'inherit', font: 'inherit',
-        }}
-        onClick={() => setStep(step === 0 && !apiKey ? -1 : 0)}
-      >
-        <span style={{ fontSize: 18, marginRight: 10 }}>{'\uD83D\uDCF1'}</span>
-        <div style={{ flex: 1 }}>
-          <div style={{ fontWeight: 600, fontSize: 13 }}>iMessage + SMS (SendBlue)</div>
-          <div style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>
-            Text the assistant from any phone
-          </div>
-        </div>
-        <span style={{ color: 'var(--color-accent-purple)', fontSize: 11, fontWeight: 500 }}>
-          {step >= 0 ? 'Set Up' : '+ Add'}
-        </span>
-      </button>
-
-      {step >= 0 && (
-        <div style={{ borderTop: '1px solid var(--color-border)', padding: 14 }}>
-          {/* Step indicator */}
-          <div style={{ display: 'flex', gap: 4, marginBottom: 12 }}>
-            {steps.map((_, i) => (
-              <div
-                key={i}
-                style={{
-                  flex: 1, height: 3, borderRadius: 2,
-                  background: i <= step ? 'var(--color-accent-purple)' : 'var(--color-border)',
-                }}
-              />
-            ))}
-          </div>
-
-          <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 8 }}>
-            {steps[step]?.title}
-          </div>
-          {steps[step]?.content}
-
-          {error && (
-            <div style={{ fontSize: 11, color: 'var(--color-error)', marginTop: 6 }}>{error}</div>
-          )}
-
-          <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
-            {step > 0 && (
-              <button
-                onClick={() => setStep(step - 1)}
-                style={{
-                  fontSize: 12, padding: '6px 16px',
-                  background: 'var(--color-bg)',
-                  color: 'var(--color-text-secondary)',
-                  border: '1px solid var(--color-border)',
-                  borderRadius: 5, cursor: 'pointer',
-                }}
-              >Back</button>
-            )}
-            {step < steps.length - 1 ? (
-              <button
-                onClick={() => setStep(step + 1)}
-                disabled={!steps[step]?.canAdvance}
-                style={{
-                  fontSize: 12, padding: '6px 16px',
-                  background: 'var(--color-accent-purple)', color: 'var(--color-on-accent)',
-                  border: 'none', borderRadius: 5,
-                  cursor: 'pointer', fontWeight: 600,
-                  opacity: steps[step]?.canAdvance ? 1 : 0.5,
-                }}
-              >Next</button>
-            ) : (
-              <button
-                onClick={handleFinish}
-                disabled={loading || !steps[step]?.canAdvance}
-                style={{
-                  fontSize: 12, padding: '6px 16px',
-                  background: 'var(--color-accent-purple)', color: 'var(--color-on-accent)',
-                  border: 'none', borderRadius: 5,
-                  cursor: 'pointer', fontWeight: 600,
-                  opacity: loading || !steps[step]?.canAdvance ? 0.5 : 1,
-                }}
-              >{loading ? 'Connecting...' : 'Connect'}</button>
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
 function MessagingSection({ agentId }: { agentId: string }) {
   const [bindings, setBindings] = useState<ChannelBinding[]>([]);
   const [setupType, setSetupType] = useState<string | null>(null);
   const [formValues, setFormValues] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
+  const [statuses, setStatuses] = useState<ChannelStatus[]>([]);
+  const [error, setError] = useState('');
+  const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
 
+  const loadStatuses = useCallback(() => {
+    fetchChannelStatuses().then(setStatuses).catch(() => setStatuses([]));
+  }, []);
   const loadBindings = useCallback(() => {
-    fetchAgentChannels(agentId).then(setBindings).catch(() => setBindings([]));
-  }, [agentId]);
+    fetchAgentChannels(agentId)
+      .then((list) => { setBindings(list); setError(''); })
+      .catch(() => setError('Could not load the messaging channels.'));
+    loadStatuses();
+  }, [agentId, loadStatuses]);
+
+  useEffect(() => {
+    const interval = setInterval(loadStatuses, 5000);
+    return () => clearInterval(interval);
+  }, [loadStatuses]);
 
   useEffect(() => { loadBindings(); }, [loadBindings]);
 
@@ -1723,6 +1569,7 @@ function MessagingSection({ agentId }: { agentId: string }) {
     const missing = ch.fields.filter((f) => f.required && !formValues[f.key]?.trim());
     if (missing.length > 0) return;
     setLoading(true);
+    setError('');
     try {
       const config: Record<string, string> = {};
       for (const f of ch.fields) {
@@ -1733,38 +1580,56 @@ function MessagingSection({ agentId }: { agentId: string }) {
       setSetupType(null);
       setFormValues({});
       loadBindings();
-    } catch { /* */ } finally { setLoading(false); }
+    } catch (err) {
+      setError(`Could not connect ${ch.name}. ${err instanceof Error ? err.message : ''}`.trim());
+    } finally { setLoading(false); }
   };
 
   const handleRemove = async (bindingId: string) => {
     try {
       await unbindAgentChannel(agentId, bindingId);
       loadBindings();
-    } catch { /* */ }
+    } catch {
+      setError('Could not remove the channel. Try again.');
+    }
   };
+
+  const textMessages = bindings.find((b) => b.channel_type === 'sendblue');
 
   const inputStyle: React.CSSProperties = {
     width: '100%', padding: '6px 10px',
     background: 'var(--color-bg-secondary)',
     border: '1px solid var(--color-border)',
     borderRadius: 4, color: 'var(--color-text)',
-    fontSize: 12, boxSizing: 'border-box',
+    fontSize: '0.75rem', boxSizing: 'border-box',
   };
 
   return (
     <div>
-      {/* SendBlue */}
-      <SendBlueSection
+
+      {removing && (
+        <ChatChangeDialog
+          title={`Remove ${removing.name}?`}
+          description="This deletes its saved keys. To use it again you will need to enter them again."
+          confirmLabel="Remove"
+          onCancel={() => setRemoving(null)}
+          onConfirm={() => { void handleRemove(removing.id); setRemoving(null); }}
+        />
+      )}
+      {error && <p role="alert" className="text-sm mb-3" style={{ color: 'var(--color-error)' }}>{error}</p>}
+      <TextMessagesCard
         agentId={agentId}
-        binding={bindings.find((b) => b.channel_type === 'sendblue')}
-        onDone={loadBindings}
-        onRemove={(id) => { unbindAgentChannel(agentId, id).then(loadBindings).catch(() => {}); }}
+        binding={textMessages}
+        paused={statuses.some((item) => item.binding_id === textMessages?.id && item.state === 'paused')}
+        onChanged={loadBindings}
+        onRemove={(id) => setRemoving({ id, name: 'iMessage and SMS' })}
       />
 
       {/* Other messaging channels */}
       {MESSAGING_CHANNELS.map((ch) => {
         const binding = bindings.find((b) => b.channel_type === ch.type);
         const cfg = (binding?.config || {}) as Record<string, unknown>;
+        const live = describeChannel(statuses.find((item) => item.binding_id === binding?.id), ch.activeLabel(cfg));
         const isSetup = setupType === ch.type;
         const canConnect = ch.fields.every((f) => !f.required || formValues[f.key]?.trim());
 
@@ -1778,27 +1643,27 @@ function MessagingSection({ agentId }: { agentId: string }) {
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', padding: '12px 14px' }}>
-              <span style={{ fontSize: 18, marginRight: 10 }}>{ch.icon}</span>
+              <span style={{ fontSize: '1.125rem', marginRight: 10 }}>{ch.icon}</span>
               <div style={{ flex: 1 }}>
-                <div style={{ fontWeight: 600, fontSize: 13 }}>{ch.name}</div>
+                <div style={{ fontWeight: 600, fontSize: '0.8125rem' }}>{ch.name}</div>
                 <div style={{
-                  fontSize: 11,
-                  color: binding ? 'var(--color-success)' : 'var(--color-text-secondary)',
+                  fontSize: '0.75rem',
+                  color: !binding ? 'var(--color-text-secondary)' : live.ok ? 'var(--color-success)' : 'var(--color-warning)',
                 }}>
-                  {binding ? ch.activeLabel(cfg) : ch.description}
+                  {binding ? live.text : ch.description}
                 </div>
               </div>
               {binding ? (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span style={{
-                    background: 'color-mix(in srgb, var(--color-success) 22%, transparent)', color: 'var(--color-success)',
+                    background: `color-mix(in srgb, var(--color-${live.ok ? 'success' : 'warning'}) 15%, transparent)`, color: `var(--color-${live.ok ? 'success' : 'warning'})`,
                     padding: '2px 8px', borderRadius: 10,
-                    fontSize: 10, fontWeight: 600,
-                  }}>Active</span>
+                    fontSize: '0.75rem', fontWeight: 600,
+                  }}>{live.badge}</span>
                   <button
-                    onClick={() => handleRemove(binding.id)}
+                    onClick={() => setRemoving({ id: binding.id, name: ch.name })}
                     style={{
-                      fontSize: 10, padding: '2px 8px', background: 'transparent',
+                      fontSize: '0.75rem', minHeight: 24, padding: '2px 8px', background: 'transparent',
                       color: 'var(--color-text-secondary)',
                       border: '1px solid var(--color-border)',
                       borderRadius: 4, cursor: 'pointer',
@@ -1809,7 +1674,7 @@ function MessagingSection({ agentId }: { agentId: string }) {
                 <button
                   onClick={() => { setSetupType(isSetup ? null : ch.type); setFormValues({}); }}
                   style={{
-                    fontSize: 10, padding: '3px 12px', background: 'var(--color-accent-purple)',
+                    fontSize: '0.75rem', minHeight: 24, padding: '3px 12px', background: 'var(--color-accent)',
                     color: 'var(--color-on-accent)', border: 'none', borderRadius: 5,
                     cursor: 'pointer', fontWeight: 600,
                   }}
@@ -1822,7 +1687,7 @@ function MessagingSection({ agentId }: { agentId: string }) {
                 borderTop: '1px solid var(--color-border)',
                 padding: '10px 14px', background: 'var(--color-bg)',
               }}>
-                <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', display: 'flex', alignItems: 'flex-start', gap: 6 }}>
+                <div style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)', display: 'flex', alignItems: 'flex-start', gap: 6 }}>
                   <span style={{ flexShrink: 0 }}>{'\u2192'}</span>
                   <span>{ch.howToUse(cfg)}</span>
                 </div>
@@ -1835,12 +1700,12 @@ function MessagingSection({ agentId }: { agentId: string }) {
                 padding: 14, background: 'var(--color-bg)',
               }}>
                 <div style={{
-                  fontSize: 11, lineHeight: 1.5,
+                  fontSize: '0.75rem', lineHeight: 1.5,
                   color: 'var(--color-text-secondary)',
                   marginBottom: 12, padding: '8px 10px',
                   background: 'var(--color-bg-secondary)',
                   borderRadius: 6,
-                  borderLeft: '3px solid var(--color-accent, var(--color-accent-purple))',
+                  borderLeft: '3px solid var(--color-accent)',
                 }}>
                   {ch.setupSteps.map((s, i) => {
                     if (s.startsWith('COPYABLE:')) {
@@ -1852,7 +1717,7 @@ function MessagingSection({ agentId }: { agentId: string }) {
                             background: 'var(--color-bg)',
                             border: '1px solid var(--color-border)',
                             borderRadius: 4, padding: '8px 10px',
-                            fontSize: 10, fontFamily: 'monospace',
+                            fontSize: '0.75rem', fontFamily: 'monospace',
                             wordBreak: 'break-all', lineHeight: 1.4,
                             maxHeight: 80, overflowY: 'auto',
                           }}>
@@ -1861,8 +1726,8 @@ function MessagingSection({ agentId }: { agentId: string }) {
                               onClick={() => { navigator.clipboard.writeText(text); }}
                               style={{
                                 position: 'sticky', float: 'right', top: 0,
-                                fontSize: 10, padding: '2px 8px',
-                                background: 'var(--color-accent-purple)', color: 'var(--color-on-accent)',
+                                fontSize: '0.75rem', minHeight: 24, padding: '2px 8px',
+                                background: 'var(--color-accent)', color: 'var(--color-on-accent)',
                                 border: 'none', borderRadius: 3,
                                 cursor: 'pointer', fontWeight: 600,
                               }}
@@ -1878,14 +1743,15 @@ function MessagingSection({ agentId }: { agentId: string }) {
                 </div>
                 {ch.fields.map((field) => (
                   <div key={field.key} style={{ marginBottom: 8 }}>
-                    <label style={{
-                      display: 'block', fontSize: 11,
+                    <label htmlFor={`channel-${field.key}`} style={{
+                      display: 'block', fontSize: '0.75rem',
                       color: 'var(--color-text-secondary)',
                       marginBottom: 3, fontWeight: 500,
                     }}>
                       {field.label}{field.required ? ' *' : ''}
                     </label>
                     <input
+                      id={`channel-${field.key}`}
                       type={field.type || 'text'}
                       value={formValues[field.key] || ''}
                       onChange={(e) => setField(field.key, e.target.value)}
@@ -1898,7 +1764,7 @@ function MessagingSection({ agentId }: { agentId: string }) {
                   onClick={() => handleSetup(ch)}
                   disabled={loading || !canConnect}
                   style={{
-                    fontSize: 12, padding: '7px 20px', background: 'var(--color-accent-purple)',
+                    fontSize: '0.75rem', padding: '7px 20px', background: 'var(--color-accent)',
                     color: 'var(--color-on-accent)', border: 'none', borderRadius: 5,
                     cursor: 'pointer', fontWeight: 600,
                     opacity: loading || !canConnect ? 0.5 : 1, marginTop: 4,
@@ -1917,6 +1783,109 @@ function MessagingSection({ agentId }: { agentId: string }) {
 // Memory section
 // ---------------------------------------------------------------------------
 
+/** The files that could not be read, and why. */
+export function SkippedFiles({ files }: { files: SkippedFile[] }) {
+  if (files.length === 0) return null;
+  return (
+    <>
+      <p className="mt-2" style={{ color: 'var(--color-warning)' }}>
+        {files.length === 1 ? '1 file was skipped:' : `${files.length} files were skipped:`}
+      </p>
+      <ul className="mt-1 space-y-1 max-h-40 overflow-y-auto" tabIndex={0} aria-label="Skipped files" style={{ color: 'var(--color-text-secondary)' }}>
+        {files.map(({ file, reason }) => <li key={file} className="break-words">{file}: {reason}</li>)}
+      </ul>
+    </>
+  );
+}
+
+/** What an upload added, and which files were there already with the same text. */
+export function uploadResult(added: number, unchanged: string[]): string {
+  const same = unchanged.length
+    ? `${unchanged.join(', ')} ${unchanged.length === 1 ? 'is' : 'are'} already there with the same text.`
+    : '';
+  if (!added) return same || 'Nothing to add';
+  return `Added ${added} file${added !== 1 ? 's' : ''}${same && `. ${same}`}`;
+}
+
+const uploadedAt = (added: number) => new Date(added * 1000).toLocaleString(undefined, {
+  day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit',
+});
+
+/** Files that have the name of a different file added before, and the title each got instead. */
+export function KeptApartFiles({ files }: { files: KeptApartFile[] }) {
+  if (files.length === 0) return null;
+  return (
+    <ul className="mt-2 space-y-2" aria-label="Files kept apart" style={{ color: 'var(--color-text-secondary)' }}>
+      {files.map((kept) => <KeptApartFileRow key={kept.title} kept={kept} />)}
+    </ul>
+  );
+}
+
+/** Jarvis never drops the earlier file by itself: a bill has the name and most words of last month's. */
+function KeptApartFileRow({ kept }: { kept: KeptApartFile }) {
+  const [deleting, setDeleting] = useState('');
+  const [deleted, setDeleted] = useState<string[]>([]);
+  const [error, setError] = useState('');
+  const earlier = kept.id ? kept.earlier ?? [] : [];
+
+  const remove = async (old: EarlierUpload) => {
+    if (!kept.id) return;
+    setDeleting(old.id);
+    setError('');
+    try {
+      await deleteEarlierUpload(kept.id, old.id);
+      setDeleted((ids) => [...ids, old.id]);
+    } catch (err) {
+      setError(`${old.title} was not deleted. ${err instanceof Error ? err.message : 'Jarvis could not delete it'}.`);
+    } finally {
+      setDeleting('');
+    }
+  };
+
+  return (
+    <li className="break-words">
+      {earlier.length > 0 && earlier.every((old) => deleted.includes(old.id))
+        ? `This file is called ${kept.title}.`
+        : `You already have a different ${kept.file}. Both are kept, and this one is called ${kept.title}.`}
+      {earlier.some((old) => !deleted.includes(old.id)) && ' If it is a newer version of the same file, you can delete the earlier one:'}
+      {earlier.length > 0 && (
+        <ul className="mt-1">
+          {earlier.map((old) => (
+            <li key={old.id}>
+              {deleted.includes(old.id) ? (
+                <span className="block py-1">{old.title}, added {uploadedAt(old.added)}, was deleted.</span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void remove(old)}
+                  disabled={deleting !== ''}
+                  className="min-h-11 text-left underline cursor-pointer hover:opacity-80 active:opacity-60 disabled:cursor-not-allowed disabled:opacity-60 disabled:no-underline"
+                  style={{ color: 'var(--color-accent)' }}
+                >
+                  {deleting === old.id ? `Deleting ${old.title}...` : `Delete ${old.title}, added ${uploadedAt(old.added)}`}
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {error && <p role="alert" style={{ color: 'var(--color-error)' }}>{error}</p>}
+    </li>
+  );
+}
+
+/** What indexing a folder added, and which of its files could not be read. */
+export function IndexResult({ entries, skipped }: { entries: number; skipped: SkippedFile[] }) {
+  return (
+    <div className="text-xs mt-2">
+      <p className="font-medium" style={{ color: entries ? 'var(--color-success)' : 'var(--color-warning)' }}>
+        {entries ? `Indexed ${entries} entr${entries === 1 ? 'y' : 'ies'}` : 'Nothing was indexed. No readable text was found.'}
+      </p>
+      <SkippedFiles files={skipped} />
+    </div>
+  );
+}
+
 function MemorySection() {
   const [stats, setStats] = useState<MemoryStats | null>(null);
   const [statsError, setStatsError] = useState('');
@@ -1926,11 +1895,12 @@ function MemorySection() {
   const [searchResults, setSearchResults] = useState<MemorySearchResult[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchDone, setSearchDone] = useState(false);
+  const [searchFailed, setSearchFailed] = useState(false);
 
   // Index
   const [indexPath, setIndexPath] = useState('');
   const [indexing, setIndexing] = useState(false);
-  const [indexResult, setIndexResult] = useState('');
+  const [indexResult, setIndexResult] = useState<{ entries: number; skipped: SkippedFile[] } | null>(null);
   const [indexError, setIndexError] = useState('');
 
   // Store
@@ -1960,13 +1930,14 @@ function MemorySection() {
     if (!searchQuery.trim()) return;
     setSearching(true);
     setSearchDone(false);
+    setSearchFailed(false);
     try {
       const results = await searchMemory(searchQuery.trim());
       setSearchResults(results || []);
       setSearchDone(true);
     } catch {
       setSearchResults([]);
-      setSearchDone(true);
+      setSearchFailed(true);
     } finally {
       setSearching(false);
     }
@@ -1975,11 +1946,11 @@ function MemorySection() {
   const handleIndex = async () => {
     if (!indexPath.trim()) return;
     setIndexing(true);
-    setIndexResult('');
+    setIndexResult(null);
     setIndexError('');
     try {
       const res = await indexMemoryPath(indexPath.trim());
-      setIndexResult(`Indexed ${res.chunks_indexed} entr${res.chunks_indexed !== 1 ? 'ies' : 'y'}`);
+      setIndexResult({ entries: res.chunks_indexed, skipped: res.skipped });
       setIndexPath('');
       loadStats();
     } catch (err: any) {
@@ -2015,14 +1986,14 @@ function MemorySection() {
       >
         {/* Subtle gradient accent along top edge */}
         <div className="absolute top-0 left-0 right-0 h-[2px]" style={{
-          background: 'linear-gradient(90deg, var(--color-accent-purple), var(--color-accent), transparent)',
+          background: 'linear-gradient(90deg, var(--color-accent), var(--color-accent), transparent)',
         }} />
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-lg flex items-center justify-center" style={{
-              background: 'var(--color-accent-purple-subtle)',
+              background: 'var(--color-accent-subtle)',
             }}>
-              <Brain size={18} style={{ color: 'var(--color-accent-purple)' }} />
+              <Brain size={18} style={{ color: 'var(--color-accent)' }} />
             </div>
             <div className="min-w-0">
               <h2 className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>Memory</h2>
@@ -2058,7 +2029,7 @@ function MemorySection() {
               <div className="text-lg font-bold tabular-nums" style={{ color: 'var(--color-text)' }}>
                 {stats.entries.toLocaleString()}
               </div>
-              <div className="text-[10px] uppercase tracking-wider" style={{ color: 'var(--color-text-tertiary)' }}>
+              <div className="text-xs uppercase tracking-wider" style={{ color: 'var(--color-text-tertiary)' }}>
                 indexed
               </div>
             </div>
@@ -2072,7 +2043,7 @@ function MemorySection() {
         style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}
       >
         <div className="flex items-center gap-2 mb-3">
-          <Search size={14} style={{ color: 'var(--color-accent-purple)' }} />
+          <Search size={14} style={{ color: 'var(--color-accent)' }} />
           <h2 className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>Search Memory</h2>
         </div>
         <div className="flex gap-2">
@@ -2081,7 +2052,7 @@ function MemorySection() {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter') handleSearch(); }}
-              placeholder="Search memory"
+              placeholder="Search memory" aria-label="Search memory"
               className="w-full text-sm px-3 py-2 rounded-lg outline-none transition-colors"
               style={{
                 background: 'var(--color-bg)',
@@ -2095,7 +2066,7 @@ function MemorySection() {
             disabled={searching || !searchQuery.trim()}
             className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium transition-all cursor-pointer whitespace-nowrap"
             style={{
-              background: searching || !searchQuery.trim() ? 'var(--color-bg-tertiary)' : 'var(--color-accent-purple)',
+              background: searching || !searchQuery.trim() ? 'var(--color-bg-tertiary)' : 'var(--color-accent)',
               color: searching || !searchQuery.trim() ? 'var(--color-text-tertiary)' : 'var(--color-on-accent)',
               opacity: searching || !searchQuery.trim() ? 0.6 : 1,
             }}
@@ -2106,6 +2077,7 @@ function MemorySection() {
         </div>
 
         {/* Results */}
+        {searchFailed && <p role="alert" className="text-xs mt-3" style={{ color: 'var(--color-error)' }}>Could not search memory. Try again.</p>}
         {searchDone && searchResults.length === 0 && (
           <div className="flex flex-col items-center py-6 gap-2">
             <Search size={20} style={{ color: 'var(--color-text-tertiary)', opacity: 0.4 }} />
@@ -2127,9 +2099,9 @@ function MemorySection() {
                   {r.content.length > 250 ? r.content.slice(0, 250) + '...' : r.content}
                 </p>
                 <div className="flex items-center gap-3 mt-2">
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium" style={{
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs font-medium" style={{
                     background: r.score > 0.5
-                      ? 'rgba(74, 222, 128, 0.1)'
+                      ? 'color-mix(in srgb, var(--color-success) 12%, transparent)'
                       : r.score > 0.2
                         ? 'var(--color-accent-amber-subtle)'
                         : 'var(--color-bg-tertiary)',
@@ -2142,7 +2114,7 @@ function MemorySection() {
                     {(r.score * 100).toFixed(0)}% match
                   </span>
                   {r.metadata?.source != null && (
-                    <span className="text-[10px]" style={{ color: 'var(--color-text-tertiary)' }}>
+                    <span className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
                       {String(r.metadata.source)}
                     </span>
                   )}
@@ -2161,14 +2133,14 @@ function MemorySection() {
           style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}
         >
           <div className="flex items-center gap-2 mb-3">
-            <FolderOpen size={14} style={{ color: 'var(--color-accent-purple)' }} />
+            <FolderOpen size={14} style={{ color: 'var(--color-accent)' }} />
             <h2 className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>Index Folder</h2>
           </div>
           <div className="flex gap-2 mb-2">
             <input
               value={indexPath}
               onChange={(e) => setIndexPath(e.target.value)}
-              placeholder="C:\Users\you\Documents\notes"
+              placeholder="C:\Users\you\Documents\notes" aria-label="Folder"
               className="flex-1 text-sm px-3 py-2 rounded-lg outline-none"
               style={{
                 background: 'var(--color-bg)',
@@ -2182,7 +2154,7 @@ function MemorySection() {
             disabled={indexing || !indexPath.trim()}
             className="w-full flex items-center justify-center gap-1.5 py-2 rounded-lg text-sm font-medium cursor-pointer transition-all"
             style={{
-              background: indexing || !indexPath.trim() ? 'var(--color-bg-tertiary)' : 'var(--color-accent-purple)',
+              background: indexing || !indexPath.trim() ? 'var(--color-bg-tertiary)' : 'var(--color-accent)',
               color: indexing || !indexPath.trim() ? 'var(--color-text-tertiary)' : 'var(--color-on-accent)',
               opacity: indexing || !indexPath.trim() ? 0.6 : 1,
             }}
@@ -2190,11 +2162,9 @@ function MemorySection() {
             {indexing && <Loader2 size={13} className="animate-spin" />}
             {indexing ? 'Indexing files...' : 'Index'}
           </button>
-          {indexResult && (
-            <p className="text-xs mt-2 font-medium" style={{ color: 'var(--color-success)' }}>{indexResult}</p>
-          )}
+          <div role="status">{indexResult && <IndexResult {...indexResult} />}</div>
           {indexError && (
-            <p className="text-xs mt-2 font-medium" style={{ color: 'var(--color-error)' }}>{indexError}</p>
+            <p role="alert" className="text-xs mt-2 font-medium" style={{ color: 'var(--color-error)' }}>{indexError}</p>
           )}
         </div>
 
@@ -2204,13 +2174,13 @@ function MemorySection() {
           style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}
         >
           <div className="flex items-center gap-2 mb-3">
-            <FileText size={14} style={{ color: 'var(--color-accent-purple)' }} />
+            <FileText size={14} style={{ color: 'var(--color-accent)' }} />
             <h2 className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>Store Text</h2>
           </div>
           <textarea
             value={storeContent}
             onChange={(e) => setStoreContent(e.target.value)}
-            placeholder="Paste or type text"
+            placeholder="Paste or type text" aria-label="Text to store"
             rows={4}
             className="w-full text-sm px-3 py-2 rounded-lg outline-none resize-y"
             style={{
@@ -2227,7 +2197,7 @@ function MemorySection() {
             disabled={storing || !storeContent.trim()}
             className="w-full flex items-center justify-center gap-1.5 py-2 rounded-lg text-sm font-medium cursor-pointer transition-all"
             style={{
-              background: storing || !storeContent.trim() ? 'var(--color-bg-tertiary)' : 'var(--color-accent-purple)',
+              background: storing || !storeContent.trim() ? 'var(--color-bg-tertiary)' : 'var(--color-accent)',
               color: storing || !storeContent.trim() ? 'var(--color-text-tertiary)' : 'var(--color-on-accent)',
               opacity: storing || !storeContent.trim() ? 0.6 : 1,
             }}
@@ -2253,42 +2223,54 @@ function MemorySection() {
 
 export function DataSourcesPage() {
   const [agents, setAgents] = useState<ManagedAgent[]>([]);
-  const [activeTab, setActiveTab] = useState<'sources' | 'messaging' | 'memory'>('sources');
+  const [params, setParams] = useSearchParams();
+  const requestedTab = params.get('tab');
+  const activeTab = requestedTab === 'messaging' || requestedTab === 'memory' ? requestedTab : 'sources';
   const [creatingAgent, setCreatingAgent] = useState(false);
+  const [agentLoad, setAgentLoad] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [agentError, setAgentError] = useState('');
+  const [selectedAgent, setSelectedAgent] = useState('');
+  const requestId = useRef(0);
+  const creating = useRef(false);
 
   const loadAgents = useCallback(() => {
-    fetchManagedAgents().then(setAgents).catch(() => {});
+    const id = ++requestId.current;
+    setAgentLoad('loading');
+    setAgentError('');
+    fetchManagedAgents().then((list) => {
+      if (id !== requestId.current) return;
+      setAgents(list);
+      const requested = new URLSearchParams(window.location.search).get('agent');
+      setSelectedAgent((current) => list.some((a) => a.id === requested) ? requested! : list.some((a) => a.id === current) ? current : list[0]?.id ?? '');
+      setAgentLoad('ready');
+    }).catch(() => {
+      if (id !== requestId.current) return;
+      setAgentLoad('error');
+      setAgentError('Could not load assistants. Check the server and try again.');
+    });
   }, []);
 
-  useEffect(() => { loadAgents(); }, [loadAgents]);
+  useEffect(() => { loadAgents(); return () => { ++requestId.current; }; }, [loadAgents]);
 
-  // Pick the first agent for messaging channel bindings.
-  // If none exists and user opens Messaging tab, auto-create a default one.
-  const firstAgent = agents[0];
-
-  const ensureAgent = useCallback(async (): Promise<string | null> => {
-    if (firstAgent) return firstAgent.id;
+  const createAssistant = async () => {
+    if (creating.current) return;
+    creating.current = true;
     setCreatingAgent(true);
+    setAgentError('');
     try {
       const agent = await createManagedAgent({
         name: "My Assistant",
         template_id: "personal_deep_research",
       });
       setAgents((prev) => [...prev, agent]);
-      return agent.id;
+      setSelectedAgent(agent.id);
     } catch {
-      return null;
+      setAgentError('Could not create the assistant. Please try again.');
     } finally {
+      creating.current = false;
       setCreatingAgent(false);
     }
-  }, [firstAgent]);
-
-  // Auto-create agent when switching to messaging tab
-  useEffect(() => {
-    if (activeTab === 'messaging' && !firstAgent && !creatingAgent) {
-      ensureAgent();
-    }
-  }, [activeTab, firstAgent, creatingAgent, ensureAgent]);
+  };
 
   const tabs = [
     { id: 'sources' as const, label: 'Data Sources', icon: Database },
@@ -2297,18 +2279,16 @@ export function DataSourcesPage() {
   ];
 
   return (
-    <div className="flex-1 overflow-y-auto px-6 py-10">
-      <div className="max-w-5xl mx-auto">
-      <header className="mb-6">
-        <h1 className="text-lg font-semibold" style={{ color: 'var(--color-text)' }}>
-          Data Sources
-        </h1>
+    <div className="dash">
+      <div className="dash-inner">
+      <header>
+        <h1>Data Sources</h1>
       </header>
 
       <div
         role="tablist"
         aria-label="Data sources sections"
-        className="flex gap-1 mb-6"
+        className="flex gap-1"
         style={{ borderBottom: '1px solid var(--color-border)' }}
         onKeyDown={handleTabListKeys}
       >
@@ -2320,7 +2300,7 @@ export function DataSourcesPage() {
               role="tab"
               aria-selected={isActive}
               tabIndex={isActive ? 0 : -1}
-              onClick={() => setActiveTab(tab.id)}
+              onClick={() => setParams(tab.id === 'sources' ? {} : { tab: tab.id })}
               className="relative px-4 py-2.5 text-sm transition-colors cursor-pointer"
               style={{
                 color: isActive ? 'var(--color-text)' : 'var(--color-text-secondary)',
@@ -2343,16 +2323,21 @@ export function DataSourcesPage() {
 
       <div>
         {activeTab === 'sources' && <DataSourcesSection />}
-        {activeTab === 'messaging' && (
-          firstAgent ? (
-            <MessagingSection agentId={firstAgent.id} />
-          ) : creatingAgent ? (
-            <div className="flex items-center gap-3 p-4 text-sm" style={{ color: 'var(--color-text-secondary)' }}>
-              <Loader2 size={16} className="animate-spin" style={{ color: 'var(--color-accent)' }} />
-              Setting up your assistant...
-            </div>
-          ) : null
-        )}
+        {activeTab === 'messaging' && <div className="flex flex-col gap-4">
+          {agentLoad === 'loading' && <p role="status">Loading assistants...</p>}
+          {agentError && <p role="alert">{agentError} {agentLoad === 'error' && <button className="underline cursor-pointer" onClick={loadAgents}>Retry</button>}</p>}
+          {agentLoad === 'ready' && (selectedAgent ? <>
+            <label className="flex flex-wrap items-center gap-2 text-sm">Assistant for messaging
+              <select value={selectedAgent} onChange={(event) => setSelectedAgent(event.target.value)} className="jarvis-field max-w-full">
+                {agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+              </select>
+            </label>
+            <MessagingSection key={selectedAgent} agentId={selectedAgent} />
+          </> : <div><p>No assistants yet. Create one to connect a messaging channel.</p>
+            <button disabled={creatingAgent} onClick={() => void createAssistant()} className="mt-2 px-3 py-2 rounded-lg border border-[var(--color-border)] cursor-pointer">
+              {creatingAgent ? 'Creating...' : 'Create assistant'}
+            </button></div>)}
+        </div>}
         {activeTab === 'memory' && <MemorySection />}
       </div>
       </div>

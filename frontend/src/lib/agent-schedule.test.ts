@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { getAgentSchedule, normalizeAgentSchedule } from './agent-schedule';
+import { defaultScheduleValue, getAgentSchedule, normalizeAgentSchedule, wizardSchedule } from './agent-schedule';
 
 describe('getAgentSchedule', () => {
   it('reads schedule fields from the nested agent config', () => {
@@ -94,5 +94,32 @@ describe('normalizeAgentSchedule', () => {
       type: 'manual',
       value: '',
     });
+  });
+});
+
+describe('wizardSchedule', () => {
+  it.each([
+    ['interval', '3600', 'hourly', '3600'],
+    ['interval', 7200, 'hourly', '7200'],
+    ['interval', '1800', 'interval', '1800'],
+    ['cron', '0 9 * * *', 'daily', '0 9 * * *'],
+    ['cron', '0 9 * * 1,3', 'weekly', '0 9 * * 1,3'],
+    ['cron', '30 7 * * 1', 'cron', '30 7 * * 1'],
+    ['manual', '', 'manual', ''],
+    [undefined, undefined, 'manual', ''],
+  ])('shows a %s template at %s as %s', (type, value, option, shown) => {
+    const schedule = wizardSchedule(type, value);
+    expect(schedule).toEqual({ type: option, value: shown });
+    // The agent must run on the schedule the wizard shows.
+    expect(normalizeAgentSchedule(option, shown).value).toBe(shown);
+  });
+});
+
+describe('defaultScheduleValue', () => {
+  it('starts every option with a value that can run', () => {
+    expect(defaultScheduleValue('weekly')).toBe('0 9 * * 1');
+    expect(defaultScheduleValue('interval')).toBe('3600');
+    expect(defaultScheduleValue('cron')).toBe('0 9 * * *');
+    expect(defaultScheduleValue('manual')).toBe('');
   });
 });

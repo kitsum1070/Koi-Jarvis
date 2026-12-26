@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 
 import httpx
 import pytest
 import respx
 
 from openjarvis.lyrics import service as service_mod
+from openjarvis.lyrics.finder import MAX_LRCLIB_REQUESTS
+from openjarvis.lyrics.match import Candidate
 from openjarvis.lyrics.providers import LRCLIB_URL, LocalFolder, Lrclib
 from openjarvis.lyrics.service import LyricsService
 from openjarvis.lyrics.store import LyricsStore
@@ -20,6 +23,33 @@ from openjarvis.media.now_playing import (
 )
 
 LRC = "[00:01.00]one\n[00:04.00]two\n[00:07.00]three\n"
+OTHER_LRC = "[00:02.00]green apples\n[00:05.00]under a paper moon\n"
+
+
+def record(id=7, title="Song", artist="Artist", duration=201, lrc=LRC, **more):
+    return {
+        "id": id,
+        "trackName": title,
+        "artistName": artist,
+        "albumName": "",
+        "duration": duration,
+        "instrumental": False,
+        "syncedLyrics": lrc,
+        "plainLyrics": None,
+        **more,
+    }
+
+
+def lrclib_has(*records):
+    """lrclib.net with these records under whatever title it is asked for."""
+
+    def answer(request):
+        asked = request.url.params.get("track_name", "").lower()
+        hits = [r for r in records if asked and asked in r["trackName"].lower()]
+        return httpx.Response(200, json=hits)
+
+    respx.get(f"{LRCLIB_URL}/api/get").mock(return_value=httpx.Response(404))
+    return respx.get(f"{LRCLIB_URL}/api/search").mock(side_effect=answer)
 
 
 class FakeReader:
@@ -115,21 +145,7 @@ def test_online_off_sends_nothing(svc):
 @respx.mock
 def test_online_lookup_then_cache_without_requests(svc):
     svc.store.update_settings(online=True)
-    get = respx.get(f"{LRCLIB_URL}/api/get").mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "id": 7,
-                "trackName": "Song",
-                "artistName": "Artist",
-                "albumName": "",
-                "duration": 201,
-                "instrumental": False,
-                "syncedLyrics": LRC,
-                "plainLyrics": "one\ntwo\nthree",
-            },
-        )
-    )
+    search = lrclib_has(record())
     play(svc, session())
     msg = kinds(svc, "lyrics")[-1]
     assert msg["status"] == "synced" and [ln["text"] for ln in msg["lines"]] == [
@@ -137,19 +153,18 @@ def test_online_lookup_then_cache_without_requests(svc):
         "two",
         "three",
     ]
-    assert get.call_count == 1 and svc.requests_last_song == 1
-    params = dict(get.calls[0].request.url.params)
-    assert set(params) == {"track_name", "artist_name", "duration"}
+    assert search.call_count == 1 and svc.requests_last_song == 1
+    params = dict(search.calls[0].request.url.params)
+    assert params == {"track_name": "Song", "artist_name": "Artist"}
     play(svc, session(title="Other", duration=180))
+    asked = search.call_count
     play(svc, session())
-    assert (
-        get.call_count <= 2
-    )  # "Other" may cost one; the first song costs nothing again
+    assert search.call_count == asked  # the first song costs nothing again
     assert kinds(svc, "lyrics")[-1]["status"] == "synced"
 
 
 @respx.mock
-def test_at_most_three_requests_and_none_is_cached(svc):
+def test_few_requests_and_none_is_cached(svc):
     svc.store.update_settings(online=True)
     respx.get(f"{LRCLIB_URL}/api/get").mock(return_value=httpx.Response(404))
     search = respx.get(f"{LRCLIB_URL}/api/search").mock(
@@ -157,18 +172,19 @@ def test_at_most_three_requests_and_none_is_cached(svc):
     )
     play(svc, session())
     assert kinds(svc, "lyrics")[-1]["status"] == "none"
-    assert svc.requests_last_song <= 3
+    assert svc.requests_last_song <= MAX_LRCLIB_REQUESTS
     calls = search.call_count
     play(svc, session(title="Other"))
     play(svc, session())
     assert kinds(svc, "lyrics")[-1]["status"] == "none"
-    assert search.call_count - calls <= 3  # only "Other" was looked up
+    # Only "Other" was looked up.
+    assert search.call_count - calls <= MAX_LRCLIB_REQUESTS
 
 
 @respx.mock
 def test_offline_is_not_saved_as_none(svc):
     svc.store.update_settings(online=True)
-    respx.get(f"{LRCLIB_URL}/api/get").mock(side_effect=httpx.ConnectError("down"))
+    respx.route(host="lrclib.net").mock(side_effect=httpx.ConnectError("down"))
     play(svc, session())
     assert kinds(svc, "lyrics")[-1]["status"] == "offline"
     assert (
@@ -185,21 +201,12 @@ def test_offline_lookup_is_retried_while_the_song_plays(svc, monkeypatch):
     monkeypatch.setattr(providers, "OFFLINE_BACKOFF_S", (0.05, 0.05, 0.05))
     monkeypatch.setattr(service, "RETRY_MARGIN_S", 0.02)
     svc.store.update_settings(online=True)
-    found = httpx.Response(
-        200,
-        json={
-            "id": 7,
-            "trackName": "Song",
-            "artistName": "Artist",
-            "albumName": "",
-            "duration": 201,
-            "instrumental": False,
-            "syncedLyrics": LRC,
-            "plainLyrics": "one\ntwo\nthree",
-        },
-    )
-    get = respx.get(f"{LRCLIB_URL}/api/get").mock(
-        side_effect=[httpx.ConnectError("down"), httpx.ConnectError("down"), found]
+    get = respx.get(f"{LRCLIB_URL}/api/search").mock(
+        side_effect=[
+            httpx.ConnectError("down"),
+            httpx.ConnectError("down"),
+            httpx.Response(200, json=[record()]),
+        ]
     )
     play(svc, session())
     assert kinds(svc, "lyrics")[-1]["status"] == "offline"
@@ -415,22 +422,17 @@ class FakeYoutubeMusic:
         self.detail_queries.append(query.title)
         return {"videoId": "vid", "album": "Album", "albumId": "MPRE", "year": "2020"}
 
-    def lookup(self, query):
-        from openjarvis.lyrics.match import Candidate
+    def search_songs(self, words):
+        self.queries.append(words)
+        title = words.removesuffix(" Artist")
+        found = Candidate("ytmusic", "vid", title, "Artist", duration=200, plain="?")
+        return [(found, {})]
 
-        self.queries.append(query.title)
-        if not self.lrc:
-            return []
-        return [
-            Candidate(
-                provider="ytmusic",
-                provider_id="vid",
-                title=query.title,
-                artist=query.artist,
-                duration=query.duration,
-                synced=self.lrc,
-            )
-        ]
+    def words_of(self, probe):
+        return [replace(probe, synced=self.lrc, plain=None)] if self.lrc else []
+
+    def artist_names(self, artist):
+        return [artist]
 
 
 @pytest.fixture
@@ -454,10 +456,7 @@ def svc_ytm(tmp_path):
 def test_youtube_music_is_asked_when_lrclib_has_nothing(svc_ytm):
     svc = svc_ytm
     svc.store.update_settings(online=True)
-    respx.get(f"{LRCLIB_URL}/api/get").mock(return_value=httpx.Response(404))
-    respx.get(f"{LRCLIB_URL}/api/search").mock(
-        return_value=httpx.Response(200, json=[])
-    )
+    lrclib_has()
     play(svc, session())
     msg = kinds(svc, "lyrics")[-1]
     assert msg["status"] == "synced" and msg["provider"] == "ytmusic"
@@ -474,18 +473,7 @@ def test_youtube_music_is_asked_when_lrclib_has_nothing(svc_ytm):
 def test_youtube_music_is_not_asked_when_lrclib_has_timed_lyrics(svc_ytm):
     svc = svc_ytm
     svc.store.update_settings(online=True)
-    respx.get(f"{LRCLIB_URL}/api/get").mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "id": 7,
-                "trackName": "Song",
-                "artistName": "Artist",
-                "duration": 200,
-                "syncedLyrics": LRC,
-            },
-        )
-    )
+    lrclib_has(record(lrc=LRC + "[00:10.00]and that was the song\n"))
     play(svc, session())
     assert kinds(svc, "lyrics")[-1]["provider"] == "lrclib"
     assert svc.ytmusic.queries == []
@@ -495,7 +483,7 @@ def test_youtube_music_is_not_asked_when_lrclib_has_timed_lyrics(svc_ytm):
 def test_youtube_music_answers_while_lrclib_is_offline(svc_ytm):
     svc = svc_ytm
     svc.store.update_settings(online=True)
-    respx.get(f"{LRCLIB_URL}/api/get").mock(side_effect=httpx.ConnectError("down"))
+    respx.route(host="lrclib.net").mock(side_effect=httpx.ConnectError("down"))
     play(svc, session())
     assert kinds(svc, "lyrics")[-1]["status"] == "synced"
 
@@ -504,22 +492,17 @@ def test_youtube_music_answers_while_lrclib_is_offline(svc_ytm):
 def test_nothing_anywhere_is_none_and_online_off_asks_neither(svc_ytm):
     svc = svc_ytm
     svc.ytmusic.lrc = ""
-    respx.get(f"{LRCLIB_URL}/api/get").mock(return_value=httpx.Response(404))
-    respx.get(f"{LRCLIB_URL}/api/search").mock(
-        return_value=httpx.Response(200, json=[])
-    )
+    lrclib_has()
     play(svc, session())
     assert kinds(svc, "lyrics")[-1]["status"] == "lookup_off"
     assert svc.ytmusic.queries == []
     svc.store.update_settings(online=True)
     play(svc, session(title="Other"))
     assert kinds(svc, "lyrics")[-1]["status"] == "none"
-    assert svc.ytmusic.queries == ["Other"]
+    assert svc.ytmusic.queries == ["Other Artist"]
 
 
 def test_cover_art_arriving_late_updates_the_track(svc):
-    from dataclasses import replace
-
     s = session()
     play(svc, s)
     snap = kinds(svc, "snapshot")[-1]
@@ -562,3 +545,122 @@ def test_details_skip_what_is_not_a_song(svc_ytm):
     assert kinds(svc, "snapshot")[-1]["lyrics"]["status"] == "not_song"
     assert svc.details() == {"key": svc._song_key}
     assert svc.ytmusic.detail_queries == []
+
+
+@respx.mock
+def test_wrong_rejects_every_copy_and_another_text_can_be_picked(svc):
+    svc.store.update_settings(online=True)
+    third = OTHER_LRC.replace("green", "seven red") + "[00:09.00]over the canal\n"
+    lrclib_has(
+        record(1, lrc=LRC + "[00:10.00]this song is short\n"),
+        record(2, lrc=LRC + "[00:10.00]this song is short\n", duration=200),
+        record(3, artist="Somebody Else", lrc=third),
+    )
+    play(svc, session())
+    msg = kinds(svc, "lyrics")[-1]
+    assert msg["status"] == "synced" and msg["note"] == ""
+    offered = {c["ref"]: c for c in msg["choices"]}
+    assert set(offered) == {"lrclib:1", "lrclib:2", "lrclib:3"}
+    assert offered["lrclib:3"]["note"] == "unsure" and offered["lrclib:2"]["shown"]
+    # Both copies have the same words, so both go; the other is only offered.
+    assert svc.wrong()["lyrics"]["status"] == "none"
+    snap = svc.choose("lrclib:3")
+    assert snap["lyrics"]["status"] == "synced" and snap["lyrics"]["note"] == ""
+    assert snap["lyrics"]["lines"][-1]["text"] == "over the canal"
+    # The pick stands whenever the song plays again.
+    play(svc, session(title="Other"))
+    play(svc, session())
+    assert kinds(svc, "lyrics")[-1]["lines"][-1]["text"] == "over the canal"
+    with pytest.raises(LookupError):
+        svc.choose("lrclib:99")
+
+
+@respx.mock
+def test_wrong_moves_on_to_the_same_words_at_other_times(svc):
+    svc.store.update_settings(online=True)
+    words = "this song is about a green apple\n[00:09.00]under a paper moon\n"
+    lrclib_has(
+        record(1, duration=200, lrc="[00:03.00]" + words),
+        record(2, duration=201, lrc="[00:03.10]" + words),
+        record(3, duration=202, lrc="[00:05.00]" + words),
+    )
+    play(svc, session())
+    assert kinds(svc, "lyrics")[-1]["lines"][0]["startMs"] == 3000
+    # The second copy would look just the same, so it is passed over.
+    assert svc.wrong()["lyrics"]["lines"][0]["startMs"] == 5000
+    assert svc.wrong()["lyrics"]["status"] == "none"
+
+
+@respx.mock
+def test_look_again_replaces_what_was_saved_but_not_with_nothing(svc):
+    with pytest.raises(LookupError):
+        svc.look_again()
+    svc.store.update_settings(online=True)
+    lrclib_has(record(lrc=OTHER_LRC))
+    play(svc, session())
+    svc.nudge_offset(500)
+    assert svc.look_again()["lyrics"]["status"] == "loading"
+    assert svc._lookup_done.wait(3)
+    assert kinds(svc, "lyrics")[-1]["lines"][0]["text"] == "green apples"
+    respx.route(host="lrclib.net").mock(side_effect=httpx.ConnectError("down"))
+    svc.look_again()
+    assert svc._lookup_done.wait(3)
+    assert kinds(svc, "lyrics")[-1]["status"] == "synced"  # what it had, kept
+    respx.reset()
+    svc.lrclib._paused_until = 0
+    lrclib_has(record(8))
+    svc.look_again()
+    assert svc._lookup_done.wait(3)
+    msg = kinds(svc, "lyrics")[-1]
+    assert msg["lines"][0]["text"] == "one" and msg["songOffsetMs"] == 500
+    svc.update_settings(online=False)
+    with pytest.raises(LookupError):
+        svc.look_again()
+    assert kinds(svc, "lyrics")[-1]["status"] == "synced"
+
+
+@respx.mock
+def test_a_video_that_does_not_look_like_a_song_is_looked_up_when_asked(svc):
+    svc._site_of = lambda title: "youtube"
+    svc.store.update_settings(online=True)
+    search = lrclib_has(record(title="Quiet Evening", artist="Lantern"))
+    video = session(title="Quiet Evening", artist="Lantern", app="chrome.exe")
+    play(svc, video)
+    assert kinds(svc, "snapshot")[-1]["lyrics"]["status"] == "not_song"
+    assert not search.called
+    svc.look_again()
+    assert svc._lookup_done.wait(3)
+    assert kinds(svc, "lyrics")[-1]["status"] == "synced"
+    # Remembered: the same video shows its lyrics from now on.
+    play(svc, session(title="Something else to watch", app="chrome.exe"))
+    play(svc, video)
+    assert kinds(svc, "lyrics")[-1]["status"] == "synced"
+    play(svc, session(title="Quiet Evening", duration=3000, app="chrome.exe"))
+    with pytest.raises(LookupError):
+        svc.look_again()
+
+
+@respx.mock
+def test_words_of_a_song_by_name(svc_ytm):
+    svc = svc_ytm
+    assert svc.lookup("Song") == {"status": "lookup_off"}
+    svc.store.update_settings(online=True)
+    lrclib_has(
+        record(1, "Paper Moon", "The Lanterns", lrc=OTHER_LRC),
+        record(2, "Night Train", "The Lanterns", lrc=OTHER_LRC),
+        record(3, "Night Train", "The Candles", lrc=LRC),
+        record(4, "Stand By Trees", "The Candles", lrc=OTHER_LRC),
+    )
+    assert svc.lookup("Stand by Trees")["artist"] == "The Candles"
+    svc.ytmusic.lrc = ""
+    found = svc.lookup("paper moon", "the lanterns")
+    assert found["status"] == "found" and found["artist"] == "The Lanterns"
+    assert found["text"] == "green apples\nunder a paper moon"
+    assert svc.lookup("Paper Moon by The Lanterns") == found
+    svc.ytmusic.search_songs = lambda words: []
+    asked = svc.lookup("Night Train")
+    assert asked["status"] == "ambiguous"
+    assert set(asked["performers"]) == {"The Lanterns", "The Candles"}
+    assert svc.lookup("Nothing Like It") == {"status": "none"}
+    # Asking about a song saves nothing.
+    assert svc.store.counts()["songs"] == 0

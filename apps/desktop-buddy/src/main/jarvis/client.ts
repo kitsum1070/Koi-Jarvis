@@ -5,6 +5,20 @@
  */
 import contract from '@shared/client-contract.json';
 import { LYRICS_PROTOCOL } from '@shared/lyrics';
+import type {
+  MusicMatch,
+  MusicRequest,
+  MusicPatch,
+  MusicSettings,
+  MusicStatus,
+  OwnPlaylist,
+  Playlist,
+  PlaylistChange,
+  PlaylistMatch,
+  PlaylistRequest,
+  Song,
+  YouTubeAccount,
+} from '@shared/music';
 import { MAX_LOOKUP_CHARS, type LookupResult, type TextResult } from '@shared/translate';
 import type { LyricsConnection, LyricsSettings, SongDetails, StartpageStatus } from '@shared/types';
 
@@ -27,6 +41,14 @@ export class JarvisError extends Error {
   }
 }
 
+/** Jarvis had the message, but its answer never came or stopped halfway. */
+export class JarvisCutOffError extends JarvisError {
+  constructor(message: string) {
+    super(message);
+    this.name = 'JarvisCutOffError';
+  }
+}
+
 export interface ChatTurn {
   role: 'system' | 'user' | 'assistant';
   content: string;
@@ -37,10 +59,36 @@ export type JarvisEvent = 'tool_call_start' | 'tool_call_end' | 'inference_start
 
 /** A reminder set with Jarvis that has just come due. */
 export interface DueReminder {
+  /** Its number in Jarvis, for setting it again; null from a Jarvis that does not say. */
+  id: number | null;
+  /** The same for its repeats and snoozed copies; null from a Jarvis that does not say. */
+  origin: number | null;
   text: string;
   /** "Due 16:30", or when it was due if Jarvis was closed then. */
   note: string;
+  /** It stands for this many reminders that were missed, too old to show one by one. */
+  missed?: number;
+  /** It is the morning summary, which waits to be read like a reminder. */
+  summary?: true;
 }
+
+/** What the server says about restarting itself. */
+export interface RestartState {
+  /** Different for every start. */
+  instance: string;
+  /** Why it cannot restart itself, or nothing. */
+  problem: string;
+  /** What is under way, a sentence each. */
+  busy: string[];
+  /** It restarts once nothing is under way. */
+  waiting: boolean;
+  restarting: boolean;
+  /** Why a restart that was waiting did not happen. */
+  error: string;
+}
+
+/** Stands in for a reminder's origin, so that a new summary replaces one not read yet. */
+const SUMMARY_ORIGIN = -1;
 
 export interface SseEvent {
   event: string;
@@ -88,6 +136,16 @@ function parseBlock(block: string): SseEvent | null {
   }
   if (data.length === 0 && event === 'message') return null;
   return { event, data: data.join('\n') };
+}
+
+/** The words in a `reply_text` event; none when it cannot be read. */
+function textIn(data: string): string {
+  try {
+    const { text } = JSON.parse(data) as { text?: unknown };
+    return typeof text === 'string' ? text : '';
+  } catch {
+    return '';
+  }
 }
 
 /** Error text the server streams as reply content when the agent fails. */
@@ -144,7 +202,13 @@ export interface FullLyrics {
   text: string;
 }
 
+const TOO_SLOW = 'Jarvis took too long to answer.';
+
 export type SocketFactory = (url: string, protocols: string[]) => EventSocket;
+
+function isTimeout(e: unknown): boolean {
+  return e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError');
+}
 
 const defaultSocketFactory: SocketFactory = (url, protocols) =>
   new WebSocket(url, protocols) as unknown as EventSocket;
@@ -183,21 +247,20 @@ export class JarvisClient {
 
   private async send(
     path: string,
-    init: { method?: string; body?: unknown; timeoutMs?: number } = {},
+    init: { method?: string; body?: unknown; timeoutMs?: number; signal?: AbortSignal } = {},
   ): Promise<Response> {
     const url = `${this.baseUrl}${path}`;
+    const timeout = AbortSignal.timeout(init.timeoutMs ?? 15_000);
     let res: Response;
     try {
       res = await this.fetchImpl(url, {
         method: init.method ?? (init.body === undefined ? 'GET' : 'POST'),
         headers: this.headers(init.body !== undefined),
         body: init.body === undefined ? undefined : JSON.stringify(init.body),
-        signal: AbortSignal.timeout(init.timeoutMs ?? 15_000),
+        signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
       });
     } catch (e) {
-      if (e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError')) {
-        throw new JarvisError('Jarvis took too long to answer.');
-      }
+      if (isTimeout(e)) throw new JarvisCutOffError(TOO_SLOW);
       throw new JarvisOfflineError(this.baseUrl);
     }
     if (res.status === 401) {
@@ -218,7 +281,7 @@ export class JarvisClient {
 
   private async json<T>(
     path: string,
-    init?: { method?: string; body?: unknown; timeoutMs?: number },
+    init?: { method?: string; body?: unknown; timeoutMs?: number; signal?: AbortSignal },
   ): Promise<T> {
     return (await (await this.send(path, init)).json()) as T;
   }
@@ -233,6 +296,35 @@ export class JarvisClient {
     }
   }
 
+  restartState(): Promise<RestartState> {
+    return this.askRestart({});
+  }
+
+  /** Has the server restart once nothing is under way, or now. */
+  restart(when: 'idle' | 'now'): Promise<RestartState> {
+    return this.askRestart({ body: { when } });
+  }
+
+  cancelRestart(): Promise<RestartState> {
+    return this.askRestart({ method: 'DELETE' });
+  }
+
+  private async askRestart(init: { method?: string; body?: unknown }): Promise<RestartState> {
+    const tooOld = 'This Jarvis cannot restart itself yet. Quit Jarvis and open it again once.';
+    try {
+      const state = await this.json<RestartState>('/v1/server/restart', {
+        ...init,
+        timeoutMs: 5000,
+      });
+      if (typeof state.instance === 'string') return state;
+    } catch (e) {
+      const unknown = e instanceof JarvisError && (e.status === 404 || e.status === 405);
+      // An older server answers with the dashboard's page.
+      if (!unknown && !(e instanceof SyntaxError)) throw e;
+    }
+    throw new JarvisError(tooOld);
+  }
+
   async listModels(): Promise<string[]> {
     const body = await this.json<{ data?: { id: string }[] }>('/v1/models');
     return (body.data ?? []).map((m) => m.id).filter(Boolean);
@@ -241,26 +333,47 @@ export class JarvisClient {
   /**
    * Streams one reply from the server's agent, which runs Jarvis's own tools.
    * Named `tool_call_*` events in the stream are passed to `onEvent` too.
+   * Aborting `signal` closes the connection, on which Jarvis stops working on the reply.
+   *
+   * `onText` gets the whole text so far while the reply is being written. It is a preview:
+   * an empty text takes it back, and the reply this resolves to replaces it.
    */
   async chat(
     messages: ChatTurn[],
     model: string,
     onEvent: (event: JarvisEvent) => void = () => {},
+    signal?: AbortSignal,
+    onText?: (text: string) => void,
   ): Promise<string> {
     const res = await this.send('/v1/chat/completions', {
       // memory_context: false keeps note excerpts out of her prompt. They are
       // rarely relevant to a desktop command, and because they change with
       // every message, the model would have to read the whole prompt afresh
       // each time instead of reusing what it read for the previous one.
-      body: { model, messages, stream: true, memory_context: false },
+      // from_koi: true lets Jarvis delete its record of this request after 30 days.
+      body: {
+        model,
+        messages,
+        stream: true,
+        memory_context: false,
+        from_koi: true,
+        ...(onText && { preview: true }),
+      },
       timeoutMs: this.replyTimeoutMs,
+      signal,
     });
     const parser = new SseParser();
     let text = '';
+    let preview = '';
     const handle = (events: SseEvent[]): boolean => {
       for (const ev of events) {
         if (ev.event === 'tool_call_start' || ev.event === 'tool_call_end') {
           onEvent(ev.event);
+          continue;
+        }
+        if (ev.event === 'reply_text' || ev.event === 'reply_withdrawn') {
+          preview = ev.event === 'reply_text' ? preview + textIn(ev.data) : '';
+          onText?.(preview);
           continue;
         }
         if (ev.event !== 'message') continue;
@@ -284,7 +397,11 @@ export class JarvisClient {
       const reader = res.body.getReader();
       let done = false;
       while (!done) {
-        const { value, done: ended } = await reader.read();
+        const { value, done: ended } = await reader.read().catch((e: unknown) => {
+          throw new JarvisCutOffError(
+            isTimeout(e) ? TOO_SLOW : 'Jarvis stopped before finishing its reply.',
+          );
+        });
         if (ended) break;
         done = handle(parser.push(decoder.decode(value, { stream: true })));
       }
@@ -344,10 +461,15 @@ export class JarvisClient {
 
   /**
    * Stays connected to the server's events for as long as the buddy runs and
-   * calls `onReminder` when a reminder comes due. Reconnects every
+   * calls `onReminder` when a reminder comes due or the morning summary is there, and `onSnoozed` with its
+   * origin when one is set again, here or anywhere else. Reconnects every
    * `retryMs` while Jarvis is down. Returns a function that stops watching.
    */
-  watchReminders(onReminder: (reminder: DueReminder) => void, retryMs = 15_000): () => void {
+  watchReminders(
+    onReminder: (reminder: DueReminder) => void,
+    onSnoozed: (origin: number) => void = () => {},
+    retryMs = 15_000,
+  ): () => void {
     let stopped = false;
     let socket: EventSocket | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -362,7 +484,7 @@ export class JarvisClient {
     };
     const connect = () => {
       if (stopped) return;
-      const url = `${this.baseUrl.replace(/^http/i, 'ws')}/v1/agents/events`;
+      const url = `${this.baseUrl.replace(/^http/i, 'ws')}/v1/agents/events?reminders=1&summary=1`;
       try {
         socket = this.socketFactory(url, webSocketProtocols(this.options.apiKey()));
       } catch {
@@ -375,12 +497,28 @@ export class JarvisClient {
         try {
           const payload = JSON.parse(String(ev.data)) as {
             type?: string;
-            data?: { text?: unknown; note?: unknown };
+            data?: Record<'id' | 'origin' | 'text' | 'note' | 'missed', unknown>;
           };
-          if (payload.type === 'reminder_due' && typeof payload.data?.text === 'string') {
+          if (payload.type === 'reminder_snoozed' && typeof payload.data?.origin === 'number') {
+            onSnoozed(payload.data.origin);
+          }
+          if (payload.type === 'morning_summary' && typeof payload.data?.text === 'string') {
             onReminder({
+              id: null,
+              origin: SUMMARY_ORIGIN,
               text: payload.data.text,
               note: typeof payload.data.note === 'string' ? payload.data.note : '',
+              summary: true,
+            });
+          }
+          if (payload.type === 'reminder_due' && typeof payload.data?.text === 'string') {
+            const { id, origin, missed } = payload.data;
+            onReminder({
+              id: typeof id === 'number' ? id : null,
+              origin: typeof origin === 'number' ? origin : null,
+              text: payload.data.text,
+              note: typeof payload.data.note === 'string' ? payload.data.note : '',
+              ...(typeof missed === 'number' && { missed }),
             });
           }
         } catch {
@@ -398,6 +536,17 @@ export class JarvisClient {
         // already closed
       }
     };
+  }
+
+  /**
+   * Sets a reminder that has gone off again for `dueAt` (ms). Resolves to when it is due now.
+   * Jarvis refuses if `id` is no longer the reminder that says `text`.
+   */
+  async snoozeReminder(id: number, dueAt: number, text: string): Promise<number> {
+    const later = await this.json<{ due_at: number }>(`/v1/daily/reminders/${id}/later`, {
+      body: { due_at: dueAt / 1000, text },
+    });
+    return later.due_at * 1000;
   }
 
   /**
@@ -555,6 +704,16 @@ export class JarvisClient {
     return snap.lyrics?.status ?? 'none';
   }
 
+  /** Shows one of the lyrics found for the song, now and whenever it plays. */
+  async lyricsChoose(ref: string): Promise<void> {
+    await this.json('/v1/lyrics/choose', { body: { ref } });
+  }
+
+  /** Looks the playing song up afresh; the answer comes over the stream. */
+  async lyricsLookAgain(): Promise<void> {
+    await this.json('/v1/lyrics/look-again', { body: {} });
+  }
+
   async lyricsHideSong(hidden: boolean): Promise<void> {
     await this.json('/v1/lyrics/hide-song', { body: { hidden } });
   }
@@ -619,10 +778,14 @@ export class JarvisClient {
   }
 
   /** Runs one of the buddy's tools in Jarvis. Throws with the tool's message on failure. */
-  async runTool(name: string, args: Record<string, unknown>): Promise<string> {
+  async runTool(
+    name: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<string> {
     const res = await this.json<{ success: boolean; content: string }>(
       `/v1/buddy/tools/${encodeURIComponent(name)}`,
-      { body: { arguments: args }, timeoutMs: 90_000 },
+      { body: { arguments: args }, timeoutMs: 90_000, signal },
     );
     if (!res.success) throw new Error(res.content);
     return res.content;
@@ -632,21 +795,120 @@ export class JarvisClient {
     return this.json('/v1/buddy/music/stop', { body: {} });
   }
 
-  musicStatus(): Promise<{
-    playing: boolean;
-    title: string | null;
-    volume: number;
-    defaultQuery: string;
-  }> {
+  musicStatus(): Promise<MusicStatus> {
     return this.json('/v1/buddy/music');
   }
 
-  musicSettings(patch: {
-    volume?: number;
-    defaultQuery?: string;
-  }): Promise<{ volume: number; defaultQuery: string }> {
+  /** Resolves once it plays, a few seconds later, to what is playing then. */
+  playMusic(what: MusicRequest): Promise<MusicStatus> {
+    return this.json('/v1/buddy/music/play', { body: what, timeoutMs: 90_000 });
+  }
+
+  pauseMusic(): Promise<MusicStatus> {
+    return this.json('/v1/buddy/music/pause', { body: {} });
+  }
+
+  /** Carries on from a pause, or plays the last track again. */
+  resumeMusic(): Promise<MusicStatus> {
+    return this.json('/v1/buddy/music/resume', { body: {}, timeoutMs: 90_000 });
+  }
+
+  nextMusic(): Promise<MusicStatus> {
+    return this.json('/v1/buddy/music/next', { body: {}, timeoutMs: 90_000 });
+  }
+
+  async searchMusic(query: string): Promise<MusicMatch[]> {
+    const found = await this.json<{ results: MusicMatch[] }>('/v1/buddy/music/search', {
+      body: { query },
+      timeoutMs: 60_000,
+    });
+    return found.results;
+  }
+
+  /** Songs or playlists on YouTube Music. */
+  async findMusic<K extends 'songs' | 'playlists'>(
+    query: string,
+    kind: K,
+  ): Promise<(K extends 'songs' ? Song : PlaylistMatch)[]> {
+    const found = await this.json<{ results: (K extends 'songs' ? Song : PlaylistMatch)[] }>(
+      '/v1/buddy/music/find',
+      { body: { query, kind }, timeoutMs: 60_000 },
+    );
+    return found.results;
+  }
+
+  playlist(link: string): Promise<Playlist> {
+    return this.json('/v1/buddy/music/playlist', { body: { link }, timeoutMs: 60_000 });
+  }
+
+  playPlaylist(what: PlaylistRequest): Promise<MusicStatus> {
+    return this.json('/v1/buddy/music/playlist/play', { body: what, timeoutMs: 90_000 });
+  }
+
+  youtubeAccount(): Promise<YouTubeAccount> {
+    return this.json('/v1/buddy/music/account');
+  }
+
+  /** The address of Google's page, where the user signs in. */
+  async youtubeSignIn(): Promise<string> {
+    const { url } = await this.json<{ url: string }>('/v1/buddy/music/account/sign-in', {
+      body: {},
+    });
+    return url;
+  }
+
+  youtubeSignOut(): Promise<YouTubeAccount> {
+    return this.json('/v1/buddy/music/account/sign-out', { body: {} });
+  }
+
+  async ownPlaylists(): Promise<OwnPlaylist[]> {
+    const found = await this.json<{ results: OwnPlaylist[] }>('/v1/buddy/music/account/playlists', {
+      body: {},
+      timeoutMs: 60_000,
+    });
+    return found.results;
+  }
+
+  /** Songs in the user's own playlists. */
+  async findOwnSongs(query: string): Promise<Song[]> {
+    const found = await this.json<{ results: Song[] }>('/v1/buddy/music/account/find', {
+      body: { query },
+      timeoutMs: 120_000,
+    });
+    return found.results;
+  }
+
+  /** Changes one of the user's playlists on YouTube, and gives it as it is then. */
+  changePlaylist({ kind, ...body }: PlaylistChange): Promise<Playlist & OwnPlaylist> {
+    return this.json(`/v1/buddy/music/playlist/${kind}`, { body, timeoutMs: 60_000 });
+  }
+
+  /** The song before, or the start of this one once it has played for a while. */
+  previousMusic(): Promise<MusicStatus> {
+    return this.json('/v1/buddy/music/previous', { body: {}, timeoutMs: 90_000 });
+  }
+
+  shuffleMusic(shuffle: boolean): Promise<MusicStatus> {
+    return this.json('/v1/buddy/music/shuffle', { body: { shuffle } });
+  }
+
+  seekMusic(seconds: number): Promise<MusicStatus> {
+    return this.json('/v1/buddy/music/seek', { body: { seconds }, timeoutMs: 20_000 });
+  }
+
+  /** Plays part of a song with the music paused for it; no page ends the preview. */
+  previewMusic(page: string): Promise<MusicStatus> {
+    return this.json('/v1/buddy/music/preview', { body: { page }, timeoutMs: 90_000 });
+  }
+
+  musicSettings(patch: MusicPatch): Promise<MusicSettings> {
     return this.json('/v1/buddy/music/settings', {
-      body: { volume: patch.volume, default_query: patch.defaultQuery },
+      body: {
+        volume: patch.volume,
+        default_query: patch.defaultQuery,
+        saved: patch.saved,
+        moving: patch.moving,
+      },
       timeoutMs: 20_000,
     });
   }

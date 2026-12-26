@@ -11,7 +11,7 @@
  * Saves each window as %TEMP%\lyrics-look-<case>-<her|screen>[-card|-peek].png
  * with the windows' places in lyrics-look-<case>.json, for a look on a wallpaper.
  */
-const { _electron: electron } = require('playwright');
+const { electron } = require('./hidden.cjs');
 const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { tmpdir } = require('node:os');

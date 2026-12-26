@@ -235,10 +235,14 @@ def test_prompt_ends_with_todays_date(monkeypatch):
     assert prompt.startswith("You are Jarvis.")
     assert prompt.endswith(
         "## Today\n\nToday is Sunday 22 November 2026 (time zone BST, UTC+01:00). "
-        "Use it whenever a question depends on the date."
+        "Use it whenever a question depends on the date. The user's last message "
+        "ends with the time."
     )
     # Only the date, so the prompt is the same all day and stays cached.
     assert "15:04" not in prompt
+    # The time goes with the message being answered instead.
+    note = SystemPromptBuilder(agent_template="").time_note()
+    assert note == "(Now: Sunday 22 November 2026, 15:04, UTC+01:00)"
 
 
 def test_date_can_be_switched_off():
@@ -249,4 +253,25 @@ def test_date_can_be_switched_off():
         system_prompt_config=SystemPromptConfig(include_date=False),
     )
     assert "## Today" not in builder.build()
+    assert builder.time_note() == ""
     assert all(section.name != "today" for section in builder.sections())
+
+
+def test_refresh_reads_the_files_again(memory_dir: Path):
+    from openjarvis.prompt.builder import SystemPromptBuilder, refresh_prompt_files
+
+    builder = SystemPromptBuilder(
+        agent_template="You are Jarvis.",
+        memory_files_config=MemoryFilesConfig(
+            soul_path=str(memory_dir / "SOUL.md"),
+            memory_path=str(memory_dir / "MEMORY.md"),
+            user_path=str(memory_dir / "USER.md"),
+        ),
+    )
+    assert "concise answers" in builder.build()
+    (memory_dir / "MEMORY.md").write_text("- CHANGED CONTENT")
+
+    refresh_prompt_files()
+
+    assert "concise answers" not in builder.build()
+    assert any("CHANGED CONTENT" in s.content for s in builder.sections())

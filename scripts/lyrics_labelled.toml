@@ -1,8 +1,14 @@
 # Labelled songs for scripts/lyrics_eval.py: what a player reports, and what
-# the matcher should end up with. `expect = "none"` means nothing may be
-# shown (a cover, a non song, a version that does not exist); any accepted
-# lyrics then count as wrong. Lengths are those of the recording the player
-# would play.
+# should be shown for it. Lengths are those of the recording the player plays.
+# No lyrics are kept here.
+#
+# expect   "found" (when left out): timed lyrics; finding none is a miss
+#          "words": the words, without timing (a live take, a cover, a sped up upload)
+#          "either": as "found", but finding nothing is acceptable
+#          "instrumental": nothing is sung in it
+#          "none": nothing may be shown (not a song, or no way to tell which)
+# lang     the language the words must be in
+# expect_title, expect_artist   accepted names, with ; between them
 
 [[song]]
 title = "Queen - Bohemian Rhapsody (Official Video Remastered)"
@@ -400,11 +406,1476 @@ title = "Lemon (Live)"
 artist = "米津玄師"
 site = ""
 duration = 300
-expect = "none"
+expect_title = "Lemon"
+expect_artist = "米津玄師;Kenshi Yonezu"
+lang = "ja"
+expect = "words"
 
 [[song]]
 title = "Shape of You (Sped Up)"
 artist = "Ed Sheeran"
 site = ""
 duration = 190
+expect_title = "Shape of You"
+expect_artist = "Ed Sheeran"
+lang = "en"
+expect = "words"
+
+# ---- From here on: titles, channels and lengths as YouTube and YouTube Music gave
+# them on 22 December 2026 ----
+
+[[song]]
+title = "夜に駆ける"
+artist = "YOASOBI"
+site = ""
+duration = 259
+album = "THE BOOK"
+expect_title = "夜に駆ける"
+expect_artist = "YOASOBI"
+lang = "ja"
+
+# The English version, same length as the Japanese one.
+[[song]]
+title = "Into The Night"
+artist = "YOASOBI"
+site = ""
+duration = 260
+album = "E-SIDE"
+expect_title = "Into The Night;夜に駆ける"
+expect_artist = "YOASOBI"
+lang = "en"
+
+# The English version.
+[[song]]
+title = "Idol"
+artist = "YOASOBI"
+site = "youtube_music"
+duration = 214
+album = "Idol"
+expect_title = "Idol"
+expect_artist = "YOASOBI"
+lang = "en"
+
+[[song]]
+title = "YOASOBI「アイドル」 Official Music Video"
+artist = "YOASOBI"
+site = "youtube"
+duration = 226
+expect_title = "アイドル;Idol"
+expect_artist = "YOASOBI"
+lang = "ja"
+
+[[song]]
+title = "うっせぇわ - Usseewa"
+artist = "Ado"
+site = "youtube_music"
+duration = 203
+expect_title = "うっせぇわ;Usseewa"
+expect_artist = "Ado"
+lang = "ja"
+
+[[song]]
+title = "【Ado】うっせぇわ"
+artist = "Ado"
+site = "youtube"
+duration = 203
+expect_title = "うっせぇわ;Usseewa"
+expect_artist = "Ado"
+lang = "ja"
+
+[[song]]
+title = "新時代 (ウタ from ONE PIECE FILM RED) - New Genesis (UTA from ONE PIECE FILM RED)"
+artist = "Ado"
+site = "youtube_music"
+duration = 229
+album = "New Genesis (UTA from ONE PIECE FILM RED)"
+expect_title = "新時代;New Genesis"
+expect_artist = "Ado"
+lang = "ja"
+
+[[song]]
+title = "KICK BACK"
+artist = "Kenshi Yonezu"
+site = ""
+duration = 194
+album = "KICK BACK"
+expect_title = "KICK BACK"
+expect_artist = "米津玄師;Kenshi Yonezu"
+lang = "ja"
+
+# The video is 20 s longer than the song.
+[[song]]
+title = "米津玄師  Kenshi Yonezu  - Lemon"
+artist = "Kenshi Yonezu  米津玄師"
+site = "youtube"
+duration = 275
+expect_title = "Lemon"
+expect_artist = "米津玄師;Kenshi Yonezu"
+lang = "ja"
+expect = "either"
+
+[[song]]
+title = "ピースサイン - Peace Sign"
+artist = "Kenshi Yonezu"
+site = "youtube_music"
+duration = 238
+album = "Peace Sign"
+expect_title = "ピースサイン;Peace Sign"
+expect_artist = "米津玄師;Kenshi Yonezu"
+lang = "ja"
+
+# A studio performance 90 s longer than the song.
+[[song]]
+title = "LiSA - 紅蓮華 / THE FIRST TAKE"
+artist = "THE FIRST TAKE"
+site = "youtube"
+duration = 331
+expect_title = "紅蓮華;Gurenge"
+expect_artist = "LiSA"
+lang = "ja"
+expect = "either"
+
+[[song]]
+title = "Official髭男dism - Pretender［Official Video］"
+artist = "Official髭男dism"
+site = "youtube"
+duration = 336
+expect_title = "Pretender"
+expect_artist = "Official髭男dism;Official HIGE DANdism"
+lang = "ja"
+expect = "either"
+
+[[song]]
+title = "マリーゴールド - Marigold"
+artist = "aimyon"
+site = "youtube_music"
+duration = 307
+album = "Marigold"
+expect_title = "マリーゴールド;Marigold"
+expect_artist = "あいみょん;aimyon"
+lang = "ja"
+
+[[song]]
+title = "Zenzenzense - movie ver."
+artist = "RADWIMPS"
+site = ""
+duration = 286
+album = "Your Name."
+expect_title = "前前前世;Zenzenzense"
+expect_artist = "RADWIMPS"
+lang = "ja"
+
+[[song]]
+title = "Zenzenzense (English ver.) - Zenzenzense (English Version)"
+artist = "RADWIMPS"
+site = "youtube_music"
+duration = 280
+album = "Your Name. (Deluxe Edition) [Original Motion Picture Soundtrack]"
+expect_title = "Zenzenzense;前前前世"
+expect_artist = "RADWIMPS"
+lang = "en"
+
+[[song]]
+title = "真夜中のドア〜stay with me - Mayonaka no Door~stay with me"
+artist = "Miki Matsubara"
+site = "youtube_music"
+duration = 312
+album = "Pocket Park"
+expect_title = "真夜中のドア〜stay with me;Mayonaka no Door stay with me;真夜中のドア"
+expect_artist = "松原みき;Miki Matsubara"
+lang = "ja"
+
+[[song]]
+title = "廻廻奇譚"
+artist = "Eve"
+site = ""
+duration = 222
+album = "廻人"
+expect_title = "廻廻奇譚;Kaikai Kitan"
+expect_artist = "Eve"
+lang = "ja"
+
+[[song]]
+title = "Kaikai Kitan"
+artist = "Eve"
+site = ""
+duration = 222
+album = "Kaikai Kitan / Ao No Waltz"
+expect_title = "廻廻奇譚;Kaikai Kitan"
+expect_artist = "Eve"
+lang = "ja"
+
+[[song]]
+title = "ライラック - Lilac"
+artist = "Mrs. GREEN APPLE"
+site = "youtube_music"
+duration = 289
+album = "Lilac"
+expect_title = "ライラック;Lilac"
+expect_artist = "Mrs. GREEN APPLE"
+lang = "ja"
+
+[[song]]
+title = "死ぬのがいいわ - Shinunoga E-Wa"
+artist = "Fujii Kaze"
+site = "youtube_music"
+duration = 186
+album = "HELP EVER HURT NEVER"
+expect_title = "死ぬのがいいわ;Shinunoga E-Wa"
+expect_artist = "藤井風;Fujii Kaze"
+lang = "ja"
+
+[[song]]
+title = "小さな恋のうた"
+artist = "MONGOL800"
+site = ""
+duration = 223
+album = "MESSAGE"
+expect_title = "小さな恋のうた"
+expect_artist = "MONGOL800"
+lang = "ja"
+
+[[song]]
+title = "あの世行きのバスに乗ってさらば。 - I'm getting on the bus to the other world, see ya!"
+artist = "Tsuyu"
+site = "youtube_music"
+duration = 196
+expect_title = "あの世行きのバスに乗ってさらば;I'm getting on the bus to the other world, see ya"
+expect_artist = "ツユ;Tuyu;Tsuyu"
+lang = "ja"
+
+[[song]]
+title = "Creepy Nuts - Bling bang bang born [가사/발음/해석]"
+artist = "지구의 가사집 [J-POP]"
+site = "youtube"
+duration = 170
+expect_title = "Bling-Bang-Bang-Born"
+expect_artist = "Creepy Nuts"
+lang = "ja"
+
+# A Japanese version has the same length.
+[[song]]
+title = "Spring Day"
+artist = "BTS"
+site = ""
+duration = 275
+album = "YOU NEVER WALK ALONE"
+expect_title = "Spring Day;봄날"
+expect_artist = "BTS;방탄소년단"
+lang = "ko"
+
+[[song]]
+title = "봄날"
+artist = "방탄소년단"
+site = ""
+duration = 274
+album = "YOU NEVER WALK ALONE"
+expect_title = "Spring Day;봄날"
+expect_artist = "BTS;방탄소년단"
+lang = "ko"
+
+[[song]]
+title = "Spring Day -Japanese Ver.-"
+artist = "BTS"
+site = ""
+duration = 276
+album = "FACE YOURSELF"
+expect_title = "Spring Day;봄날"
+expect_artist = "BTS;방탄소년단"
+lang = "ja"
+
+[[song]]
+title = "BTS (방탄소년단) '봄날 (Spring Day)' Official MV"
+artist = "HYBE LABELS"
+site = "youtube"
+duration = 329
+expect_title = "Spring Day;봄날"
+expect_artist = "BTS;방탄소년단"
+lang = "ko"
+expect = "either"
+
+[[song]]
+title = "Through the Night (밤편지)"
+artist = "IU"
+site = ""
+duration = 254
+album = "Through the Night (밤편지)"
+expect_title = "Through the Night;밤편지"
+expect_artist = "IU;아이유"
+lang = "ko"
+
+[[song]]
+title = "[MV] IU(아이유) _ Through the Night(밤편지)"
+artist = "1theK (원더케이)"
+site = "youtube"
+duration = 283
+expect_title = "Through the Night;밤편지"
+expect_artist = "IU;아이유"
+lang = "ko"
+expect = "either"
+
+[[song]]
+title = "Through the Night - IU Lyrics [Han,Rom,Eng]"
+artist = "TamTam Lyrics"
+site = "youtube"
+duration = 255
+expect_title = "Through the Night;밤편지"
+expect_artist = "IU;아이유"
+lang = "ko"
+
+[[song]]
+title = "Good Day"
+artist = "IU"
+site = ""
+duration = 234
+album = "REAL"
+expect_title = "Good Day;좋은 날"
+expect_artist = "IU;아이유"
+lang = "ko"
+
+[[song]]
+title = "Ditto"
+artist = "NewJeans"
+site = ""
+duration = 186
+album = "NewJeans 'OMG'"
+expect_title = "Ditto"
+expect_artist = "NewJeans"
+lang = "ko"
+
+[[song]]
+title = "NewJeans (뉴진스) 'Ditto' Performance Video"
+artist = "NewJeans"
+site = "youtube"
+duration = 190
+expect_title = "Ditto"
+expect_artist = "NewJeans"
+lang = "ko"
+expect = "either"
+
+[[song]]
+title = "What is Love?"
+artist = "TWICE"
+site = ""
+duration = 209
+album = "What is Love?"
+expect_title = "What is Love"
+expect_artist = "TWICE"
+lang = "ko"
+
+[[song]]
+title = "What is Love?  (Japanese ver.)"
+artist = "TWICE"
+site = ""
+duration = 209
+album = "What is Love?  (Japanese ver.)"
+expect_title = "What is Love"
+expect_artist = "TWICE"
+lang = "ja"
+
+[[song]]
+title = "KILL THIS LOVE (JP Ver.) - Kill This Love (Japan Version)"
+artist = "BLACKPINK"
+site = "youtube_music"
+duration = 190
+album = "Kill This Love (Japan Version)"
+expect_title = "Kill This Love"
+expect_artist = "BLACKPINK"
+lang = "ja"
+
+[[song]]
+title = "BLACKPINK - ‘뚜두뚜두 (DDU-DU DDU-DU)’ M/V"
+artist = "BLACKPINK"
+site = "youtube"
+duration = 216
+expect_title = "DDU-DU DDU-DU;뚜두뚜두"
+expect_artist = "BLACKPINK"
+lang = "ko"
+expect = "either"
+
+[[song]]
+title = "Gangnam Style (강남스타일)"
+artist = "PSY"
+site = ""
+duration = 220
+album = "Gangnam Style"
+expect_title = "Gangnam Style;강남스타일"
+expect_artist = "PSY;싸이"
+lang = "ko"
+
+[[song]]
+title = "BANG BANG BANG"
+artist = "BIGBANG"
+site = ""
+duration = 221
+album = "A"
+expect_title = "BANG BANG BANG;뱅뱅뱅"
+expect_artist = "BIGBANG"
+lang = "ko"
+
+[[song]]
+title = "손오공"
+artist = "SEVENTEEN"
+site = ""
+duration = 201
+album = "SEVENTEEN 10th Mini Album ‘FML’"
+expect_title = "손오공;Super"
+expect_artist = "SEVENTEEN;세븐틴"
+lang = "ko"
+
+[[song]]
+title = "月亮代表我的心"
+artist = "鄧麗君"
+site = ""
+duration = 209
+album = "Greatest Hits Vol. 3"
+expect_title = "月亮代表我的心"
+expect_artist = "鄧麗君;Teresa Teng"
+lang = "zh"
+
+# A cover with its own length.
+[[song]]
+title = "月亮代表我的心 - The Moon Represents My Heart"
+artist = "Khalil Fong"
+site = "youtube_music"
+duration = 205
+album = "The Soulboy Collection"
+expect_title = "月亮代表我的心"
+expect_artist = "方大同;Khalil Fong"
+lang = "zh"
+
+[[song]]
+title = "紅豆 - Red Bean"
+artist = "Khalil Fong"
+site = "youtube_music"
+duration = 237
+album = "Timeless"
+expect_title = "紅豆"
+expect_artist = "方大同;Khalil Fong"
+lang = "zh"
+
+[[song]]
+title = "紅豆"
+artist = "王菲"
+site = ""
+duration = 256
+album = "唱遊"
+expect_title = "紅豆"
+expect_artist = "王菲;Faye Wong"
+lang = "zh"
+
+# Same tune and singer as 愛情轉移, other words.
+[[song]]
+title = "富士山下"
+artist = "Eason Chan"
+site = ""
+duration = 260
+album = "What's Going On...?"
+expect_title = "富士山下"
+expect_artist = "陳奕迅;Eason Chan"
+lang = "zh"
+
+[[song]]
+title = "愛情轉移"
+artist = "Eason Chan"
+site = ""
+duration = 260
+album = "認了吧"
+expect_title = "愛情轉移"
+expect_artist = "陳奕迅;Eason Chan"
+lang = "zh"
+
+[[song]]
+title = "十年 (國)"
+artist = "陳奕迅"
+site = ""
+duration = 205
+album = "七 (新歌+精選)"
+expect_title = "十年"
+expect_artist = "陳奕迅;Eason Chan"
+lang = "zh"
+
+[[song]]
+title = "明年今日"
+artist = "陳奕迅"
+site = ""
+duration = 207
+album = "The Line Up"
+expect_title = "明年今日"
+expect_artist = "陳奕迅;Eason Chan"
+lang = "zh"
+
+[[song]]
+title = "海闊天空"
+artist = "BEYOND"
+site = ""
+duration = 325
+album = "BEYOND"
+expect_title = "海闊天空"
+expect_artist = "Beyond"
+lang = "zh"
+
+# Shares its title with Beyond's song.
+[[song]]
+title = "海闊天空"
+artist = "信樂團"
+site = ""
+duration = 277
+album = "海闊天空"
+expect_title = "海闊天空"
+expect_artist = "信樂團;信乐团;Shin"
+lang = "zh"
+
+[[song]]
+title = "吻別"
+artist = "Jacky Cheung"
+site = ""
+duration = 304
+album = "真愛 新曲 + 真正精選"
+expect_title = "吻別"
+expect_artist = "張學友;Jacky Cheung"
+lang = "zh"
+
+[[song]]
+title = "倔強"
+artist = "五月天"
+site = ""
+duration = 262
+album = "神的孩子都在跳舞"
+expect_title = "倔強"
+expect_artist = "五月天;Mayday"
+lang = "zh"
+
+[[song]]
+title = "年少有为 - If I Were Young"
+artist = "Ronghao Li"
+site = "youtube_music"
+duration = 280
+album = "If I Were Young"
+expect_title = "年少有为"
+expect_artist = "李荣浩;Ronghao Li"
+lang = "zh"
+
+[[song]]
+title = "愛人錯過"
+artist = "告五人"
+site = ""
+duration = 293
+album = "我肯定在幾百年前就說過愛你"
+expect_title = "愛人錯過"
+expect_artist = "告五人;Accusefive"
+lang = "zh"
+
+[[song]]
+title = "遇見 - Encounter"
+artist = "Sun Yanzi"
+site = "youtube_music"
+duration = 210
+album = "The Moment"
+expect_title = "遇見"
+expect_artist = "孫燕姿;Sun Yanzi;Stefanie Sun;Yanzi"
+lang = "zh"
+
+[[song]]
+title = "記憶棉 - Pillow Talk"
+artist = "MC Cheung Tinfu"
+site = "youtube_music"
+duration = 274
+album = "Pillow Talk"
+expect_title = "記憶棉"
+expect_artist = "張天賦;MC Cheung;MC 張天賦"
+lang = "zh"
+
+[[song]]
+title = "姜濤 Keung To 《鏡中鏡》Official Music Video"
+artist = "MIRROR"
+site = "youtube"
+duration = 260
+expect_title = "鏡中鏡"
+expect_artist = "姜濤;Keung To"
+lang = "zh"
+
+[[song]]
+title = "周杰倫 Jay Chou (特別演出: 派偉俊)【告白氣球 Love Confession】Official MV"
+artist = "周杰倫 Jay Chou"
+site = "youtube"
+duration = 216
+expect_title = "告白氣球"
+expect_artist = "周杰倫;Jay Chou"
+lang = "zh"
+
+[[song]]
+title = "周杰倫 Jay Chou【晴天 Sunny Day】-Official Music Video"
+artist = "周杰倫 Jay Chou"
+site = "youtube"
+duration = 319
+expect_title = "晴天"
+expect_artist = "周杰倫;Jay Chou"
+lang = "zh"
+expect = "either"
+
+[[song]]
+title = "周杰倫 - 晴天"
+artist = "洪健育"
+site = "youtube"
+duration = 263
+expect_title = "晴天"
+expect_artist = "周杰倫;Jay Chou"
+lang = "zh"
+expect = "either"
+
+[[song]]
+title = "陳奕迅 - 富士山下"
+artist = "PowPing Sia"
+site = "youtube"
+duration = 252
+expect_title = "富士山下"
+expect_artist = "陳奕迅;Eason Chan"
+lang = "zh"
+expect = "either"
+
+[[song]]
+title = "陳奕迅 Eason Chan《十年(國) [OT : 明年今日]》[Official MV]"
+artist = "英皇娛樂 eeg music"
+site = "youtube"
+duration = 205
+expect_title = "十年"
+expect_artist = "陳奕迅;Eason Chan"
+lang = "zh"
+
+[[song]]
+title = "《孤勇者》（《英雄聯盟：雙城之戰》動畫劇集中文主題曲）陳奕迅 Eason Chan [Official MV]"
+artist = "Eason Chan"
+site = "youtube"
+duration = 273
+expect_title = "孤勇者"
+expect_artist = "陳奕迅;Eason Chan"
+lang = "zh"
+expect = "either"
+
+[[song]]
+title = "G.E.M.【光年之外 LIGHT YEARS AWAY 】MV (電影《太空潛航者 Passengers》中文主題曲) [HD] 鄧紫棋"
+artist = "GEMblog"
+site = "youtube"
+duration = 236
+expect_title = "光年之外"
+expect_artist = "鄧紫棋;G.E.M."
+lang = "zh"
+
+[[song]]
+title = "林俊傑 JJ Lin【江南 River South】官方完整版 MV"
+artist = "太合音樂 Taihe Music-精選"
+site = "youtube"
+duration = 264
+expect_title = "江南"
+expect_artist = "林俊傑;JJ Lin"
+lang = "zh"
+
+[[song]]
+title = "Mayday五月天 [ 頑固Tough ] Official Music Video"
+artist = "相信音樂BinMusic"
+site = "youtube"
+duration = 429
+expect_title = "頑固"
+expect_artist = "五月天;Mayday"
+lang = "zh"
+expect = "either"
+
+[[song]]
+title = "Beyond -《海闊天空》 Official MV"
+artist = "Timeless Music Hong Kong天碟"
+site = "youtube"
+duration = 327
+expect_title = "海闊天空"
+expect_artist = "Beyond"
+lang = "zh"
+
+[[song]]
+title = "張敬軒 Hins Cheung《櫻花樹下》(Under The Cherry Tree)[Official MV]"
+artist = "Hins_Ivana Universe"
+site = "youtube"
+duration = 254
+expect_title = "櫻花樹下"
+expect_artist = "張敬軒;Hins Cheung"
+lang = "zh"
+
+[[song]]
+title = "薛之謙 / 演員【歌詞】"
+artist = "HISMUSICS"
+site = "youtube"
+duration = 261
+expect_title = "演員"
+expect_artist = "薛之謙;Joker Xue"
+lang = "zh"
+
+[[song]]
+title = "泡沫"
+artist = "G.E.M. 鄧紫棋"
+site = ""
+duration = 259
+album = "Xposed"
+expect_title = "泡沫"
+expect_artist = "鄧紫棋;G.E.M."
+lang = "zh"
+
+[[song]]
+title = "泡沫 (G.E.M.重生版) - Bubble (G.E.M. Version)"
+artist = "G.E.M."
+site = "youtube_music"
+duration = 259
+album = "I AM GLORIA"
+expect_title = "泡沫"
+expect_artist = "鄧紫棋;G.E.M."
+lang = "zh"
+
+[[song]]
+title = "Группа крови"
+artist = "Кино"
+site = ""
+duration = 285
+album = "Группа крови"
+expect_title = "Группа крови"
+expect_artist = "Кино;Kino"
+lang = "ru"
+
+[[song]]
+title = "Виктор Цой - Группа Крови"
+artist = "Sergei Dmitrijev"
+site = "youtube"
+duration = 233
+expect_title = "Группа крови"
+expect_artist = "Кино;Виктор Цой"
+lang = "ru"
+expect = "either"
+
+[[song]]
+title = "Судно (Борис Рыжий)"
+artist = "Molchat Doma"
+site = ""
+duration = 142
+album = "Этажи"
+expect_title = "Судно"
+expect_artist = "Molchat Doma;Молчат Дома"
+lang = "ru"
+
+[[song]]
+title = "Ya Soshla S Uma"
+artist = "t.A.T.u."
+site = ""
+duration = 214
+album = "200 KM/H In The Wrong Lane"
+expect_title = "Ya Soshla S Uma;Я сошла с ума"
+expect_artist = "t.A.T.u.;Тату"
+lang = "ru"
+
+[[song]]
+title = "All The Things She Said"
+artist = "t.A.T.u."
+site = ""
+duration = 215
+album = "200 KM/H In The Wrong Lane"
+expect_title = "All The Things She Said"
+expect_artist = "t.A.T.u."
+lang = "en"
+
+[[song]]
+title = "Nour El Ein"
+artist = "Amr Diab"
+site = ""
+duration = 306
+album = "Nour El Ein"
+expect_title = "Nour El Ein;نور العين"
+expect_artist = "Amr Diab;عمرو دياب"
+lang = "ar"
+
+[[song]]
+title = "Nancy Ajram - Ah W Noss (Official Music Video) / نانسي عجرم - اه و نص"
+artist = "Nancy Ajram"
+site = "youtube"
+duration = 295
+expect_title = "Ah W Noss;Ah W Nos;آه ونص;اه و نص"
+expect_artist = "Nancy Ajram;نانسي عجرم"
+lang = "ar"
+expect = "either"
+
+[[song]]
+title = "תל אביב"
+artist = "Omer Adam"
+site = ""
+duration = 219
+album = "תל אביב"
+expect_title = "תל אביב;Tel Aviv"
+expect_artist = "עומר אדם;Omer Adam"
+lang = "he"
+
+[[song]]
+title = "Tum Hi Ho"
+artist = "Arijit Singh"
+site = ""
+duration = 262
+album = "Aashiqui 2"
+expect_title = "Tum Hi Ho"
+expect_artist = "Arijit Singh;Mithoon"
+lang = "hi"
+
+[[song]]
+title = "Kesariya (Lyrics) Full Song - Brahmastra | Arijit Singh | Kesariya Tera Ishq Hai Piya"
+artist = "7clouds"
+site = "youtube"
+duration = 266
+expect_title = "Kesariya"
+expect_artist = "Arijit Singh;Pritam"
+lang = "hi"
+
+[[song]]
+title = "เชือกวิเศษ"
+artist = "Labanoon"
+site = ""
+duration = 263
+album = "N.E.W.S."
+expect_title = "เชือกวิเศษ"
+expect_artist = "Labanoon;ลาบานูน"
+lang = "th"
+
+[[song]]
+title = "Nơi Này Có Anh"
+artist = "Sơn Tùng M-TP"
+site = ""
+duration = 261
+album = "Nơi Này Có Anh"
+expect_title = "Nơi Này Có Anh"
+expect_artist = "Sơn Tùng M-TP"
+lang = "vi"
+
+[[song]]
+title = "To Lathos"
+artist = "Melina Aslanidou"
+site = ""
+duration = 205
+album = "Melina"
+expect_title = "To Lathos;Το λάθος"
+expect_artist = "Melina Aslanidou;Μελίνα Ασλανίδου"
+lang = "el"
+expect = "either"
+
+[[song]]
+title = "99 Luftballons"
+artist = "Nena"
+site = ""
+duration = 232
+album = "Nena"
+expect_title = "99 Luftballons"
+expect_artist = "Nena"
+lang = "de"
+
+[[song]]
+title = "99 Red Balloons"
+artist = "Nena"
+site = ""
+duration = 231
+album = "99 Luftballons"
+expect_title = "99 Red Balloons"
+expect_artist = "Nena"
+lang = "en"
+
+[[song]]
+title = "La Vie En Rose"
+artist = "Edith Piaf"
+site = ""
+duration = 188
+album = "La Vie En Rose"
+expect_title = "La Vie En Rose"
+expect_artist = "Edith Piaf;Édith Piaf"
+lang = "fr"
+
+[[song]]
+title = "La vie en rose (Single Version)"
+artist = "Louis Armstrong And His Orchestra"
+site = ""
+duration = 204
+album = "Satchmo Serenades"
+expect_title = "La vie en rose"
+expect_artist = "Louis Armstrong"
+lang = "en"
+
+[[song]]
+title = "Alors on danse (Radio Edit)"
+artist = "Stromae"
+site = ""
+duration = 208
+album = "Alors On Danse"
+expect_title = "Alors on danse"
+expect_artist = "Stromae"
+lang = "fr"
+
+[[song]]
+title = "Suerte (Whenever, Wherever)"
+artist = "Shakira"
+site = ""
+duration = 195
+album = "Laundry Service"
+expect_title = "Suerte"
+expect_artist = "Shakira"
+lang = "es"
+
+[[song]]
+title = "Whenever, Wherever"
+artist = "Shakira"
+site = ""
+duration = 197
+album = "Laundry Service"
+expect_title = "Whenever, Wherever"
+expect_artist = "Shakira"
+lang = "en"
+
+[[song]]
+title = "Despacito"
+artist = "Luis Fonsi, Daddy Yankee"
+site = ""
+duration = 229
+album = "Despacito"
+expect_title = "Despacito"
+expect_artist = "Luis Fonsi"
+lang = "es"
+
+# Must be the remix with the English verse.
+[[song]]
+title = "Despacito (Remix) (feat. Justin Bieber)"
+artist = "Luis Fonsi, Daddy Yankee"
+site = ""
+duration = 231
+album = "VIDA"
+expect_title = "Despacito"
+expect_artist = "Luis Fonsi;Justin Bieber"
+lang = "es"
+
+[[song]]
+title = "Luis Fonsi - Despacito ft. Daddy Yankee"
+artist = "LuisFonsiVEVO"
+site = "youtube"
+duration = 282
+expect_title = "Despacito"
+expect_artist = "Luis Fonsi"
+lang = "es"
+expect = "either"
+
+[[song]]
+title = "ZITTI E BUONI"
+artist = "Måneskin"
+site = ""
+duration = 195
+album = "Teatro d'ira - Vol. I"
+expect_title = "ZITTI E BUONI"
+expect_artist = "Måneskin"
+lang = "it"
+
+[[song]]
+title = "Hoppípolla"
+artist = "Sigur Rós"
+site = ""
+duration = 269
+album = "Takk..."
+expect_title = "Hoppípolla"
+expect_artist = "Sigur Rós"
+lang = "is"
+
+[[song]]
+title = "Garota de Ipanema"
+artist = "Tom Jobim"
+site = ""
+duration = 243
+album = "Inédito"
+expect_title = "Garota de Ipanema"
+expect_artist = "Tom Jobim;Antônio Carlos Jobim"
+lang = "pt"
+expect = "either"
+
+[[song]]
+title = "Hallelujah"
+artist = "Leonard Cohen"
+site = ""
+duration = 278
+album = "Various Positions"
+expect_title = "Hallelujah"
+expect_artist = "Leonard Cohen"
+lang = "en"
+
+[[song]]
+title = "Hallelujah"
+artist = "Jeff Buckley"
+site = ""
+duration = 414
+album = "Grace"
+expect_title = "Hallelujah"
+expect_artist = "Jeff Buckley"
+lang = "en"
+
+[[song]]
+title = "Pentatonix - Hallelujah (Official Video)"
+artist = "PentatonixVEVO"
+site = "youtube"
+duration = 306
+expect_title = "Hallelujah"
+expect_artist = "Pentatonix"
+lang = "en"
+expect = "either"
+
+[[song]]
+title = "I Will Always Love You"
+artist = "Dolly Parton"
+site = ""
+duration = 177
+album = "Jolene"
+expect_title = "I Will Always Love You"
+expect_artist = "Dolly Parton"
+lang = "en"
+
+[[song]]
+title = "I Will Always Love You"
+artist = "Whitney Houston"
+site = ""
+duration = 264
+album = "Whitney The Greatest Hits"
+expect_title = "I Will Always Love You"
+expect_artist = "Whitney Houston"
+lang = "en"
+
+[[song]]
+title = "Hello"
+artist = "Lionel Richie"
+site = ""
+duration = 252
+album = "Can't Slow Down"
+expect_title = "Hello"
+expect_artist = "Lionel Richie"
+lang = "en"
+
+[[song]]
+title = "Hello"
+artist = "Beyoncé"
+site = ""
+duration = 257
+album = "I AM...SASHA FIERCE"
+expect_title = "Hello"
+expect_artist = "Beyoncé"
+lang = "en"
+
+[[song]]
+title = "Hello (Official Music Video)"
+artist = "Adele"
+site = "youtube"
+duration = 367
+expect_title = "Hello"
+expect_artist = "Adele"
+lang = "en"
+expect = "either"
+
+[[song]]
+title = "STAY"
+artist = "The Kid LAROI, Justin Bieber"
+site = ""
+duration = 142
+album = "STAY"
+expect_title = "Stay"
+expect_artist = "The Kid LAROI"
+lang = "en"
+
+[[song]]
+title = "Stay (feat. Mikky Ekko)"
+artist = "Rihanna"
+site = ""
+duration = 241
+album = "Unapologetic"
+expect_title = "Stay"
+expect_artist = "Rihanna"
+lang = "en"
+
+[[song]]
+title = "Love Story (Taylor’s Version)"
+artist = "Taylor Swift"
+site = ""
+duration = 236
+album = "Love Story (Taylor’s Version)"
+expect_title = "Love Story (Taylor's Version);Love Story"
+expect_artist = "Taylor Swift"
+lang = "en"
+
+[[song]]
+title = "All Too Well (10 Minute Version) [Taylor's Version] [From The Vault]"
+artist = "Taylor Swift"
+site = ""
+duration = 613
+album = "Red (Taylor's Version)"
+expect_title = "All Too Well (10 Minute Version) (Taylor's Version) (From The Vault);All Too Well (10 Minute Version)"
+expect_artist = "Taylor Swift"
+lang = "en"
+
+[[song]]
+title = "The Man Who Sold The World (Live)"
+artist = "Nirvana"
+site = ""
+duration = 262
+album = "MTV Unplugged In New York"
+expect_title = "The Man Who Sold The World"
+expect_artist = "Nirvana"
+lang = "en"
+
+[[song]]
+title = "Layla (Acoustic Live)"
+artist = "Eric Clapton"
+site = ""
+duration = 290
+album = "Unplugged (Live)"
+expect_title = "Layla"
+expect_artist = "Eric Clapton"
+lang = "en"
+
+[[song]]
+title = "Wonderwall (Live at Knebworth, 10 August '96)"
+artist = "Oasis"
+site = ""
+duration = 245
+album = "Wonderwall (Live at Knebworth, 10 August '96)"
+expect_title = "Wonderwall"
+expect_artist = "Oasis"
+lang = "en"
+expect = "either"
+
+[[song]]
+title = "Old Town Road (Remix) (feat. Billy Ray Cyrus)"
+artist = "Lil Nas X"
+site = ""
+duration = 158
+album = "7"
+expect_title = "Old Town Road"
+expect_artist = "Lil Nas X"
+lang = "en"
+
+[[song]]
+title = "Old Town Road"
+artist = "Lil Nas X"
+site = ""
+duration = 113
+album = "7"
+expect_title = "Old Town Road"
+expect_artist = "Lil Nas X"
+lang = "en"
+
+[[song]]
+title = "Roses (Imanbek Remix)"
+artist = "SAINt JHN"
+site = ""
+duration = 177
+album = "While The World Was Burning"
+expect_title = "Roses"
+expect_artist = "SAINt JHN"
+lang = "en"
+
+[[song]]
+title = "Blinding Lights (Remix)"
+artist = "The Weeknd, ROSALÍA"
+site = ""
+duration = 217
+album = "Blinding Lights (Remix)"
+expect_title = "Blinding Lights"
+expect_artist = "The Weeknd"
+lang = "en"
+
+[[song]]
+title = "Another Brick in the Wall, Pt. 2"
+artist = "Pink Floyd"
+site = ""
+duration = 239
+album = "The Wall"
+expect_title = "Another Brick in the Wall, Pt. 2;Another Brick in the Wall (Part II);Another Brick in the Wall, Part 2"
+expect_artist = "Pink Floyd"
+lang = "en"
+
+[[song]]
+title = "Sweden"
+artist = "C418"
+site = ""
+duration = 216
+album = "Minecraft - Volume Alpha"
+expect_title = "Sweden"
+expect_artist = "C418"
+expect = "instrumental"
+
+[[song]]
+title = "Time"
+artist = "Hans Zimmer"
+site = ""
+duration = 276
+album = "Inception (Music from the Motion Picture)"
+expect_title = "Time"
+expect_artist = "Hans Zimmer"
+expect = "instrumental"
+
+[[song]]
+title = "Hans Zimmer - Time (Official Audio)"
+artist = "WaterTower Music"
+site = "youtube"
+duration = 276
+expect_title = "Time"
+expect_artist = "Hans Zimmer"
+expect = "instrumental"
+
+[[song]]
+title = "Fly me to the moon - Frank Sinatra (Lyrics)"
+artist = "The boring Lyrics"
+site = "youtube"
+duration = 156
+expect_title = "Fly Me to the Moon;Fly Me To The Moon (In Other Words);Frank Sinatra"
+expect_artist = "Frank Sinatra;Fly me to the moon"
+lang = "en"
+expect = "either"
+
+[[song]]
+title = "Let It Go - Idina Menzel (Lyrics) 🎵"
+artist = "Pillow"
+site = "youtube"
+duration = 222
+expect_title = "Let It Go"
+expect_artist = "Idina Menzel"
+lang = "en"
+
+[[song]]
+title = "松たか子 - レット・イット・ゴー～ありのままで～（From『アナと雪の女王』）"
+artist = "DisneyMusicJapanVEVO"
+site = "youtube"
+duration = 227
+expect_title = "レット・イット・ゴー ありのままで;レット・イット・ゴー"
+expect_artist = "松たか子;Takako Matsu"
+lang = "ja"
+
+[[song]]
+title = "Majestic x Boney M. - Rasputin (2022 Remix)"
+artist = "Illumi Music"
+site = "youtube"
+duration = 187
+expect_title = "Rasputin"
+expect_artist = "Boney M.;Majestic"
+lang = "en"
+expect = "either"
+
+[[song]]
+title = "Dreams (2004 Remaster)"
+artist = "Fleetwood Mac"
+site = ""
+duration = 258
+album = "Rumours"
+expect_title = "Dreams"
+expect_artist = "Fleetwood Mac"
+lang = "en"
+
+[[song]]
+title = "Dreams"
+artist = "The Cranberries"
+site = ""
+duration = 272
+album = "Everybody Else Is Doing It, So Why Can't We?"
+expect_title = "Dreams"
+expect_artist = "The Cranberries"
+lang = "en"
+
+[[song]]
+title = "Can't Help Falling In Love"
+artist = "Kina Grannis"
+site = ""
+duration = 189
+album = "The Living Room Sessions Vol. 3"
+expect_title = "Can't Help Falling In Love"
+expect_artist = "Kina Grannis"
+lang = "en"
+
+[[song]]
+title = "So What"
+artist = "P!NK"
+site = ""
+duration = 216
+album = "Funhouse (Expanded Edition)"
+expect_title = "So What"
+expect_artist = "P!nk;Pink"
+lang = "en"
+
+[[song]]
+title = "Nothing Compares 2 U"
+artist = "Sinéad O'Connor"
+site = ""
+duration = 281
+album = "I Do Not Want What I Haven't Got"
+expect_title = "Nothing Compares 2 U"
+expect_artist = "Sinéad O'Connor"
+lang = "en"
+
+[[song]]
+title = "Concorde"
+artist = "Black Country, New Road"
+site = ""
+duration = 364
+album = "Ants From Up There"
+expect_title = "Concorde"
+expect_artist = "Black Country, New Road"
+lang = "en"
+
+[[song]]
+title = "Rapp Snitch Knishes (feat. Mr. Fantastik)"
+artist = "MF DOOM"
+site = ""
+duration = 173
+album = "MM..FOOD"
+expect_title = "Rapp Snitch Knishes"
+expect_artist = "MF DOOM"
+lang = "en"
+
+[[song]]
+title = "Coldplay - Yellow (Official Video)"
+artist = "Coldplay"
+site = "youtube"
+duration = 273
+expect_title = "Yellow"
+expect_artist = "Coldplay"
+lang = "en"
+expect = "either"
+
+[[song]]
+title = "Radiohead - Creep (Live in Berlin) HD"
+artist = "Vital"
+site = "youtube"
+duration = 363
+expect_title = "Creep"
+expect_artist = "Radiohead"
+lang = "en"
+expect = "words"
+
+[[song]]
+title = "Queen - Bohemian Rhapsody (Live Aid 1985)"
+artist = "Live Aid"
+site = "youtube"
+duration = 165
+expect_title = "Bohemian Rhapsody"
+expect_artist = "Queen"
+lang = "en"
+expect = "words"
+
+[[song]]
+title = "the weeknd - blinding lights (slowed + reverb)"
+artist = "PLAYYYPRETEND"
+site = "youtube"
+duration = 232
+expect_title = "Blinding Lights"
+expect_artist = "The Weeknd"
+lang = "en"
+expect = "words"
+
+[[song]]
+title = "Nightcore - Shape Of You (Ed Sheeran)"
+artist = "Ferzors"
+site = "youtube"
+duration = 181
+expect_title = "Shape Of You"
+expect_artist = "Ed Sheeran"
+lang = "en"
+expect = "words"
+
+[[song]]
+title = "鄧紫棋 G.E.M.- 泡沫 (Cover by JackLam)"
+artist = "Jack Lam"
+site = "youtube"
+duration = 263
+expect_title = "泡沫"
+expect_artist = "鄧紫棋;G.E.M."
+lang = "zh"
+expect = "words"
+
+[[song]]
+title = "夜に駆ける / 緑仙 Cover"
+artist = "緑仙 / Ryushen"
+site = "youtube"
+duration = 263
+expect_title = "夜に駆ける"
+expect_artist = "YOASOBI;緑仙"
+lang = "ja"
+expect = "words"
+
+# A piano piece without singing.
+[[song]]
+title = "Queen - Bohemian Rhapsody (Piano Cover)"
+artist = "Rousseau"
+site = "youtube"
+duration = 383
+expect = "none"
+
+[[song]]
+title = "Queen - Bohemian Rhapsody (Karaoke)"
+artist = "Starlight Karaoke"
+site = "youtube"
+duration = 346
+expect_title = "Bohemian Rhapsody"
+expect_artist = "Queen"
+lang = "en"
+expect = "words"
+
+# A medley.
+[[song]]
+title = "Evolution of Music - Pentatonix"
+artist = "Pentatonix"
+site = "youtube"
+duration = 269
+expect_title = "Evolution of Music"
+expect_artist = "Pentatonix"
+expect = "either"
+
+[[song]]
+title = "MrBeast Turns 100 People Into Furniture"
+artist = "Studio C"
+site = "youtube"
+duration = 304
+expect = "none"
+
+[[song]]
+title = "What MrBeast is REALLY like."
+artist = "Horror Skunx"
+site = "youtube"
+duration = 114
+expect = "none"
+
+[[song]]
+title = "Starting A New World | A New Beginning | Let’s Play Survival #minecraft #survival"
+artist = "Xzelzior"
+site = "youtube"
+duration = 154
+expect = "none"
+
+# An unknown singer of a much used title.
+[[song]]
+title = "Hello"
+artist = "Ethan Blake"
+site = ""
+duration = 288
+album = "As It Was"
+expect = "none"
+
+# The length of Fleetwood Mac's song.
+[[song]]
+title = "Dreams"
+artist = "Nobody Known"
+site = ""
+duration = 258
+expect = "none"
+
+# The length of Zedd's song.
+[[song]]
+title = "Stay"
+artist = "Nobody Known"
+site = ""
+duration = 211
+expect = "none"
+
+# The length of Beyond's song, another band.
+[[song]]
+title = "海闊天空"
+artist = "某樂隊"
+site = ""
+duration = 325
 expect = "none"

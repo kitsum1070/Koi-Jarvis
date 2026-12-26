@@ -119,6 +119,17 @@ def test_learning_from_ratings_updates_profile(settings, store):
     ]
 
 
+def test_a_move_to_the_users_own_topic_starts_no_learning(settings, store):
+    store.add_items([make_item("Moved0001", category="Cooking")])
+    store.add_topic("Gym")
+    store.relabel("Moved0001", category="Gym")
+    judge = ScriptedJudge(settings, {}, learned=["Label workouts as Gym"])
+    pipeline.judge(settings, store, lambda m: None, judge_impl=judge)
+    assert not store.get_meta("last_learned")
+    if settings.profile_file.exists():
+        assert learned_section(settings.profile_file.read_text(encoding="utf-8")) == []
+
+
 def test_collect_step_with_fake_browser(settings, store):
     store.mark_seen("SeenAlready", "Bronze")
 

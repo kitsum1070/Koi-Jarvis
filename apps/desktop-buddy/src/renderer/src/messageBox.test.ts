@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  afterFailedSend,
+  afterStop,
   focusAfterSettings,
   HELD_TEXT,
   heldAnnouncement,
   messageToSend,
+  putBack,
   shouldReclaimFocus,
 } from './messageBox';
 
@@ -77,5 +80,76 @@ describe('shouldReclaimFocus', () => {
 
   it('has nothing to do when the box already has it', () => {
     expect(shouldReclaimFocus(input, body, bubble)).toBe(false);
+  });
+});
+
+describe('afterFailedSend', () => {
+  const failed = { message: 'add milk', draft: '', unsent: null, mayHaveActed: false };
+
+  it('puts the message back in an empty box and says so', () => {
+    expect(afterFailedSend(failed)).toEqual({
+      text: 'add milk',
+      unsent: null,
+      note: 'Your message is back in the box.',
+    });
+    expect(afterFailedSend({ ...failed, draft: ' \n' }).text).toBe('add milk');
+  });
+
+  it('leaves alone what was typed meanwhile and keeps the message for the button', () => {
+    const after = afterFailedSend({ ...failed, draft: 'and then' });
+    expect(after).toMatchObject({ text: 'and then', unsent: 'add milk' });
+    expect(after.note).toContain('kept here');
+  });
+
+  it('loses none when a second message fails too', () => {
+    const second = { ...failed, message: 'add eggs', unsent: 'add milk' };
+    expect(afterFailedSend(second)).toMatchObject({ text: 'add eggs', unsent: 'add milk' });
+    expect(afterFailedSend({ ...second, draft: 'more' }).unsent).toBe('add milk\nadd eggs');
+  });
+
+  it('warns before a message that may have worked is sent again', () => {
+    for (const draft of ['', 'and then']) {
+      const { note } = afterFailedSend({ ...failed, draft, mayHaveActed: true });
+      expect(note).toContain('may already have acted');
+    }
+  });
+});
+
+describe('putBack', () => {
+  it('puts the kept message above what is in the box', () => {
+    expect(putBack('add milk', 'and then')).toBe('add milk\nand then');
+    expect(putBack('add milk', '  ')).toBe('add milk');
+  });
+});
+
+describe('a reply that was stopped', () => {
+  it('gives the message back to an empty box, to change and send again', () => {
+    expect(
+      afterStop({ message: 'play jazz', draft: ' ', mayHaveActed: false, partly: false }),
+    ).toEqual({
+      text: 'play jazz',
+      restored: true,
+      note: 'Your message is back in the box.',
+    });
+  });
+
+  it('says where a reply that was partly written ends', () => {
+    expect(
+      afterStop({ message: 'tell me a story', draft: '', mayHaveActed: false, partly: true }).note,
+    ).toBe('You stopped me here. Your message is back in the box.');
+  });
+
+  it('leaves what was typed meanwhile, and says when something may have been done', () => {
+    expect(
+      afterStop({ message: 'play jazz', draft: 'play lofi', mayHaveActed: true, partly: false }),
+    ).toEqual({
+      text: 'play lofi',
+      restored: false,
+      note: 'Jarvis may already have done part of it.',
+    });
+    expect(
+      afterStop({ message: 'play jazz', draft: 'play lofi', mayHaveActed: false, partly: false })
+        .note,
+    ).toBeUndefined();
   });
 });

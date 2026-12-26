@@ -104,6 +104,7 @@ _TOKEN_SOURCES = [
         "display_name": "Outlook / Microsoft 365",
         "creds_file": "outlook.json",
         "prompt_label": "email:app_password",
+        "retired": True,
     },
     {
         "connector_id": "slack",
@@ -163,7 +164,9 @@ def _prompt_connect_sources(console: Console) -> List[Dict[str, Any]]:
 
     while True:
         unconnected = [
-            ts for ts in _TOKEN_SOURCES if not (cdir / ts["creds_file"]).exists()
+            ts
+            for ts in _TOKEN_SOURCES
+            if not ts.get("retired") and not (cdir / ts["creds_file"]).exists()
         ]
         if not unconnected:
             console.print("[dim]All token sources already connected.[/dim]")

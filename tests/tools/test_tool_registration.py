@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import importlib
 import subprocess
 import sys
 
 from openjarvis.core.registry import ToolRegistry
+from tests.registering import register_again
 
 # Every tool name that should be registered after importing the package.
 EXPECTED_TOOLS = {
@@ -116,16 +116,7 @@ def _reload_tool_modules() -> None:
     """
     import openjarvis.tools  # noqa: F401
 
-    for mod_name in list(sys.modules):
-        if (
-            mod_name.startswith("openjarvis.tools.")
-            and not mod_name.endswith("_stubs")
-            and not mod_name.endswith("agent_tools")
-        ):
-            try:
-                importlib.reload(sys.modules[mod_name])
-            except Exception:
-                pass
+    register_again("openjarvis.tools")
 
 
 def test_all_builtin_tools_registered():

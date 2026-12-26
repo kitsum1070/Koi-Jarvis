@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Union
 
+from openjarvis.core import chinese
 from openjarvis.core.events import EventType, get_event_bus
 from openjarvis.core.registry import MemoryRegistry
 from openjarvis.tools.storage._stubs import MemoryBackend, RetrievalResult
@@ -111,6 +112,18 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_kc_natural_key
     WHERE source_id != '';
 """
 
+# FTS5 splits text at spaces, so it cannot find a word inside Chinese text.
+# Searches with Chinese in them read those rows instead, and this index means
+# they do not have to look through all the others to find them.
+_CREATE_CHINESE_INDEX = f"""
+CREATE INDEX IF NOT EXISTS idx_kc_chinese ON knowledge_chunks(doc_id)
+    WHERE {chinese.sql_filter("content", "title", "author")};
+"""
+
+# How many matches for the other words of a query are weighed against the
+# matches for its Chinese.
+_MIXED_RECALL = 200
+
 # ---------------------------------------------------------------------------
 # Helper
 # ---------------------------------------------------------------------------
@@ -192,7 +205,7 @@ class KnowledgeStore(MemoryBackend):
         )
         self._migrate_v1_columns()
         # Indexes reference the new columns, so they run after migrations.
-        self._conn.executescript(_CREATE_INDEXES)
+        self._conn.executescript(_CREATE_INDEXES + _CREATE_CHINESE_INDEX)
         self._conn.commit()
 
     def _migrate_v1_columns(self) -> None:
@@ -364,8 +377,9 @@ class KnowledgeStore(MemoryBackend):
         # Callers pass ordinary text, not FTS5 expressions. Punctuation such
         # as apostrophes, hyphens and question marks is otherwise parsed as
         # query syntax and can turn a matching search into an empty result.
-        terms = re.findall(r"\w+", query)
-        if not terms:
+        chinese_terms = chinese.search_terms(query)
+        terms = re.findall(r"\w+", chinese.without_chinese(query))
+        if not terms and not chinese_terms:
             return []
         fts_query = " OR ".join(f'"{term}"' for term in terms)
 
@@ -415,30 +429,10 @@ class KnowledgeStore(MemoryBackend):
 
         where_clause = "AND " + " AND ".join(filters)
 
-        # FTS5 bm25() returns negative scores; abs() gives a positive rank
-        sql = f"""
-            SELECT
-                kc.id,
-                kc.content,
-                kc.source,
-                kc.metadata,
-                abs(bm25(knowledge_fts)) AS score
-            FROM knowledge_fts
-            JOIN knowledge_chunks kc ON knowledge_fts.rowid = kc.rowid
-            WHERE knowledge_fts MATCH ?
-            {where_clause}
-            ORDER BY score DESC
-            LIMIT ?
-        """
-
-        try:
-            rows = self._conn.execute(sql, [fts_query] + params + [top_k]).fetchall()
-        except sqlite3.OperationalError as exc:
-            # Only malformed FTS expressions are empty searches. Other SQLite
-            # failures must reach callers rather than masquerade as no matches.
-            if str(exc).lower().startswith("fts5: syntax error"):
-                return []
-            raise
+        if chinese_terms:
+            rows = self._mixed_rows(fts_query, query, where_clause, params, top_k)
+        else:
+            rows = self._fts_rows(fts_query, where_clause, params, top_k)
 
         results: List[RetrievalResult] = []
         for row in rows:
@@ -472,6 +466,81 @@ class KnowledgeStore(MemoryBackend):
             },
         )
         return results
+
+    def _fts_rows(
+        self, fts_query: str, where_clause: str, params: List[Any], limit: int
+    ) -> List[Any]:
+        """The best FTS5 matches, with their score."""
+        # FTS5 bm25() returns negative scores; abs() gives a positive rank
+        sql = f"""
+            SELECT
+                kc.id,
+                kc.content,
+                kc.source,
+                kc.metadata,
+                abs(bm25(knowledge_fts)) AS score
+            FROM knowledge_fts
+            JOIN knowledge_chunks kc ON knowledge_fts.rowid = kc.rowid
+            WHERE knowledge_fts MATCH ?
+            {where_clause}
+            ORDER BY score DESC
+            LIMIT ?
+        """
+
+        try:
+            return self._conn.execute(sql, [fts_query, *params, limit]).fetchall()
+        except sqlite3.OperationalError as exc:
+            # Only malformed FTS expressions are empty searches. Other SQLite
+            # failures must reach callers rather than masquerade as no matches.
+            if str(exc).lower().startswith("fts5: syntax error"):
+                return []
+            raise
+
+    def chinese_scores(
+        self, query: str, where_clause: str = "", params: Iterable[Any] = ()
+    ) -> Dict[str, float]:
+        """Scores by chunk id for the Chinese in *query* ({} when it has none).
+
+        *where_clause* may narrow the rows; it starts with ``AND`` and calls
+        the table ``kc``.
+        """
+        terms = chinese.search_terms(query)
+        if not terms:
+            return {}
+        rows = self._conn.execute(
+            "SELECT kc.id, kc.title || ' ' || kc.author || ' ' || kc.content "
+            "FROM knowledge_chunks kc WHERE "
+            f"{chinese.sql_filter('kc.content', 'kc.title', 'kc.author')} "
+            f"{where_clause}",
+            list(params),
+        )
+        return chinese.rank(terms, ((row[0], row[1]) for row in rows))
+
+    def _mixed_rows(
+        self,
+        fts_query: str,
+        query: str,
+        where_clause: str,
+        params: List[Any],
+        limit: int,
+    ) -> List[Dict[str, Any]]:
+        """The best rows for a query with Chinese in it, and maybe other words."""
+        scores = self.chinese_scores(query, where_clause, params)
+        if fts_query:
+            recall = max(limit, _MIXED_RECALL)
+            for row in self._fts_rows(fts_query, where_clause, params, recall):
+                scores[row["id"]] = scores.get(row["id"], 0.0) + float(row["score"])
+        best = sorted(scores, key=lambda chunk: scores[chunk], reverse=True)[:limit]
+        rows = []
+        for chunk_id in best:
+            row = self._conn.execute(
+                "SELECT id, content, source, metadata FROM knowledge_chunks "
+                "WHERE id = ?",
+                (chunk_id,),
+            ).fetchone()
+            if row is not None:
+                rows.append({**dict(row), "score": scores[chunk_id]})
+        return rows
 
     def chunk_hashes(self, doc_id: str, source_id: str) -> Dict[int, str]:
         """Return ``{chunk_index: content_hash}`` for one document's body chunks.

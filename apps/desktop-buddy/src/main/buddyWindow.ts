@@ -20,7 +20,12 @@ import { clampSpriteScale, stepScale } from '@shared/types';
 import { store } from './context';
 import { startLyrics, stopLyrics } from './lyrics';
 import { destroyLyricsWindow, keepLyricsOnTop, syncLyricsWindow } from './lyricsWindow';
-import { closeSettings, settingsBackOnScreen, settingsMayClose } from './settingsWindow';
+import {
+  closeSettings,
+  settingsBackOnScreen,
+  settingsFollowHer,
+  settingsMayClose,
+} from './settingsWindow';
 import {
   broadcastSettings,
   faceOn,
@@ -28,6 +33,8 @@ import {
   PRELOAD,
   reloadWhenCrashed,
   scale,
+  screens,
+  sendAll,
   ui,
   workAreas,
 } from './ui';
@@ -90,6 +97,7 @@ export function feetNow(): Point {
 
 export function layout(): void {
   if (ui.win) place(placementNow());
+  settingsFollowHer();
   syncLyricsWindow();
 }
 
@@ -99,10 +107,14 @@ export function keepOnScreen(): void {
   layout();
 }
 
-/** After a display change: her and, if open, settings back wholly onto a display. */
+/**
+ * After a display change: her and, if open, settings back wholly onto a display. The
+ * lyrics go back to the monitor chosen for them once it is there again.
+ */
 export function displaysChanged(): void {
   keepOnScreen();
   settingsBackOnScreen();
+  sendAll('screens:changed', screens());
 }
 
 /** Remembers where she was put, so she comes back there next time. */
@@ -129,11 +141,14 @@ function pinOnTop(): void {
   ui.win?.setAlwaysOnTop(true, 'screen-saver');
 }
 
-/** Brings her back wherever she went: unhidden, on screen, on top, with the message box focused. */
+/**
+ * Brings her back wherever she went: unhidden, on screen and on top. With `focusInput` she takes
+ * the keyboard, ready to type; without it, it stays with the app being used.
+ */
 export function summon(focusInput = true): void {
   const win = ui.win;
   if (!win) {
-    createWindow();
+    createWindow(focusInput);
     return;
   }
   ui.hiddenByUser = false;
@@ -142,7 +157,9 @@ export function summon(focusInput = true): void {
   if (win.isMinimized()) win.restore();
   keepOnScreen();
   pinOnTop();
-  win.show();
+  // show() also makes hers the active window, even when she is on screen already.
+  if (focusInput) win.show();
+  else win.showInactive();
   win.moveTop();
   if (focusInput) {
     win.focus();
@@ -235,7 +252,7 @@ export function nudgeScale(steps: number): void {
 
 // ---------- the window ----------
 
-export function createWindow(): void {
+export function createWindow(takeKeyboard = true): void {
   const s = store.get();
   const primary = screen.getPrimaryDisplay();
   ui.anchor =
@@ -273,7 +290,9 @@ export function createWindow(): void {
     // Windows can create the window a few pixels off its intended size on scaled displays.
     // Laying out also opens the lyrics window, when lyrics go on the screen.
     layout();
-    if (!ui.hiddenByUser) w.show();
+    if (ui.hiddenByUser) return;
+    if (takeKeyboard) w.show();
+    else w.showInactive();
   });
   w.on('closed', () => {
     if (ui.win === w) ui.win = null;
@@ -311,7 +330,7 @@ export function createWindow(): void {
 export function recreateWindow(): void {
   const old = ui.win;
   ui.shown = false;
-  createWindow();
+  createWindow(old?.isFocused() ?? false);
   // Settings belong to the old window and close with it.
   old?.destroy();
   // The lyrics window may have gone blank too.

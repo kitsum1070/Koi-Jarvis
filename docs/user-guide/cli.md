@@ -294,7 +294,7 @@ jarvis memory index ./docs/ --backend sqlite
 | `--chunk-size`              | int    | `512`   | Chunk size in tokens                 |
 | `--chunk-overlap`           | int    | `64`    | Overlap between chunks in tokens     |
 
-The ingestion pipeline supports text, markdown, code files, and PDF (with `pdfplumber` installed). Binary files and hidden directories are automatically skipped.
+The ingestion pipeline supports text, markdown, code files, Word, PowerPoint, and PDF (with `pdfplumber` installed). Binary files and hidden directories are automatically skipped. Indexing a file again replaces what was stored for it.
 
 ### `jarvis memory search <query>`
 
@@ -312,6 +312,18 @@ jarvis memory search --backend faiss "embeddings"
 | `--backend`, `-b`  | string | config  | Override the default memory backend  |
 
 Results are displayed in a table with rank, score, source file, and a content preview.
+
+### `jarvis memory list`, `forget` and `clear`
+
+Show the facts Jarvis has learned from chats, delete one of them, or delete them all. `forget` takes the number shown by `list`, asks first, and keeps a hash of the fact so that it is not learned again in the same words.
+
+```bash
+jarvis memory list
+jarvis memory forget 3
+jarvis memory clear
+```
+
+These commands cover learned facts only. Settings > What Jarvis remembers in the dashboard also shows saved text, `USER.md` and `MEMORY.md`.
 
 ### `jarvis memory stats`
 
@@ -505,6 +517,22 @@ curl http://localhost:8000/v1/chat/completions \
 ```
 
 When an agent is configured (e.g., `--agent orchestrator`), non-streaming requests are routed through the agent with access to all registered tools. For tool-capable agents (`orchestrator`, `react`, `openhands`), all registered tools are automatically loaded and made available.
+
+---
+
+## `jarvis backup`
+
+Back up Jarvis's data on this computer, and put it back. [Backups](backups.md) lists what is covered and what is not.
+
+| Command | What it does |
+|---|---|
+| `jarvis backup now` | Makes a backup. Jarvis can stay open. |
+| `jarvis backup list` | Lists the backups, newest first. |
+| `jarvis backup check ID` | Checks that every file of a backup can be read. |
+| `jarvis backup restore ID` | Puts a backup back, after asking. Stop Jarvis first. |
+| `jarvis backup delete ID` | Deletes a backup for good, after asking. |
+
+`restore --only reminders,lists` limits a restore to those parts. The parts are `reminders`, `lists`, `memories`, `agents`, `ig_digest` and `settings`. `restore` and `delete` take `--yes` to skip the question.
 
 ---
 

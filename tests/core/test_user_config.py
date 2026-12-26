@@ -115,3 +115,22 @@ def test_coding_session_reads_the_custom_file(config: Path) -> None:
     section, roots = _settings()
     assert section == {"command": "claude-dev"}
     assert roots == ["D:\\work"]
+
+
+def test_saving_a_setting_keeps_everything_else(tmp_path):
+    path = tmp_path / "config.toml"
+    before = "# caf\u00e9\r\n[a]\r\nx = 1  # one\r\n"
+    path.write_bytes(before.encode())
+    user_config.save_settings({("a", "y"): True, ("b", "c", "d"): "z"}, path)
+    text = path.read_bytes().decode()
+    assert text.startswith(before)
+    assert user_config.read_config(path) == {
+        "a": {"x": 1, "y": True},
+        "b": {"c": {"d": "z"}},
+    }
+
+    path.write_text("a = 1\n", encoding="utf-8")
+    with pytest.raises((TypeError, ValueError, OSError)):
+        user_config.save_settings({("a", "y"): True}, path)
+    assert path.read_text(encoding="utf-8") == "a = 1\n"
+    assert [p.name for p in tmp_path.iterdir()] == ["config.toml"]

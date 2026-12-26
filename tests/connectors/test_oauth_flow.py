@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -181,3 +182,73 @@ def test_gdrive_auth_url_returns_consent_url_with_client_id(
     url = conn.auth_url()
     assert "accounts.google.com" in url
     assert "test-id.apps.googleusercontent.com" in url
+
+
+@pytest.mark.parametrize(
+    ("connector_id", "module"),
+    [("strava", "strava"), ("spotify", "spotify")],
+)
+def test_expired_access_token_is_renewed_during_sync(
+    tmp_path, connector_id: str, module: str
+) -> None:
+    import importlib
+
+    import httpx
+
+    mod = importlib.import_module(f"openjarvis.connectors.{module}")
+    cls = getattr(mod, f"{module.capitalize()}Connector")
+    path = tmp_path / f"{module}.json"
+    path.write_text(
+        json.dumps(
+            {
+                "access_token": "expired",
+                "refresh_token": "refresh-1",
+                "client_id": "id",
+                "client_secret": "secret",
+            }
+        ),
+        encoding="utf-8",
+    )
+    request = httpx.Request("GET", "https://api.example.com")
+    used: list[str] = []
+
+    def api_get(token: str, endpoint: str, params=None):
+        used.append(token)
+        if token == "expired":
+            httpx.Response(401, request=request).raise_for_status()
+        return [] if module == "strava" else {"items": []}
+
+    renewed = httpx.Response(
+        200,
+        json={"access_token": "fresh", "refresh_token": "refresh-2"},
+        request=request,
+    )
+    with (
+        patch.object(mod, f"_{module}_api_get", side_effect=api_get),
+        patch("httpx.post", return_value=renewed) as post,
+    ):
+        assert list(cls(token_path=str(path)).sync()) == []
+
+    assert used == ["expired", "fresh"]
+    assert post.call_args.kwargs["data"]["refresh_token"] == "refresh-1"
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["access_token"] == "fresh"
+    assert saved["refresh_token"] == "refresh-2"
+    assert saved["client_id"] == "id"
+
+
+def test_rejected_refresh_token_leaves_the_saved_file_alone(tmp_path) -> None:
+    import httpx
+
+    from openjarvis.connectors.oauth import OAUTH_PROVIDERS, refresh_provider_token
+
+    path = tmp_path / "spotify.json"
+    saved = json.dumps(
+        {"refresh_token": "revoked", "client_id": "id", "client_secret": "secret"}
+    )
+    path.write_text(saved, encoding="utf-8")
+    refused = httpx.Response(400, json={"error": "invalid_grant"})
+    with patch("httpx.post", return_value=refused):
+        with pytest.raises(RuntimeError, match=r"token refresh failed \(400\)"):
+            refresh_provider_token(OAUTH_PROVIDERS["spotify"], str(path))
+    assert path.read_text(encoding="utf-8") == saved

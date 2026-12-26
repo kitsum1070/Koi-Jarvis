@@ -359,7 +359,7 @@ def test_telegram_binding_chats_with_the_bound_agents_setup(tmp_path):
     try:
         runtime.restore_all()
         _wait_for(lambda: (runtime.status("tg") or {}).get("state") == "connected")
-        agent = state.channel_bridge._channel_agents["telegram"]
+        agent = state.channel_bridge._channel_agents["telegram"].current()
         assert type(agent) is orchestrator.OrchestratorAgent
         assert _tool_names(agent) == ["quick_list_add", "reminder_set"]
     finally:

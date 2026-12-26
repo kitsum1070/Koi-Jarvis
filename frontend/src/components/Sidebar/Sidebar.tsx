@@ -3,7 +3,9 @@ import { Link, useLocation } from 'react-router';
 import {
   MessageSquare,
   Plus,
-  BarChart3,
+  LayoutDashboard,
+  Activity,
+  Bell,
   Settings,
   Search,
   PanelLeftClose,
@@ -19,6 +21,8 @@ import {
   Database,
   Clapperboard,
   Keyboard,
+  ChevronRight,
+  type LucideIcon,
 } from 'lucide-react';
 import { ConversationList } from './ConversationList';
 import { useAppStore } from '../../lib/store';
@@ -33,6 +37,76 @@ const KBD_STYLE = {
   background: 'var(--color-bg-tertiary)',
   color: 'color-mix(in srgb, var(--color-text) 70%, var(--color-bg-tertiary))',
 };
+
+interface Page {
+  path: string;
+  icon: LucideIcon;
+  label: string;
+}
+
+const EVERYDAY_PAGES: Page[] = [
+  { path: '/', icon: MessageSquare, label: 'Chat' },
+  { path: '/dashboard', icon: LayoutDashboard, label: 'Dashboard' },
+  { path: '/reminders', icon: Bell, label: 'Reminders' },
+  { path: '/ig-digest', icon: Clapperboard, label: 'IG Digest' },
+  { path: '/settings', icon: Settings, label: 'Settings' },
+];
+
+/** Pages for setting things up or looking into them, folded away until asked for. */
+const MORE_PAGES: Page[] = [
+  { path: '/agents', icon: Bot, label: 'Agents' },
+  { path: '/data-sources', icon: Database, label: 'Data Sources' },
+  { path: '/insights', icon: Activity, label: 'Insights' },
+  { path: '/logs', icon: ScrollText, label: 'Logs' },
+  { path: '/get-started', icon: Rocket, label: 'Get Started' },
+];
+
+function PageLink({ page, active, showKey }: { page: Page; active: boolean; showKey: boolean }) {
+  const shortcut = showKey ? shortcutForPath(page.path) : undefined;
+  return (
+    <Link
+      to={page.path}
+      onClick={() => { if (window.matchMedia?.('(max-width: 767px)').matches) useAppStore.getState().setSidebarOpen(false); }}
+      aria-current={active ? 'page' : undefined}
+      aria-keyshortcuts={shortcut?.key}
+      title={shortcut ? `Keyboard shortcut: ${shortcutKeyLabel(shortcut)}` : undefined}
+      className="relative flex items-center gap-3 px-3 py-1.5 rounded-lg text-sm transition-colors w-full text-left cursor-pointer"
+      style={{
+        background: active ? 'var(--color-accent-subtle)' : 'transparent',
+        color: active ? 'var(--color-text)' : 'var(--color-text-secondary)',
+        fontWeight: active ? 500 : 400,
+      }}
+      onMouseEnter={(e) => {
+        if (!active) e.currentTarget.style.background = 'var(--color-bg-secondary)';
+      }}
+      onMouseLeave={(e) => {
+        if (!active) e.currentTarget.style.background = 'transparent';
+      }}
+    >
+      {active && (
+        <span
+          aria-hidden="true"
+          className="absolute left-0 top-1.5 bottom-1.5 w-[2px] rounded-full"
+          style={{
+            background: 'var(--color-accent)',
+            boxShadow: '0 0 8px var(--color-accent-glow)',
+          }}
+        />
+      )}
+      <page.icon size={16} style={active ? { color: 'var(--color-accent)' } : undefined} />
+      {page.label}
+      {shortcut && (
+        <kbd
+          aria-hidden="true"
+          className="ml-auto text-[10px] px-1.5 py-0.5 rounded font-mono"
+          style={KBD_STYLE}
+        >
+          {shortcutKeyLabel(shortcut)}
+        </kbd>
+      )}
+    </Link>
+  );
+}
 
 export function Sidebar() {
   const location = useLocation();
@@ -72,16 +146,13 @@ export function Sidebar() {
   const singleKeys = settings.pageShortcutsEnabled;
   const modelName = deepResearch ? 'Deep Research' : selectedModel || serverInfo?.model || 'Select model';
 
-  const navItems = [
-    { path: '/', icon: MessageSquare, label: 'Chat' },
-    { path: '/dashboard', icon: BarChart3, label: 'Dashboard' },
-    { path: '/ig-digest', icon: Clapperboard, label: 'IG Digest' },
-    { path: '/data-sources', icon: Database, label: 'Data Sources' },
-    { path: '/agents', icon: Bot, label: 'Agents' },
-    { path: '/logs', icon: ScrollText, label: 'Logs' },
-    { path: '/settings', icon: Settings, label: 'Settings' },
-    { path: '/get-started', icon: Rocket, label: 'Get Started' },
-  ];
+  const togglePart = useAppStore((s) => s.togglePart);
+  const moreOpen = settings.morePagesOpen;
+  // The open page keeps its place in the list while the rest is folded away.
+  const morePages = MORE_PAGES.filter((page) => moreOpen || page.path === location.pathname);
+  const pageLink = (page: Page) => (
+    <PageLink key={page.path} page={page} active={location.pathname === page.path} showKey={singleKeys} />
+  );
 
   return (
     <>
@@ -91,7 +162,7 @@ export function Sidebar() {
           ref={showButtonRef}
           onClick={toggleSidebar}
           aria-label="Show sidebar"
-          className="fixed top-3 left-3 z-30 p-2 rounded-lg transition-colors cursor-pointer"
+          className="absolute top-3 left-3 z-30 p-2 rounded-lg transition-colors cursor-pointer"
           style={{ color: 'var(--color-text-secondary)', background: 'var(--color-bg-secondary)' }}
           onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--color-bg-tertiary)')}
           onMouseLeave={(e) => (e.currentTarget.style.background = 'var(--color-bg-secondary)')}
@@ -243,53 +314,19 @@ export function Sidebar() {
 
           {/* Bottom nav */}
           <nav aria-label="Pages" className="px-2 pb-3 pt-2 flex flex-col gap-0.5" style={{ borderTop: '1px solid var(--color-border)' }}>
-            {navItems.map((item) => {
-              const isActive = location.pathname === item.path;
-              const shortcut = settings.pageShortcutsEnabled ? shortcutForPath(item.path) : undefined;
-              return (
-                <Link
-                  key={item.path}
-                  to={item.path}
-                  aria-current={isActive ? 'page' : undefined}
-                  aria-keyshortcuts={shortcut?.key}
-                  title={shortcut ? `Keyboard shortcut: ${shortcutKeyLabel(shortcut)}` : undefined}
-                  className="relative flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-colors w-full text-left cursor-pointer"
-                  style={{
-                    background: isActive ? 'var(--color-accent-subtle)' : 'transparent',
-                    color: isActive ? 'var(--color-text)' : 'var(--color-text-secondary)',
-                    fontWeight: isActive ? 500 : 400,
-                  }}
-                  onMouseEnter={(e) => {
-                    if (!isActive) e.currentTarget.style.background = 'var(--color-bg-secondary)';
-                  }}
-                  onMouseLeave={(e) => {
-                    if (!isActive) e.currentTarget.style.background = 'transparent';
-                  }}
-                >
-                  {isActive && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute left-0 top-1.5 bottom-1.5 w-[2px] rounded-full"
-                      style={{
-                        background: 'var(--color-accent)',
-                        boxShadow: '0 0 8px var(--color-accent-glow)',
-                      }}
-                    />
-                  )}
-                  <item.icon size={16} style={isActive ? { color: 'var(--color-accent)' } : undefined} />
-                  {item.label}
-                  {shortcut && (
-                    <kbd
-                      aria-hidden="true"
-                      className="ml-auto text-[10px] px-1.5 py-0.5 rounded font-mono"
-                      style={KBD_STYLE}
-                    >
-                      {shortcutKeyLabel(shortcut)}
-                    </kbd>
-                  )}
-                </Link>
-              );
-            })}
+            {EVERYDAY_PAGES.map(pageLink)}
+            <button
+              type="button"
+              onClick={() => togglePart('morePagesOpen')}
+              aria-expanded={moreOpen}
+              aria-controls="more-pages"
+              className="flex items-center gap-3 px-3 py-1.5 rounded-lg text-sm transition-colors w-full text-left cursor-pointer hover:bg-[var(--color-bg-secondary)]"
+              style={{ color: 'var(--color-text-secondary)' }}
+            >
+              <ChevronRight size={16} aria-hidden="true" className={`transition-transform ${moreOpen ? 'rotate-90' : ''}`} />
+              More pages
+            </button>
+            <div id="more-pages" className="flex flex-col gap-0.5">{morePages.map(pageLink)}</div>
           </nav>
         </div>
       </aside>

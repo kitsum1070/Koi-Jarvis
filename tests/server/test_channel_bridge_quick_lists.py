@@ -55,6 +55,9 @@ def test_commands_never_reach_the_agent(bridge, agent) -> None:
     assert bridge.handle_incoming("u", "/list shopping", "fake") == (
         "Shopping\n#1 oat milk"
     )
+    assert "#2 Book dentist" in bridge.handle_incoming("u", "/due 2 today", "fake")
+    assert "due today" in bridge.handle_incoming("u", "/due", "fake")
+    assert "No due date" in bridge.handle_incoming("u", "/due 2 none", "fake")
     assert bridge.handle_incoming("u", "/done 1", "fake") == "Done: #1 oat milk"
     assert bridge.handle_incoming("u", "/reopen 1", "fake") == (
         "Reopened #1 oat milk (shopping)"
@@ -69,7 +72,7 @@ def test_command_word_is_case_insensitive(bridge) -> None:
 
 def test_help_lists_quick_list_commands(bridge) -> None:
     reply = bridge.handle_incoming("u", "/help", "fake")
-    for command in ("/add [list:] text", "/list [name]", "/done", "/reopen"):
+    for command in ("/add [list:] text", "/list [name]", "/due", "/done", "/reopen"):
         assert command in reply
     assert chr(0x2014) not in reply  # no em dashes in user-facing help
 

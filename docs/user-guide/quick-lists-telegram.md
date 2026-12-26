@@ -7,6 +7,8 @@ There are two kinds of entry:
 - A **task** has no list, for example `Book dentist`.
 - A **list item** belongs to a named list. `inbox`, `shopping` and `accommodation` are ready to use, and any other name creates a new list. An item without a list goes to `inbox`.
 
+Either kind can have a [due date](#due-dates). Leave it out and nothing changes.
+
 Every entry gets a number, shown as `#12`. The number never changes, so the one you saw in `/list` stays valid after you add or complete other entries.
 
 ---
@@ -22,7 +24,7 @@ Every entry gets a number, shown as `#12`. The number never changes, so the one 
 
 ## Bind the bot to an agent
 
-In the dashboard, open an agent, go to the **Messaging** tab, choose **Telegram**, paste the bot token and your chat ID, and click **Connect**.
+In the dashboard, open **Data Sources**, go to the **Messaging Channels** tab and choose the assistant that should answer. Next to **Telegram** click **Set Up**, paste the bot token and your chat ID, and click **Connect**.
 
 You can also bind through the API. The `config` keys are `bot_token`, `allowed_chat_ids` and, optionally, `parse_mode` (default `Markdown`).
 
@@ -66,6 +68,9 @@ Commands are answered straight away without calling the model, so they work even
 | `/list name` | Show one list | `/list shopping` |
 | `/list tasks` | Show open tasks only | `/list tasks` |
 | `/list done` | Show recently completed entries | `/list done` |
+| `/due` | Show what is due, soonest first | `/due` |
+| `/due number day` | Set or change a due date | `/due 12 friday` |
+| `/due number none` | Remove a due date | `/due 12 none` |
 | `/done number` | Mark an entry as done | `/done 12` or `/done 12 13` |
 | `/reopen number` | Reopen a completed entry | `/reopen 12` |
 | `/help` | Show every command | `/help` |
@@ -76,12 +81,33 @@ Rules that apply to every entry:
 
 - Extra spaces are removed, and blank entries are rejected.
 - An entry can be up to 300 characters.
+- What is open on the same list already is not added twice, whatever its capitals. A new due date given with it is set on the entry that is there.
 - List names ignore capitals, so `Shopping` and `shopping` are the same list.
 - Marking something done twice changes nothing and keeps the first completion time. Reopening an open entry also changes nothing.
 
+### Due dates
+
+Write the day at the end of an entry, after "by" or "due":
+
+- `/add hand in the essay by 14 January` adds "hand in the essay", due on 14 January.
+- `/add shopping: gifts due friday` works for list items too.
+
+The reply always says the date back. Days are read as in reminders: "friday", "tomorrow", "the 24th", "24/12", "14 January", "in 3 days".
+
+- Any other date stays in the text. "Book a table for 24 December" has no due date.
+- A due date is a day. With "by friday at 5pm", the entry is due on Friday and "by 5pm" stays in its text.
+- If the day cannot be read ("by the end of January"), the words stay in the text and there is no due date. If it does not exist or has passed, the reply also says so.
+- "By 3/4" could be a fraction, so it is left alone. Write "due 3/4" or "by 3 April".
+
+Entries with a due date come first in each list, soonest first. The others follow in their usual order. `/due` or `/list due` shows the dated entries of every list under Overdue, Today, Next 7 days and Later. If you already have a list called `due`, `/list due` shows that list; `/due` still shows the dates.
+
+A due date sends no notification. For that, ask Jarvis to remind you.
+
+On the dashboard, **Tasks and lists** shows each due date. Click it to change or remove it. To add one, point at an entry, or reach it with the Tab key, and use the calendar button.
+
 ### Plain language
 
-Messages that are not commands go to the bound agent, which has quick-list tools. You can write "add oat milk to shopping", "what's on my shopping list?", "I bought the bread" or "rename 12 to wholemeal bread", and the agent uses the same lists. The tools are `quick_list_add`, `quick_list_show`, `quick_list_complete`, `quick_list_reopen` and `quick_list_rename`. They need the `memory:read` and `memory:write` capabilities if you use a deny-by-default security policy.
+Messages that are not commands go to the bound agent. An agent with no tools of its own is given the quick-list tools here. For one that has its own tools, open it on the Agents page, choose **Edit** next to Configuration and switch on the list tools under **Reminders and lists**. You can then write "add oat milk to shopping", "what's on my shopping list?", "I bought the bread", "rename 12 to wholemeal bread", "the essay is due on 14 January" or "what's due this week?", and the agent uses the same lists. The tools are `quick_list_add`, `quick_list_show`, `quick_list_complete`, `quick_list_reopen` and `quick_list_rename`. They need the `memory:read` and `memory:write` capabilities if you use a deny-by-default security policy.
 
 ---
 
@@ -140,10 +166,13 @@ You can check each binding's state with `GET /v1/channels/bindings/status`:
 | `shared` | Another binding already runs this bot; see `shared_with` |
 | `skipped` | The channel in `config.toml` already uses this token |
 | `unsupported` | Not available on this platform, such as iMessage on Windows |
+| `paused` | The agent is paused; connects again when it is resumed |
 | `stopped` | The server is shutting down |
+
+Pausing an agent stops its messaging too: the bot stays silent until you resume the agent on the Agents page or with `jarvis agents resume`. Telegram messages sent in the meantime are not answered afterwards. This includes the list commands, because they arrive through the same bot.
 
 ---
 
 ## Reminders
 
-Quick lists do not send reminders yet. Use `/list` or ask your agent to see what is still open.
+Quick lists do not send reminders, also not for due dates. Use `/due`, `/list` or ask your agent to see what is still open.

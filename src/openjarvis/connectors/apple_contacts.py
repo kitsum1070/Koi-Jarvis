@@ -175,6 +175,7 @@ class AppleContactsConnector(BaseConnector):
     connector_id = "apple_contacts"
     display_name = "Apple Contacts"
     auth_type = "local"
+    macos_only = True
 
     def __init__(self, db_path: str = "") -> None:
         self._db_path: Path = Path(db_path) if db_path else _DEFAULT_DB_PATH

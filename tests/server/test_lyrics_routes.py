@@ -85,6 +85,9 @@ def test_actions_without_a_song_are_conflicts(svc):
     assert client.post("/v1/lyrics/offset", json={"delta_ms": 500}).status_code == 409
     assert client.post("/v1/lyrics/wrong", json={}).status_code == 409
     assert client.post("/v1/lyrics/hide-song", json={"hidden": True}).status_code == 409
+    assert client.post("/v1/lyrics/choose", json={"ref": "x"}).status_code == 409
+    assert client.post("/v1/lyrics/look-again", json={}).status_code == 409
+    assert client.post("/v1/lyrics/choose", json={}).status_code == 422
     assert client.delete("/v1/lyrics/cache").json() == {"cleared": True}
 
 

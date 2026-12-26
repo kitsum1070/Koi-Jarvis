@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_CREDENTIALS_PATH = str(DEFAULT_CONFIG_DIR / "connectors" / "gmail_imap.json")
 _IMAP_TIMEOUT_SECONDS = 30
+_MICROSOFT_IMAP_HOST = "outlook.office365.com"
 _SECURITY_TLS = "tls"
 _SECURITY_STARTTLS = "starttls"
 _UIDVALIDITY_ATTRIBUTE = "_openjarvis_uidvalidity"
@@ -315,7 +316,18 @@ class GmailIMAPConnector(BaseConnector):
         """Open, authenticate, and select INBOX on one IMAP connection."""
         imap = self._make_imap_client(host, port, security)
         try:
-            status, _ = imap.login(email_address, password)
+            try:
+                status, _ = imap.login(email_address, password)
+            except IMAP4.abort:
+                raise
+            except IMAP4.error as exc:
+                if host.lower() == _MICROSOFT_IMAP_HOST:
+                    raise IMAP4.error(
+                        "IMAP login rejected: Microsoft does not accept passwords "
+                        "or app passwords from other apps for Outlook.com, Hotmail "
+                        "and Microsoft 365 mailboxes."
+                    ) from exc
+                raise IMAP4.error(f"IMAP login rejected: {exc}") from exc
             if status != "OK":
                 raise IMAP4.error("IMAP login rejected")
             status, _ = imap.select("INBOX", readonly=True)
@@ -364,11 +376,8 @@ class GmailIMAPConnector(BaseConnector):
 
         try:
             imap = self._open_imap()
-        except (IMAP4.error, OSError, ValueError) as exc:
-            if isinstance(exc, (IMAP4.error, ValueError)):
-                self._credentials_validated = False
-            logger.error("IMAP login failed: %s", exc)
-            return
+        except OSError as exc:
+            raise ConnectionError(f"Mail server could not be reached: {exc}") from exc
 
         synced = 0
         try:

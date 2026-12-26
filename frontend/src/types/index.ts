@@ -120,6 +120,11 @@ export interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
   timestamp: number;
+  /**
+   * How a reply ended that did not finish. A new one starts as `unfinished` and
+   * loses that when it ends, so it stays if the page closes meanwhile.
+   */
+  outcome?: { kind: 'stopped' | 'error' | 'unfinished'; detail?: string };
   toolCalls?: ToolCallInfo[];
   researchTraces?: ResearchSearchTrace[];
   researchSources?: ResearchSource[];
@@ -127,6 +132,10 @@ export interface ChatMessage {
   usage?: TokenUsage;
   telemetry?: MessageTelemetry;
   audio?: { url: string };
+  /** How many pictures were sent with it. The pictures themselves are not saved. */
+  pictureCount?: number;
+  /** The names of the files sent with it. Their text is not saved. */
+  documentNames?: string[];
 }
 
 export interface Conversation {
@@ -138,6 +147,10 @@ export interface Conversation {
   messages: ChatMessage[];
 }
 
+/** A chat as the list shows it, without its messages. */
+export type ConversationSummary = Omit<Conversation, 'messages'> & { messageCount: number };
+
+/** Every chat in one object: the format of an exported file, and of the copy browsers used to keep. */
 export interface ConversationStore {
   version: 1;
   conversations: Record<string, Conversation>;
@@ -148,6 +161,8 @@ export interface ConversationStore {
 
 export interface StreamState {
   conversationId: string | null;
+  /** The reply being written. */
+  messageId: string | null;
   isStreaming: boolean;
   phase: string;
   elapsedMs: number;
@@ -189,6 +204,9 @@ export interface ServerInfo {
   model: string;
   agent: string | null;
   engine: string;
+  /** The reply settings used where a request names none. */
+  temperature?: number | null;
+  max_tokens?: number | null;
 }
 
 // --- Log Types ---
